@@ -106,7 +106,7 @@ services:
 
   rabbitmq:
     networks: [stack]
-    image: docker.io/library/rabbitmq:4.3.7@sha256:6c988780c85e08b7f12395973b89bda8fb3fe2f656498a74b1479a37f9903e48
+    image: docker.io/library/rabbitmq:4.4.1@sha256:aa82e78ca0dfa59f4eeb9e8086ac7b5c8e0b31a7bb978d948c6d32756802fb27
     hostname: rabbitmq
     environment:
       RABBITMQ_DEFAULT_USER: e2e
@@ -123,7 +123,7 @@ services:
 
   mongodb:
     networks: [stack]
-    image: docker.io/library/mongo:7.0.45@sha256:8bb4442761a63a8dda452744082cdac9644b429807eb977b42324a63cef59ca4
+    image: docker.io/library/mongo:7.0.48@sha256:41e8195b2791692695e1dc9bd21cd51d0a3af05fff8ace9304a5c1acf94f1ae1
     healthcheck:
       test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
       interval: 5s
