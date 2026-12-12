@@ -25,6 +25,7 @@ from foca.plugins.testing import (
     check_plugin_contract,
     make_backend,
     make_inbound,
+    make_outbound,
     make_principal,
     make_response,
 )
@@ -515,6 +516,62 @@ def test_hit_without_backend() -> None:
     payload, annotations = outcome(h, make_task("run-2"), alice())
     assert "source_backend" not in annotations
     assert "cache.source_backend" not in payload["tags"]
+
+
+def test_custom_tag_prefix() -> None:
+    """Copy tasks get the tags with the configured prefix."""
+    h = harness(config={"tag_prefix": "x-"})
+    submit(h, make_task(), "t1", alice())
+    h.http.add("GET", task_url("t1"), json=earlier())
+    payload, _ = outcome(h, make_task("run-2"), alice())
+    assert payload["tags"] == {
+        "x-source_task": "t1",
+        "x-source_backend": "a",
+        "x-avoided_core_seconds": "2400",
+    }
+
+
+def test_failed_copies_fall_back_to_their_source() -> None:
+    """A failed copy task leaves the entry; its source is still reused."""
+    h = harness()
+    submit(h, make_task(), "t1", alice())
+    h.http.add("GET", task_url("t1"), json=earlier())
+    submit(h, make_task("run-2"), "t2", alice())
+    h.http.add("GET", task_url("t2"), json=earlier("t2", state="SYSTEM_ERROR"))
+    _, annotations = outcome(h, make_task("run-3"), alice())
+    assert annotations["cache"] == "hit"
+    assert annotations["reason"] == "invalidated"
+    assert entry(h, make_task()) == {"tasks": [{"id": "t1", "backend": "a"}]}
+
+
+def test_last_forwarded_backend_is_recorded(plugin: Tasks) -> None:
+    """Of several attempts, the backend of the last one is recorded.
+
+    Args:
+        plugin: Plugin.
+    """
+    h = harness()
+    ctx = make_context(
+        store=h.store,
+        state={"owner": list(ALICE), "outputs": [], "key": "k"},
+    )
+    plugin.on_forward(make_outbound(backend=make_backend("b1")), ctx)
+    plugin.on_forward(make_outbound(backend=make_backend("b2")), ctx)
+    plugin.on_response(make_response(client_payload={"id": "t1"}), ctx)
+    assert h.store.get(h.store.key_for(ENTRY_KEY, *ALICE, "k")) == {
+        "tasks": [{"id": "t1", "backend": "b2"}]
+    }
+
+
+def test_forward_of_skipped_requests_notes_nothing(plugin: Tasks) -> None:
+    """Requests that the plugin skipped get no backend.
+
+    Args:
+        plugin: Plugin.
+    """
+    ctx = make_context(state={})
+    plugin.on_forward(make_outbound(backend=make_backend("b1")), ctx)
+    assert ctx.state == {}
 
 
 def test_hit_without_run_time() -> None:
