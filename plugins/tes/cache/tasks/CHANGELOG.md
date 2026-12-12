@@ -12,4 +12,5 @@ docs).
 ### Features
 
 - Add the plugin `tes.cache.tasks`: an owner-scoped job cache that
-  rewrites a repeated task into a copy of the earlier outputs (#107).
+  rewrites a repeated task into a copy of the earlier outputs (#107,
+  #112).

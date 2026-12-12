@@ -5,11 +5,13 @@ computes a key of the task (executors, content identities of inputs,
 output paths; cf. `key`) and looks it up in FOCA's plugin store
 (`ctx.store`), under the caller's identity. If an earlier task with that
 key is `COMPLETE` (checked with the gateway's own task endpoint and the
-caller's token), the task is rewritten into a copy task (cf.
-`copy`): the backend copies the earlier outputs to the new output
-URLs instead of running the task. The `response` step records accepted
-tasks under their key, and the identities of their output URLs (lineage),
-so that tasks that read them can be cached, too.
+caller's token) and its outputs still hold what it wrote (lineage), the
+task is rewritten into a copy task (cf. `copy`): the backend copies the
+earlier outputs to the new output URLs instead of running the task. The
+`forward` step notes the backend of each attempt; the `response` step
+records accepted tasks under their key, with the backend that accepted
+them, and the identities of their output URLs (lineage), so that tasks
+that read them can be cached, too, and hits can be checked.
 
 Design and limits: `DESIGN.md` of the plugin. The plugin API is documented
 in FOCA's `docs/plugins.md` (https://foca.readthedocs.io/en/latest/plugins/).
