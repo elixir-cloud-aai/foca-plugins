@@ -35,9 +35,9 @@ BACKENDS = [
 WES_KIT = "api" in signature(make_inbound).parameters
 """Whether FOCA's test kit builds requests of other APIs than TES.
 
-FOCA 0.23 added WES requests to the test kit (`make_inbound(api=)`) and the
-engine; with earlier FOCA, the plugin runs for any API, but only TES
-requests can be built in tests.
+FOCA 0.23 added WES gateways (WES requests in the engine, WES backend
+lists) and WES requests in the test kit (`make_inbound(api=)`); with
+earlier FOCA, gateways and tests are TES only.
 """
 
 APIS = [
