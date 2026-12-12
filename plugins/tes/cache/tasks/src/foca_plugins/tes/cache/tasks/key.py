@@ -159,6 +159,19 @@ class Output:
     type: Any = None
     path_prefix: Any = None
 
+    @property
+    def writes_prefix(self) -> bool:
+        """Whether the output may write anything below its URL.
+
+        Returns:
+            Whether it is a directory, has a wildcard path, or no path.
+        """
+        return (
+            self.type == "DIRECTORY"
+            or self.path is None
+            or bool(WILDCARDS & set(self.path))
+        )
+
 
 def parse_outputs(value: Any) -> list[Output] | None:
     """Parse the outputs of a task (its field `outputs`).
@@ -202,7 +215,8 @@ def outputs_of(task: Mapping[str, Any], max_outputs: int) -> list[dict[str, Any]
 
     Raises:
         NotCacheable: The task has no outputs, too many, an invalid one, or
-            one with a wildcard path.
+            one with a wildcard path or of type `DIRECTORY` (their contents
+            can't be checked at a hit, cf. `DESIGN.md`).
     """
     outputs = parse_outputs(task.get("outputs"))
     if outputs is None:
@@ -217,6 +231,8 @@ def outputs_of(task: Mapping[str, Any], max_outputs: int) -> list[dict[str, Any]
             raise NotCacheable("invalid_task")
         if WILDCARDS & set(output.path):
             raise NotCacheable("wildcard_output")
+        if output.type == "DIRECTORY":
+            raise NotCacheable("directory_output")
         parts.append(
             {
                 "path": output.path,

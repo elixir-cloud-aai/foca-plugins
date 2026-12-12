@@ -31,10 +31,12 @@ import pytest
 
 from foca_plugins.tes.cache.tasks import (
     ENTRY_KEY,
+    GENERATION_KEY,
     LINEAGE_KEY,
     Tasks,
     TasksConfig,
     TasksParams,
+    _prefixes,
 )
 from foca_plugins.tes.cache.tasks.key import task_key
 
@@ -315,6 +317,28 @@ class FailingDeleteStore(FailingStore):
             StoreError: Always.
         """
         raise StoreError("down")
+
+
+class FailingLineageStore(FailingDeleteStore):
+    """Plugin store that finds an entry but fails to read lineage."""
+
+    def get(self, key: str, *args: Any, **kwargs: Any) -> Any:
+        """Fail for lineage; otherwise return an entry.
+
+        Args:
+            key: Key.
+            args: Further arguments.
+            kwargs: Further keyword arguments.
+
+        Returns:
+            Entry.
+
+        Raises:
+            StoreError: For lineage records.
+        """
+        if key.startswith((LINEAGE_KEY, GENERATION_KEY)):
+            raise StoreError("down")
+        return super().get(key)
 
 
 @pytest.fixture
@@ -646,6 +670,7 @@ def test_entries_are_bounded_and_deduplicated() -> None:
 def test_invalid_entries_are_ignored() -> None:
     """Stored items without string identifier are skipped."""
     h = harness()
+    submit(h, make_task(), "t1", alice())
     h.store.set(entry_key(h, make_task()), {"tasks": ["x", {"id": 1}, {"id": "t1"}]})
     h.http.add("GET", task_url("t1"), json=earlier())
     _, annotations = outcome(h, make_task("run-2"), alice())
@@ -748,6 +773,204 @@ def test_uncached_tasks_remove_lineage() -> None:
     )
     annotations = submit(h, downstream, "t3", alice())
     assert annotations["request"]["reason"] == "input_without_identity"
+
+
+FIXED = "s3://bucket/fixed/b"
+
+
+def other_params(output: str = FIXED) -> dict[str, Any]:
+    """Build a task with other parameters that writes the same output URL.
+
+    Args:
+        output: Output URL.
+
+    Returns:
+        Task.
+    """
+    return {
+        **make_task(output=output),
+        "executors": [{"image": "quay.io/org/tool:1.2", "command": ["tool", "-x"]}],
+    }
+
+
+def test_overwritten_outputs_are_not_reused() -> None:
+    """A re-run misses if another task of the owner rewrote the outputs."""
+    h = harness()
+    submit(h, make_task(output=FIXED), "t1", alice())
+    submit(h, other_params(), "t2", alice())
+    h.http.add(
+        "GET", task_url("t1"), json=earlier(outputs=[{"url": FIXED, "path": "/out/b"}])
+    )
+    payload, annotations = outcome(h, make_task(output="s3://bucket/new/b"), alice())
+    assert annotations == {"reason": "stale_outputs", "cache": "miss"}
+    assert payload == make_task(output="s3://bucket/new/b")
+    assert entry(h, make_task(output=FIXED)) is None
+
+
+def test_outputs_overwritten_by_uncached_tasks_are_not_reused() -> None:
+    """Outputs rewritten by a task without key are not reused either."""
+    h = harness()
+    submit(h, make_task(output=FIXED), "t1", alice())
+    uncached = {**other_params(), "executors": [{"image": "tool", "command": ["x"]}]}
+    submit(h, uncached, "t2", alice())
+    h.http.add(
+        "GET", task_url("t1"), json=earlier(outputs=[{"url": FIXED, "path": "/out/b"}])
+    )
+    _, annotations = outcome(h, make_task(output="s3://bucket/new/b"), alice())
+    assert annotations == {"reason": "stale_outputs", "cache": "miss"}
+
+
+def test_lineage_store_errors_give_misses(plugin: Tasks) -> None:
+    """Hits whose outputs can't be checked are misses.
+
+    Args:
+        plugin: Plugin.
+    """
+    http = FakeHttp()
+    http.add("GET", task_url("t1"), json=earlier())
+    ctx = make_context(store=FailingLineageStore(), http=http)
+    plugin.on_request(make_inbound(make_task("run-2")), ctx)
+    assert ctx.annotations == {"reason": "store_error", "cache": "miss"}
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        {"url": "s3://bucket/run-1/", "path": "/out/d", "type": "DIRECTORY"},
+        {"url": "s3://bucket/run-1", "path": "/out/d", "type": "DIRECTORY"},
+        {"url": "s3://bucket/run-1/b", "path": "/out/d", "type": "DIRECTORY"},
+        {"url": "s3://bucket", "path": "/out/*.txt", "path_prefix": "/out"},
+        {"url": "s3://bucket/run-1"},
+    ],
+)
+def test_directory_writes_revoke_lineage_below(output: dict[str, Any]) -> None:
+    """Directory or wildcard outputs revoke the lineage of files below.
+
+    Args:
+        output: Output of a task that rewrites the earlier output.
+    """
+    h = harness()
+    submit(h, make_task(), "t1", alice())
+    writer = {**make_task(), "outputs": [output]}
+    annotations = submit(h, writer, "t2", alice())
+    assert annotations["request"]["cache"] == "skipped"
+    downstream = make_task(
+        input_url="s3://bucket/run-1/b", output="s3://bucket/{run}/c"
+    )
+    annotations = submit(h, downstream, "t3", alice())
+    assert annotations["request"]["reason"] == "input_without_identity"
+    h.http.add("GET", task_url("t1"), json=earlier())
+    _, annotations = outcome(h, make_task("run-2"), alice())
+    assert annotations == {"reason": "stale_outputs", "cache": "miss"}
+
+
+def test_directory_writes_keep_lineage_elsewhere() -> None:
+    """Directory outputs revoke nothing outside their prefix."""
+    h = harness()
+    submit(h, make_task(), "t1", alice())
+    writer = {
+        **make_task(),
+        "outputs": [{"url": "s3://bucket/run-10", "path": "/d", "type": "DIRECTORY"}],
+    }
+    submit(h, writer, "t2", alice())
+    h.http.add("GET", task_url("t1"), json=earlier())
+    _, annotations = outcome(h, make_task("run-2"), alice())
+    assert annotations["cache"] == "hit"
+
+
+def test_directory_inputs_get_no_lineage() -> None:
+    """Directory inputs are never identified by lineage."""
+    h = harness()
+    submit(h, make_task(), "t1", alice())
+    downstream = make_task(
+        input_url="s3://bucket/run-1/b", output="s3://bucket/{run}/c"
+    )
+    downstream["inputs"][0]["type"] = "DIRECTORY"
+    annotations = submit(h, downstream, "t2", alice())
+    assert annotations["request"]["reason"] == "input_without_identity"
+
+
+def test_deep_urls_get_no_lineage() -> None:
+    """URLs deeper than the plugin checks for directory writes get none."""
+    h = harness()
+    deep = "s3://bucket/" + "d/" * 40 + "b"
+    submit(h, make_task(output=deep), "t1", alice())
+    downstream = make_task(input_url=deep, output="s3://bucket/{run}/c")
+    annotations = submit(h, downstream, "t2", alice())
+    assert annotations["request"]["reason"] == "input_without_identity"
+
+
+def test_tasks_with_too_many_outputs_reset_lineage() -> None:
+    """Tasks with more than `max_outputs` outputs revoke all lineage."""
+    h = harness(config={"max_outputs": 1})
+    submit(h, make_task(), "t1", alice())
+    many = {
+        **make_task(),
+        "outputs": [
+            {"url": f"s3://bucket/many/{n}", "path": f"/out/{n}"} for n in range(3)
+        ],
+    }
+    annotations = submit(h, many, "t2", alice())
+    assert annotations["request"] == {"cache": "skipped", "reason": "too_many_outputs"}
+    assert annotations["response"] == {"lineage_reset": True}
+    downstream = make_task(
+        input_url="s3://bucket/run-1/b", output="s3://bucket/{run}/c"
+    )
+    annotations = submit(h, downstream, "t3", alice())
+    assert annotations["request"]["reason"] == "input_without_identity"
+    # tasks after the reset have lineage again
+    submit(h, make_task("run-5"), "t4", alice())
+    downstream = make_task(
+        input_url="s3://bucket/run-5/b", output="s3://bucket/{run}/c"
+    )
+    annotations = submit(h, downstream, "t5", alice())
+    assert annotations["request"]["cache"] == "miss"
+
+
+def test_hits_need_lineage_or_unique_urls() -> None:
+    """Without lineage, outputs can't be checked: no hits, unless unique."""
+    h = harness(config={"lineage": False})
+    submit(h, make_task(), "t1", alice())
+    h.http.add("GET", task_url("t1"), json=earlier())
+    _, annotations = outcome(h, make_task("run-2"), alice())
+    assert annotations == {"reason": "unverifiable", "cache": "miss"}
+    assert h.http.calls == []
+    h = harness(config={"lineage": False, "unique_output_urls": True})
+    submit(h, make_task(), "t1", alice())
+    h.http.add("GET", task_url("t1"), json=earlier())
+    _, annotations = outcome(h, make_task("run-2"), alice())
+    assert annotations["cache"] == "hit"
+
+
+def test_vanished_tasks_leave_the_others() -> None:
+    """A vanished task is removed from its entry; the next is checked."""
+    h = harness()
+    submit(h, make_task(), "t1", alice())
+    submit(h, make_task("run-2"), "t2", alice())
+    h.http.add("GET", task_url("t2"), status=404, json={})
+    h.http.add("GET", task_url("t1"), json=earlier())
+    _, annotations = outcome(h, make_task("run-3"), alice())
+    assert annotations["cache"] == "hit"
+    assert annotations["reason"] == "invalidated"
+    assert entry(h, make_task()) == {"tasks": [{"id": "t1"}]}
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("s3://b/r/x", ["s3://b/r/x", "s3://b/r", "s3://b"]),
+        ("s3://b/r/", ["s3://b/r", "s3://b"]),
+        ("data/x", ["data/x", "data"]),
+    ],
+)
+def test_prefixes(url: str, expected: list[str]) -> None:
+    """URLs have their prefixes, longest first, without trailing slashes.
+
+    Args:
+        url: URL.
+        expected: Prefixes.
+    """
+    assert _prefixes(url) == expected
 
 
 def test_lineage_can_be_turned_off() -> None:

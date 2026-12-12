@@ -166,6 +166,10 @@ def test_key_changes_with_what_changes_results(changes: dict[str, Any]) -> None:
         ({"outputs": [{"url": "s3://b/x"}]}, "invalid_task"),
         ({"outputs": ["x"]}, "invalid_task"),
         ({"outputs": [{"url": "s3://b/", "path": "/out/*.txt"}]}, "wildcard_output"),
+        (
+            {"outputs": [{"url": "s3://b/d", "path": "/out/d", "type": "DIRECTORY"}]},
+            "directory_output",
+        ),
         ({"inputs": "a"}, "invalid_task"),
         ({"volumes": "/v"}, "invalid_task"),
     ],
