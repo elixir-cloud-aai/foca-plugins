@@ -1,0 +1,596 @@
+"""Plugin `tes.cache.tasks`: reuse the outputs of an owner's earlier tasks.
+
+A job cache at the gateway, scoped to the task's owner. The `request` step
+computes a key of the task (executors, content identities of inputs,
+output paths; cf. :py:mod:`.key`) and looks it up in FOCA's plugin store
+(`ctx.store`), under the caller's identity. If an earlier task with that
+key is `COMPLETE` (checked with the gateway's own task endpoint and the
+caller's token), the task is rewritten into a copy task (cf.
+:py:mod:`.copy`): the backend copies the earlier outputs to the new output
+URLs instead of running the task. The `response` step records accepted
+tasks under their key, and the identities of their output URLs (lineage),
+so that tasks that read them can be cached, too.
+
+Design and limits: `DESIGN.md` of the plugin. The plugin API is documented
+in FOCA's `docs/plugins.md` (https://foca.readthedocs.io/en/latest/plugins/).
+"""
+
+from collections.abc import Mapping
+import re
+from typing import Any
+from urllib.parse import quote
+
+from foca.plugins import (
+    BackendResponse,
+    Context,
+    InboundRequest,
+    Plugin,
+    Principal,
+    Store,
+    StoreError,
+)
+from foca.utils.http import GuardedClient, HttpError
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
+
+from foca_plugins.tes.cache.tasks.copy import OutputsMismatch, copy_task, core_seconds
+from foca_plugins.tes.cache.tasks.key import NotCacheable, content_identity, task_key
+
+ENTRY_KEY = "task"
+"""First part of the keys of cache entries (cf. `Store.key_for()`)."""
+
+LINEAGE_KEY = "lineage"
+"""First part of the keys of the identities of output URLs."""
+
+RUNNING_STATES = frozenset({"QUEUED", "INITIALIZING", "RUNNING", "PAUSED", "UNKNOWN"})
+"""States of earlier tasks that may still complete."""
+
+GONE_STATUSES = frozenset({401, 403, 404})
+"""Statuses of the gateway for earlier tasks that the caller can't get."""
+
+
+class CopyResources(BaseModel):
+    """Resources of copy tasks.
+
+    Attributes:
+        cpu_cores: CPU cores.
+        ram_gb: Memory, in GB.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    cpu_cores: int = Field(default=1, ge=1)
+    ram_gb: float = Field(default=0.5, gt=0)
+
+
+class TasksConfig(BaseModel):
+    """Admin settings (`plugins.available."tes.cache.tasks".config`).
+
+    Attributes:
+        gateway_url: Public base URL of the gateway's TES API (e.g.,
+            `https://tes-gateway.example.org/ga4gh/tes/v1`), whose
+            `GET /tasks/{id}` the plugin calls with the caller's token.
+        copy_image: Image of the executor of copy tasks; it needs
+            `copy_command`, e.g., a pinned small base image.
+        copy_command: Command of the executor of copy tasks.
+        copy_resources: Resources of copy tasks.
+        ttl: Seconds that entries are kept; set it below the retention of
+            the storage of outputs.
+        entry_tasks: Most tasks kept per key, newest first.
+        max_outputs: Most outputs of a task that is cached.
+        immutable_urls: Regular expressions (whole match) of input URLs
+            whose content never changes; the URL is their identity.
+        probe_etags: Whether to identify `https` inputs by a strong `ETag`
+            of a `HEAD` request (to the input's host).
+        lineage: Whether output URLs of tasks through the plugin identify
+            the inputs that read them.
+        mutable_image_tags: Image tags that move; images with them (or
+            without tag) are not cached.
+        require_image_digest: Whether only images pinned by digest are
+            cached.
+        tag_prefix: Prefix of the tags of copy tasks (`source_task`,
+            `avoided_core_seconds`); empty: no tags.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    gateway_url: HttpUrl
+    copy_image: str = Field(min_length=1, max_length=512)
+    copy_command: list[str] = Field(default=["true"], min_length=1)
+    copy_resources: CopyResources = CopyResources()
+    ttl: float = Field(default=7 * 86400, gt=0)
+    entry_tasks: int = Field(default=3, ge=1, le=8)
+    max_outputs: int = Field(default=64, ge=1, le=1024)
+    immutable_urls: list[str] = []
+    probe_etags: bool = False
+    lineage: bool = True
+    mutable_image_tags: list[str] = ["latest"]
+    require_image_digest: bool = False
+    tag_prefix: str = Field(default="cache.", max_length=64)
+
+    @field_validator("gateway_url")
+    @classmethod
+    def _https_only(cls, value: HttpUrl) -> HttpUrl:
+        """Refuse gateway URLs that aren't `https`.
+
+        Args:
+            value: URL.
+
+        Returns:
+            The URL.
+
+        Raises:
+            ValueError: The scheme is not `https`, or the URL has a query or
+                fragment.
+        """
+        if value.scheme != "https":
+            raise ValueError("gateway_url must be an https URL")
+        if value.query or value.fragment:
+            raise ValueError("gateway_url must have no query or fragment")
+        return value
+
+    @field_validator("immutable_urls")
+    @classmethod
+    def _patterns(cls, value: list[str]) -> list[str]:
+        """Refuse invalid regular expressions.
+
+        Args:
+            value: Patterns.
+
+        Returns:
+            The patterns.
+
+        Raises:
+            ValueError: A pattern is invalid (named by its position).
+        """
+        for position, pattern in enumerate(value):
+            try:
+                re.compile(pattern)
+            except re.error:
+                raise ValueError(
+                    f"immutable_urls.{position} is no regular expression"
+                ) from None
+        return value
+
+
+class TasksParams(BaseModel):
+    """Parameters of the plugin in a pipeline step.
+
+    Attributes:
+        reuse: Whether to reuse earlier tasks; `false` only records tasks
+            (e.g., to fill the cache, or to compare runs without it).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    reuse: bool = True
+
+
+class Tasks(Plugin[TasksConfig, TasksParams]):
+    """Reuse the outputs of the owner's identical earlier tasks.
+
+    Attributes:
+        settings: Validated admin settings.
+        base_url: `gateway_url` without trailing slash.
+        patterns: Compiled `immutable_urls`.
+    """
+
+    Config = TasksConfig
+    Params = TasksParams
+    apis = frozenset({"tes"})
+    capabilities = frozenset({"caching"})
+    maturity = "experimental"
+    description = (
+        "Reuses the outputs of an identical earlier task of the same owner:"
+        " the task is rewritten into a copy task that copies the earlier"
+        " outputs to the requested output URLs. Tasks are identical if their"
+        " executors, inputs (by content identity) and output paths are; only"
+        " the caller's own tasks are reused."
+    )
+    data_transfers = (
+        "Hosts of task inputs: HEAD requests to the input URLs; only if the"
+        " admin enables 'probe_etags'",
+    )
+    data_stored = (
+        "Identifiers of the caller's tasks at the gateway, by a hash of the"
+        " caller's identity and of the task's cache key, for up to 'ttl'",
+        "Cache keys and output paths of the caller's output URLs, by a hash"
+        " of the caller's identity and of the URL, for up to 'ttl'; only"
+        " with 'lineage'",
+    )
+
+    settings: TasksConfig
+    base_url: str
+    patterns: tuple[re.Pattern[str], ...]
+
+    def setup(self, config: TasksConfig) -> None:
+        """Keep the settings; idempotent.
+
+        Args:
+            config: Validated admin settings.
+        """
+        self.settings = config
+        self.base_url = str(config.gateway_url).rstrip("/")
+        self.patterns = tuple(re.compile(pattern) for pattern in config.immutable_urls)
+
+    def on_request(self, request: InboundRequest, ctx: Context) -> None:
+        """Look up the task; rewrite it into a copy task on a hit.
+
+        Never fails a request for the cache: tasks that can't be cached, and
+        lookups that fail, run as they are (annotation `cache`: `skipped`
+        or `miss`).
+
+        Args:
+            request: Inbound request with the task (a copy).
+            ctx: Context of the call.
+        """
+        task = request.payload
+        owner = _owner(ctx.principal)
+        if owner is None or not isinstance(task, dict):
+            ctx.record("cache", "skipped")
+            ctx.record("reason", "no_owner" if owner is None else "invalid_task")
+            return
+        ctx.state["owner"] = list(owner)
+        ctx.state["outputs"] = _output_urls(task)
+        try:
+            key = task_key(
+                task,
+                lambda item: self._identify(item, owner, ctx),
+                mutable_tags=self.settings.mutable_image_tags,
+                require_digest=self.settings.require_image_digest,
+                max_outputs=self.settings.max_outputs,
+            )
+        except NotCacheable as exc:
+            ctx.record("cache", "skipped")
+            ctx.record("reason", exc.reason)
+            return
+        ctx.state["key"] = key
+        if not _params(ctx).reuse:
+            ctx.record("cache", "miss")
+            ctx.record("reason", "reuse_off")
+            return
+        found = self._lookup(key, owner, ctx)
+        if found is None:
+            ctx.record("cache", "miss")
+            return
+        earlier, item = found
+        source = item.get("source", item["id"])
+        avoided = item.get("core_seconds", core_seconds(earlier))
+        prefix = self.settings.tag_prefix
+        tags = {}
+        if prefix:
+            tags[f"{prefix}source_task"] = source
+            if avoided is not None:
+                tags[f"{prefix}avoided_core_seconds"] = str(round(avoided))
+        try:
+            copy = copy_task(
+                task,
+                earlier,
+                image=self.settings.copy_image,
+                command=self.settings.copy_command,
+                cpu_cores=self.settings.copy_resources.cpu_cores,
+                ram_gb=self.settings.copy_resources.ram_gb,
+                tags=tags,
+            )
+        except OutputsMismatch:
+            ctx.record("cache", "miss")
+            ctx.record("reason", "outputs_mismatch")
+            return
+        task.clear()
+        task.update(copy)
+        ctx.state["source"] = source
+        ctx.record("cache", "hit")
+        if avoided is not None:
+            ctx.state["core_seconds"] = avoided
+            ctx.record("avoided_core_seconds", round(avoided, 3))
+
+    def on_response(self, response: BackendResponse, ctx: Context) -> None:
+        """Record the accepted task under its key, and its output URLs.
+
+        Store errors are recorded (annotation `store_error`), not raised:
+        the backend has accepted the task.
+
+        Args:
+            response: Response to the client, with the gateway's task
+                identifier (`client_payload.id`).
+            ctx: Context of the call.
+        """
+        owner = ctx.state.get("owner")
+        if owner is None or ctx.store is None:
+            return
+        key = ctx.state.get("key")
+        payload = response.client_payload
+        task_id = payload.get("id") if isinstance(payload, Mapping) else None
+        try:
+            if self.settings.lineage:
+                self._record_lineage(ctx.store, owner, key, ctx)
+            if key is not None and isinstance(task_id, str) and task_id:
+                self._record_task(ctx.store, owner, key, task_id, ctx)
+                ctx.record("cache_stored", True)
+        except StoreError:
+            ctx.record("store_error", True)
+
+    def _identify(
+        self, item: Mapping[str, Any], owner: tuple[str, ...], ctx: Context
+    ) -> str:
+        """Get the content identity of an input.
+
+        Args:
+            item: Input of the task.
+            owner: Owner of the task.
+            ctx: Context of the call.
+
+        Returns:
+            Identity: of inline content, of an output of an earlier task
+            (lineage), of an immutable URL, or of an `ETag`.
+
+        Raises:
+            NotCacheable: The input has none.
+        """
+        content = item.get("content")
+        if isinstance(content, str):
+            return content_identity(content)
+        url = item.get("url")
+        if not isinstance(url, str) or not url:
+            raise NotCacheable("input_without_identity")
+        if self.settings.lineage and ctx.store is not None:
+            try:
+                origin = ctx.store.get(ctx.store.key_for(LINEAGE_KEY, *owner, url))
+            except StoreError:
+                origin = None
+            if (
+                isinstance(origin, dict)
+                and isinstance(origin.get("key"), str)
+                and isinstance(origin.get("path"), str)
+            ):
+                return f"lineage:{origin['key']}:{origin['path']}"
+        if any(pattern.fullmatch(url) for pattern in self.patterns):
+            return f"url:{url}"
+        if self.settings.probe_etags and url.startswith("https://"):
+            etag = _etag(url, ctx)
+            if etag is not None:
+                return f"etag:{etag}:{url}"
+        raise NotCacheable("input_without_identity")
+
+    def _lookup(
+        self, key: str, owner: tuple[str, ...], ctx: Context
+    ) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        """Find a complete earlier task with the key.
+
+        Args:
+            key: Cache key.
+            owner: Owner of the task.
+            ctx: Context of the call.
+
+        Returns:
+            The earlier task (view `BASIC`) and its item of the entry, or
+            `None` on a miss. Entries with a failed or vanished task are
+            removed.
+        """
+        store, http, token = ctx.store, ctx.http, ctx.principal.token
+        if store is None or http is None or not token:
+            ctx.record("reason", "no_lookup")
+            return None
+        entry_key = store.key_for(ENTRY_KEY, *owner, key)
+        try:
+            items = _items(store.get(entry_key))
+        except StoreError:
+            ctx.record("reason", "store_error")
+            return None
+        for item in items:
+            verdict = self._check(item["id"], http, token)
+            if isinstance(verdict, dict):
+                return verdict, item
+            if verdict == "gone":
+                _invalidate(store, entry_key, ctx)
+                return None
+            if verdict == "failed":
+                ctx.record("reason", "lookup_failed")
+                return None
+        return None
+
+    def _check(
+        self, task_id: str, http: GuardedClient, token: str
+    ) -> dict[str, Any] | str:
+        """Get an earlier task from the gateway, with the caller's token.
+
+        Args:
+            task_id: Identifier of the task at the gateway.
+            http: HTTP client of the call.
+            token: Caller's access token.
+
+        Returns:
+            The task if it is `COMPLETE`, or else a verdict: `next` (it may
+            still complete), `gone` (it failed, or isn't the caller's) or
+            `failed` (the gateway's answer is unusable).
+        """
+        url = f"{self.base_url}/tasks/{quote(task_id, safe='')}"
+        try:
+            answer = http.get(
+                url,
+                params={"view": "BASIC"},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        except HttpError:
+            return "failed"
+        if answer.status in GONE_STATUSES:
+            return "gone"
+        try:
+            earlier = answer.json() if answer.status == 200 else None
+        except ValueError:
+            earlier = None
+        if not isinstance(earlier, dict):
+            return "failed"
+        state = earlier.get("state")
+        if state == "COMPLETE":
+            return earlier
+        if state in RUNNING_STATES:
+            return "next"
+        return "gone"
+
+    def _record_task(
+        self, store: Store, owner: list[str], key: str, task_id: str, ctx: Context
+    ) -> None:
+        """Add an accepted task to the entry of its key, newest first.
+
+        Args:
+            store: Plugin store.
+            owner: Owner of the task.
+            key: Cache key.
+            task_id: Identifier of the task at the gateway.
+            ctx: Context of the call (state of a hit: `source`,
+                `core_seconds`).
+
+        Raises:
+            StoreError: The store failed.
+        """
+        entry_key = store.key_for(ENTRY_KEY, *owner, key)
+        item: dict[str, Any] = {"id": task_id}
+        for name in ("source", "core_seconds"):
+            if name in ctx.state:
+                item[name] = ctx.state[name]
+        items = [item] + [
+            other for other in _items(store.get(entry_key)) if other["id"] != task_id
+        ]
+        store.set(
+            entry_key,
+            {"tasks": items[: self.settings.entry_tasks]},
+            ttl=self.settings.ttl,
+        )
+
+    def _record_lineage(
+        self, store: Store, owner: list[str], key: str | None, ctx: Context
+    ) -> None:
+        """Record which key wrote each output URL, or forget it.
+
+        Args:
+            store: Plugin store.
+            owner: Owner of the task.
+            key: Cache key of the task; `None` if it can't be cached, so
+                that its output URLs have no identity any more.
+            ctx: Context of the call.
+
+        Raises:
+            StoreError: The store failed.
+        """
+        for output in ctx.state.get("outputs", []):
+            lineage_key = store.key_for(LINEAGE_KEY, *owner, output["url"])
+            if key is None:
+                store.delete(lineage_key)
+            else:
+                store.set(
+                    lineage_key,
+                    {"key": key, "path": output["path"]},
+                    ttl=self.settings.ttl,
+                )
+
+
+def _invalidate(store: Store, entry_key: str, ctx: Context) -> None:
+    """Remove an entry whose task failed or vanished.
+
+    Args:
+        store: Plugin store.
+        entry_key: Key of the entry.
+        ctx: Context of the call.
+    """
+    ctx.record("reason", "invalidated")
+    try:
+        store.delete(entry_key)
+    except StoreError:
+        ctx.record("store_error", True)
+
+
+def _owner(principal: Principal) -> tuple[str, ...] | None:
+    """Get the owner of a request, as parts of store keys.
+
+    Args:
+        principal: Caller.
+
+    Returns:
+        Issuer, subject type, subject and the user acted for (empty strings
+        for none), or `None` for unidentified callers.
+    """
+    if not principal.subject or principal.subject_type is None:
+        return None
+    return (
+        principal.issuer or "",
+        principal.subject_type,
+        principal.subject,
+        principal.acting_for or "",
+    )
+
+
+def _output_urls(task: Mapping[str, Any]) -> list[dict[str, str]]:
+    """Get the URLs and paths of a task's outputs.
+
+    Args:
+        task: TES task.
+
+    Returns:
+        `url` and `path` of each output with both.
+    """
+    outputs = task.get("outputs")
+    return [
+        {"url": output["url"], "path": output["path"]}
+        for output in (outputs if isinstance(outputs, list) else [])
+        if isinstance(output, Mapping)
+        and isinstance(output.get("url"), str)
+        and isinstance(output.get("path"), str)
+    ]
+
+
+def _items(value: Any) -> list[dict[str, Any]]:
+    """Get the valid tasks of a stored entry.
+
+    Args:
+        value: Stored entry, or `None`.
+
+    Returns:
+        Items with a string `id`, newest first.
+    """
+    tasks = value.get("tasks") if isinstance(value, dict) else None
+    return [
+        item
+        for item in (tasks if isinstance(tasks, list) else [])
+        if isinstance(item, dict) and isinstance(item.get("id"), str)
+    ]
+
+
+def _etag(url: str, ctx: Context) -> str | None:
+    """Get the strong `ETag` of a URL.
+
+    Args:
+        url: `https` URL of an input.
+        ctx: Context of the call, with `ctx.http`.
+
+    Returns:
+        The `ETag`, or `None` if there is none, it is weak, or the request
+        failed.
+    """
+    if ctx.http is None:
+        return None
+    try:
+        answer = ctx.http.request("HEAD", url)
+    except HttpError:
+        return None
+    etag = answer.headers.get("etag")
+    if answer.status != 200 or not etag or etag.startswith("W/"):
+        return None
+    return etag
+
+
+def _params(ctx: Context) -> TasksParams:
+    """Get the parameters of the call, with their type.
+
+    Args:
+        ctx: Context of the call; the engine has validated its parameters
+            with `TasksParams`.
+
+    Returns:
+        Parameters.
+
+    Raises:
+        TypeError: The parameters are of another model.
+    """
+    if not isinstance(ctx.params, TasksParams):
+        raise TypeError(f"Unexpected parameters: {type(ctx.params).__name__}")
+    return ctx.params
