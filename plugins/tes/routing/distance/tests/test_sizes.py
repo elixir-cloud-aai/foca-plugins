@@ -1,7 +1,8 @@
 """Tests of the sizes of inputs (`sizes`): `HEAD` requests, bounded.
 
 Requests go to `FakeHttp` (FOCA's stand-in for `ctx.http`), which sends
-nothing; a subclass of it hangs, for the limits in time and threads.
+nothing; subclasses of it are slow or hang, for the limits in time and
+threads.
 """
 
 import threading
@@ -14,8 +15,10 @@ import pytest
 
 from foca_plugins.tes.routing.distance.sizes import (
     MAX_SIZE,
+    MAX_URL_LENGTH,
     SizeProbe,
     content_length,
+    url_key,
 )
 
 URL = "https://data.example.org/a.bam"
@@ -47,11 +50,14 @@ def make_probe(threads: int = 4, **kwargs: Any) -> SizeProbe:
 
 
 class HangingHttp(FakeHttp):
-    """Fake client whose `HEAD` requests hang until released.
+    """Fake client whose servers never answer: requests end at the deadline.
+
+    Like the guarded client, a request fails once its client's deadline
+    (or timeout) has passed.
 
     Attributes:
-        release: Set to let requests return (`RequestMaybeSent`).
         asked: URLs requested, in order.
+        ended: URLs whose requests ended, in order.
     """
 
     def __init__(self, **kwargs: Any) -> None:
@@ -61,12 +67,11 @@ class HangingHttp(FakeHttp):
             kwargs: Arguments of `FakeHttp`.
         """
         super().__init__(**kwargs)
-        self.release = threading.Event()
         self.asked: list[str] = []
-        self._asked_lock = threading.Lock()
+        self.ended: list[str] = []
 
     def request(self, method: str, url: str, **kwargs: Any) -> HttpResponse:
-        """Hang until released, then fail.
+        """Wait until the deadline, then fail.
 
         Args:
             method: HTTP method.
@@ -74,30 +79,38 @@ class HangingHttp(FakeHttp):
             kwargs: Other arguments.
 
         Raises:
-            RequestMaybeSent: Always, once released.
+            RequestMaybeSent: Always, at the deadline.
         """
-        with self._asked_lock:
-            self.asked.append(url)
-        self.release.wait(5)
+        self.asked.append(url)
+        time.sleep(max(min(self.remaining(), 5), 0))
+        self.ended.append(url)
         raise RequestMaybeSent("timed out", reason="read_timeout")
 
 
-@pytest.fixture
-def hanging() -> Any:
-    """Create a hanging client, released afterwards.
+class SlowHttp(FakeHttp):
+    """Fake client that answers after a while."""
 
-    Yields:
-        Client.
-    """
-    http = HangingHttp()
-    yield http
-    http.release.set()
+    def request(self, method: str, url: str, **kwargs: Any) -> HttpResponse:
+        """Answer after 0.2 seconds.
+
+        Args:
+            method: HTTP method.
+            url: URL.
+            kwargs: Other arguments.
+
+        Returns:
+            Canned response.
+        """
+        time.sleep(0.2)
+        return super().request(method, url, **kwargs)
 
 
 @pytest.mark.parametrize(
     ("status", "headers", "expected"),
     [
         (200, {"content-length": "1234"}, 1234),
+        (200, {"content-length": "1234", "content-encoding": "identity"}, 1234),
+        (200, {"content-length": "1234", "content-encoding": "gzip"}, None),
         (200, {"content-length": "0"}, 0),
         (200, {"content-length": str(MAX_SIZE)}, MAX_SIZE),
         (200, {"content-length": str(MAX_SIZE + 1)}, None),
@@ -117,7 +130,7 @@ def hanging() -> Any:
 def test_content_length(
     status: int, headers: dict[str, str], expected: int | None
 ) -> None:
-    """Only a plain `Content-Length` of a `200` response is a size.
+    """Only a plain `Content-Length` of an unencoded `200` response is a size.
 
     Args:
         status: Status of the response.
@@ -156,26 +169,65 @@ def test_probe_measures_http_inputs() -> None:
         ]
     )
     assert {call.method for call in http.calls} == {"HEAD"}
+    # sizes of encoded bodies would not be those of the inputs
+    encodings = {(call.headers or {}).get("Accept-Encoding") for call in http.calls}
+    assert encodings == {"identity"}
 
 
-def test_probe_caches_answers_not_errors() -> None:
-    """Sizes and answers without size are cached; errors are asked again."""
+def test_probe_skips_long_urls() -> None:
+    """URLs longer than `MAX_URL_LENGTH` are not asked for."""
+    http = FakeHttp()
+    long_url = "https://data.example.org/" + "a" * MAX_URL_LENGTH
+    http.add("HEAD", long_url, headers={"Content-Length": "1"})
+    assert make_probe().measure([long_url], http, soon()) == {}
+    assert http.calls == []
+
+
+def test_probe_never_asks_with_private_addresses_allowed() -> None:
+    """Where private addresses are allowed, nothing is asked for.
+
+    URLs that clients choose must not reach internal hosts.
+    """
+    http = FakeHttp(allow_private_addresses=True)
+    http.add("HEAD", URL, headers={"Content-Length": "1"})
+    assert make_probe().measure([URL], http, soon()) == {}
+    assert http.calls == []
+
+
+def test_probe_caches_answers_by_hash() -> None:
+    """Answers of `200` and `404` are cached by a hash of the URL."""
     http = FakeHttp()
     http.add("HEAD", URL, headers={"Content-Length": "100"})
-    http.add("HEAD", "https://data.example.org/none", status=403)
-    http.add("HEAD", "https://data.example.org/error", error=RequestMaybeSent("x"))
-    urls = [
-        URL,
-        "https://data.example.org/none",
-        "https://data.example.org/error",
-    ]
+    http.add("HEAD", "https://data.example.org/gone", status=404)
+    urls = [URL, "https://data.example.org/gone"]
     probe = make_probe()
     assert probe.measure(urls, http, soon()) == {URL: 100}
     assert probe.measure(urls, http, soon()) == {URL: 100}
-    asked = [call.url for call in http.calls]
-    assert asked.count(URL) == 1
-    assert asked.count("https://data.example.org/none") == 1
-    assert asked.count("https://data.example.org/error") == 2
+    assert len(http.calls) == 2
+    # no URLs (which may hold credentials) kept in memory
+    assert probe.cache.get(url_key(URL)) == (True, 100)
+    assert url_key(URL) != url_key("https://data.example.org/gone")
+    assert len(url_key("https://x.example.org/\udc80")) == 32  # lone surrogate
+
+
+@pytest.mark.parametrize(("failure_ttl", "asked"), [(0, 2), (60, 1)])
+def test_probe_caches_failures_briefly(failure_ttl: float, asked: int) -> None:
+    """Other answers and errors are cached for `failure_ttl` only.
+
+    Args:
+        failure_ttl: Seconds to keep failures.
+        asked: Requests per URL in two calls.
+    """
+    http = FakeHttp()
+    http.add("HEAD", "https://data.example.org/denied", status=403)
+    http.add("HEAD", "https://data.example.org/error", error=RequestMaybeSent("x"))
+    urls = ["https://data.example.org/denied", "https://data.example.org/error"]
+    probe = make_probe(failure_ttl=failure_ttl)
+    assert probe.measure(urls, http, soon()) == {}
+    assert probe.measure(urls, http, soon()) == {}
+    calls = [call.url for call in http.calls]
+    assert calls.count(urls[0]) == asked
+    assert calls.count(urls[1]) == asked
 
 
 def test_probe_without_cache_asks_again() -> None:
@@ -188,54 +240,79 @@ def test_probe_without_cache_asks_again() -> None:
     assert len(http.calls) == 2
 
 
-def test_probe_stops_at_deadline(hanging: HangingHttp) -> None:
-    """Hanging requests are abandoned at the deadline.
-
-    Args:
-        hanging: Hanging client.
-    """
+def test_probe_stops_at_deadline() -> None:
+    """Requests to servers that never answer are abandoned at the deadline."""
+    http = HangingHttp()
     started = time.monotonic()
-    assert make_probe().measure([URL], hanging, soon(0.05)) == {}
-    assert time.monotonic() - started < 1
-    assert hanging.asked == [URL]
+    assert make_probe().measure([URL], http, soon(0.1)) == {}
+    assert time.monotonic() - started < 0.1 + 1
+    assert http.asked == [URL]
 
 
-def test_probe_starts_nothing_after_deadline(hanging: HangingHttp) -> None:
-    """No request starts once the deadline has passed.
+def test_probe_frees_slots_at_deadline() -> None:
+    """Requests end at the measurement's deadline, not the call's: slots free."""
+    http = HangingHttp()  # no deadline of its own: its timeout is 30 s
+    probe = make_probe(threads=1)
+    assert probe.measure(["https://a.example.org/x"], http, soon(0.1)) == {}
+    for _ in range(50):  # the request ends at the deadline it was given
+        if http.ended:
+            break
+        time.sleep(0.05)
+    assert http.ended == ["https://a.example.org/x"]
+    assert probe.measure(["https://b.example.org/x"], http, soon(0.1)) == {}
+    assert http.asked == ["https://a.example.org/x", "https://b.example.org/x"]
 
-    Args:
-        hanging: Hanging client.
-    """
+
+def test_probe_starts_nothing_after_deadline() -> None:
+    """No request starts once the deadline has passed."""
+    http = HangingHttp()
     before = threading.active_count()
-    assert make_probe().measure([URL], hanging, soon(-1)) == {}
-    assert hanging.asked == []
+    assert make_probe().measure([URL], http, soon(-1)) == {}
+    assert http.asked == []
     assert threading.active_count() == before
 
 
-def test_probe_bounds_threads(hanging: HangingHttp) -> None:
-    """At most `threads` requests run at a time, in all calls.
-
-    Args:
-        hanging: Hanging client.
-    """
+def test_probe_bounds_threads() -> None:
+    """At most `threads` requests run at a time, in all calls."""
+    http = HangingHttp()
     probe = make_probe(threads=2)
     urls = [f"https://h{i}.example.org/x" for i in range(5)]
-    assert probe.measure(urls, hanging, soon(0.05)) == {}
-    assert probe.measure(urls, hanging, soon(0.05)) == {}
-    # two requests hang; the others aren't sent
-    assert hanging.asked == urls[:2]
+    first = threading.Thread(target=probe.measure, args=(urls[:3], http, soon(1)))
+    first.start()
+    time.sleep(0.2)
+    # the first call holds both threads until its deadline
+    assert probe.measure(urls[3:], http, soon(0.05)) == {}
+    first.join(5)
+    assert http.asked == urls[:2]
 
 
-def test_probe_limits_requests_per_call(hanging: HangingHttp) -> None:
-    """One call starts at most `per_call` requests.
-
-    Args:
-        hanging: Hanging client.
-    """
+def test_probe_limits_requests_per_call() -> None:
+    """One call starts at most `per_call` requests."""
+    http = HangingHttp()
     probe = make_probe(threads=8, per_call=2)
     urls = [f"https://h{i}.example.org/x" for i in range(5)]
-    assert probe.measure(urls, hanging, soon(0.05)) == {}
-    assert sorted(hanging.asked) == urls[:2]
+    assert probe.measure(urls, http, soon(0.05)) == {}
+    assert sorted(http.asked) == urls[:2]
+
+
+def test_probe_coalesces_concurrent_requests() -> None:
+    """Concurrent calls for the same URL share one request."""
+    http = SlowHttp()
+    http.add("HEAD", URL, headers={"Content-Length": "9"})
+    probe = SizeProbe(threads=4, ttl=60, cache_size=0)
+    results: list[dict[str, int]] = []
+
+    def call() -> None:
+        """Measure the URL."""
+        results.append(probe.measure([URL], http, soon()))
+
+    callers = [threading.Thread(target=call) for _ in range(3)]
+    for caller in callers:
+        caller.start()
+    for caller in callers:
+        caller.join(5)
+    assert results == [{URL: 9}] * 3
+    assert len(http.calls) == 1
 
 
 def test_probe_frees_slots_when_requests_end() -> None:
