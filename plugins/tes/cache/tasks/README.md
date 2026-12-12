@@ -106,17 +106,23 @@ the task. The outbound request is left unchanged.
    skipped, and of tasks whose `request` step failed (outputs from the
    original request). See "Lineage" in [`DESIGN.md`](DESIGN.md):
    - file outputs: one record per URL, for all callers (scheme and host
-     lowercased): the task identifier, its key (if any), and hashes of
-     its owner and output path. The record is *contested*, and gives no
-     lineage, if the URL's earlier writer may still write after it:
-     another owner's or an unidentified task, one that isn't finished
-     (read from the gateway, at most `max_lineage_checks` tasks), or a
-     contested record;
+     lowercased, fragments of `http` and `https` URLs dropped): the task
+     identifier, its key (if any), and hashes of its owner and output
+     path. The record is *contested*, and gives no lineage, if the URL's
+     earlier writer may still write after it: another owner's or an
+     unidentified task, one that isn't finished (read from the gateway,
+     at most `max_lineage_checks` tasks; `CANCELING` isn't finished), a
+     contested record, or a record written after this task was
+     forwarded; or if a directory output marked the URL or a prefix;
    - directory and wildcard outputs: their URL is marked as written, and
      files at or below it have no lineage any more;
-   - a task with more than `max_outputs` outputs, or any failed write of
-     lineage (e.g., a full store): a new lineage generation, which
-     revokes all lineage at once (`lineage_reset`).
+   - a task with more than `max_outputs` outputs: a new lineage
+     generation, which revokes all lineage at once (`lineage_reset`),
+     and marks on the directories that hold its outputs;
+   - any failed write of lineage (e.g., a full store): a new generation
+     too; if the store refuses that, the generation is deleted; if that
+     fails as well, lineage is suspended in this gateway process until a
+     reset succeeds (`lineage_suspended`).
 
 Store errors are recorded, never raised: the plugin never fails a task.
 It never rejects a request.
@@ -127,7 +133,9 @@ Codes and numbers only: `cache` (`hit`, `miss`, `skipped`), `reason`
 (below), `source_backend` (hits: identifier of the backend that ran the
 reused task), `avoided_core_seconds` (hits: requested CPU cores of the
 earlier task times its run time) and, in the `response` phase,
-`cache_stored`, `lineage_reset` and `store_error`.
+`cache_stored`, `lineage_reset`, `lineage_suspended`,
+`lineage_unmarked` (a task with too many outputs in too many locations to
+mark) and `store_error`.
 
 | `reason` | `cache` | Meaning |
 | --- | --- | --- |
@@ -169,7 +177,8 @@ earlier task times its run time) and, in the `response` phase,
   content, or declare immutable URLs.
 - **Lineage** assumes that output URLs are written by tasks through the
   gateway only, and compares URLs as strings, with lowercase scheme and
-  host (two other spellings of one location are two URLs). Turn `lineage`
+  host and without fragments of `http` and `https` URLs (two other
+  spellings of one location are two URLs). Turn `lineage`
   off if users write them otherwise (uploads, tasks sent to backends
   directly); then there are no hits, unless every task writes URLs of its
   own (`unique_output_urls`). A URL that two tasks wrote at overlapping
@@ -179,12 +188,30 @@ earlier task times its run time) and, in the `response` phase,
   whose record couldn't be stored, or whose `response` step failed, and
   that finishes after a later writer of the same URL; two writers of one
   URL whose `response` steps record it at the same moment (the store has
-  no compare-and-set, so neither sees the other).
+  no compare-and-set, so neither sees the other); a writer that runs
+  longer than `cache_ttl` (its record expires: set `cache_ttl` above the
+  longest run time of tasks); a late `response` step on a gateway
+  process whose clock lags behind; a failed lineage write that can't
+  be revoked, in other gateway processes than the one that suspends
+  lineage. See "Lineage" in [`DESIGN.md`](DESIGN.md).
 - **Directory outputs** are not cached, and directory inputs have no
   lineage: their contents can't be checked file by file. A directory or
   wildcard output, of any caller, revokes the lineage of all URLs below
   it for `cache_ttl`, also of files written there later. URLs with more
   than 32 parts have no lineage.
+- **Resources** are not part of the key, so that a retry with more
+  CPU, memory or disk hits: tasks whose outputs depend on their
+  resources (e.g., on the scratch space or the number of cores) must not
+  be cached; give them distinct parameters or turn `reuse` off.
+- **Volumes** are part of the key by their paths only: in TES, they are
+  empty directories that executors of one task share ("initialized as
+  empty directories by the system when the task starts", TES 1.1), not
+  inputs.
+- **ETags** (`probe_etags`) identify an input as the `HEAD` request found
+  it: if the URL changes after that, before the task would have read it,
+  the hit reuses outputs of the content that the `HEAD` request saw. Turn
+  `probe_etags` on only for URLs that change rarely, or use
+  `immutable_urls`.
 - **Retention:** set `cache_ttl` below the retention of the storage of
   outputs. If outputs are deleted before, the copy task fails, its failure
   removes it from the entry at the next lookup, and a retry runs the task
@@ -195,8 +222,8 @@ earlier task times its run time) and, in the `response` phase,
 - **Self-calls:** each lookup calls the gateway itself, synchronously,
   while it handles the request: up to `entry_tasks` `GET` requests (2 by
   default) per created task, plus up to `max_lineage_checks` (4) in each
-  of the `request` and `response` phases to check writers of lineage. A gateway needs spare request threads for
-  them, or at least two replicas behind its public URL: with one worker
+  of the `request` and `response` phases to check writers of lineage. A
+  gateway needs spare request threads for them, or at least two replicas behind its public URL: with one worker
   and few threads (e.g., proTES' chart default of 1 worker with 4
   threads), concurrent creates can take all threads and the lookups wait
   until their deadline (a miss, `lookup_failed`). Keep `entry_tasks`
@@ -245,7 +272,7 @@ fails. Pin `copy_image` by digest in production.
 | `copy_image` | string | (required) | Image of the copy executor; must have `copy_command` |
 | `copy_command` | list of strings | `["true"]` | Command of the copy executor |
 | `copy_resources` | object | `{cpu_cores: 1, ram_gb: 0.5}` | Resources of copy tasks (plus the task's `disk_gb`) |
-| `cache_ttl` | number | `604800` (7 days) | Seconds that cache entries and lineage records are kept, at most the store's `max_ttl` |
+| `cache_ttl` | number | `604800` (7 days) | Seconds that cache entries and lineage records are kept, at most the store's `max_ttl`; above the longest run time of tasks |
 | `entry_tasks` | integer | `2` | Tasks kept per key (1 to 8), and so the most `GET` requests to the gateway per lookup |
 | `max_outputs` | integer | `64` | Most outputs of a cached task (1 to 1024); tasks with more reset all lineage |
 | `max_inputs` | integer | `64` | Most inputs of a cached task (1 to 1024) |

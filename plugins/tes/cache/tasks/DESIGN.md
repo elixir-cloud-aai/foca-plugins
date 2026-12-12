@@ -69,7 +69,9 @@ probed, so that tasks that can't be cached cause no requests.
 
 Lineage follows the writes of output URLs by tasks through the gateway,
 of **all** callers: one record per URL (keyed by a hash of the URL, with
-lowercase scheme and host; the path keeps its case), replaced whenever any
+lowercase scheme and host; user information, path, query and trailing
+slashes keep their case, and `http` and `https` URLs lose their fragment,
+which servers never see), replaced whenever any
 accepted task writes the URL, also tasks that the plugin skips (callers
 without identity, unattributed service clients, tasks that can't be
 cached) and tasks whose `request` step failed (their outputs are read from
@@ -86,12 +88,21 @@ A record gives lineage only if it fails none of these checks:
   for an input's lineage identity, the plugin reads the writer from the
   gateway, with the caller's token, at most `max_lineage_checks` tasks per
   phase (default 4), each once. A canceled rewriter, or a copy task
-  whose copy failed, thus leaves no lineage.
+  whose copy failed, thus leaves no lineage. A hit reads the generation
+  again, so a reset since the request started revokes it.
 - **No earlier writer may have written after it.** A record is
   *contested* if, when its writer was accepted, the URL's earlier writer
   may still have been running: another owner's or an unidentified task,
   one that wasn't finished (read from the gateway, within the same
-  bound), or one whose record was contested itself. Contested records
+  bound; only `COMPLETE`, `EXECUTOR_ERROR`, `SYSTEM_ERROR`, `CANCELED`
+  and `PREEMPTED` are finished, `CANCELING` is not), one whose record
+  was contested itself, or one whose record was written after the new
+  writer was forwarded to its backend (the `response` step of an older
+  writer that ran late, after a newer writer had replaced its data; the
+  times are the gateway processes' clocks). A file record is contested,
+  too, if the URL or a prefix of it is marked as written by a directory
+  (see below), so that it doesn't give lineage once the mark expires.
+  Contested records
   give no lineage; the URL gets lineage again once its record expires
   (`cache_ttl` after its last write) or a later writer is accepted after
   an uncontested, finished one.
@@ -101,12 +112,19 @@ A record gives lineage only if it fails none of these checks:
   prefixes is marked (one store read per prefix; URLs with more than 32
   parts have none). Directory inputs never get a lineage identity. Marks
   have no time, so files written below a marked prefix later have no
-  lineage either, until the mark expires.
+  lineage either, until the mark expires, nor after it (their records
+  are contested).
 - **The current generation.** Records carry the lineage generation they
   were written in. A task with more than `max_outputs` outputs starts a
-  new generation instead of one store call per output, and so does any
-  failed write of lineage (e.g., a full store), which revokes all lineage
-  at once. Records have one size, and replacements are written before new
+  new generation instead of one store call per output, and marks the
+  directories that hold its outputs (at most `max_outputs`, shortened
+  towards the root as needed, or up to 1024 top-level locations), so that
+  files that later writers write there are contested while it may still
+  write. Any failed write of lineage (e.g., a full store) starts a new
+  generation as well, which revokes all lineage at once. If the store
+  refuses that too, the generation is deleted (a new one is made at the
+  next read); if even that fails, lineage is suspended in that gateway
+  process (no lineage, no hits) until a reset succeeds. Records have one size, and replacements are written before new
   records, so they never grow the store; the generation always exists, so
   a reset replaces it with a value of the same size, which even a full
   store accepts. Without a stored generation (a full store before the
@@ -131,6 +149,16 @@ Remaining gaps, all needing writes that the gateway doesn't see in time:
   moment: both read the earlier record before either writes, so neither
   marks the other as contested (the store has no compare-and-set), and
   the surviving record may not name the task that writes last.
+- A writer that runs longer than `cache_ttl`: its record expires, and a
+  later writer of the URL sees none, so `cache_ttl` must exceed the
+  longest run time of tasks (default 7 days).
+- A late `response` step whose gateway process's clock lags behind the
+  one that recorded the newer writer by more than the delay.
+- A failed write whose reset and delete fail as well, in other gateway
+  processes than the one that suspends lineage.
+- A writer with more than `max_outputs` outputs in more than 1024
+  top-level locations (annotation `lineage_unmarked`), or whose marks
+  can't be stored.
 
 Tasks without outputs, with wildcard output paths (TES 1.1) or with
 directory outputs are not cached: the first may exist for their side
