@@ -44,6 +44,8 @@ FOCA 0.19 (the first release with the plugin store) to 0.23. Plugins so
 far, all experimental: `generic.routing.random`,
 `tes.routing.distance` and `tes.data.crypt4gh`, plus the example
 `generic.example.noop`, the template of new plugins (never published).
+`generic.routing.carbon` and `tes.routing.carbon` (route to the backends
+with the lowest estimated carbon emissions first) are not released yet.
 `wes.workflow.trs` and `wes.workflow.git` (run WES workflows from a TRS
 or from Git repositories) and `wes.routing.workflow-type` (route WES runs
 by their workflow type) are not released yet: they need FOCA's WES run
