@@ -1,12 +1,13 @@
 # generic.routing.carbon
 
 <!-- --8<-- [start:summary] -->
-Routes TES tasks to the backends with the lowest estimated carbon emissions
-first: ranks the candidate backends by the emissions of the task's
-requested cores and memory at each of them, from the carbon intensity of
-the backend's electricity grid, its data centre's PUE and its power draw.
-Static values from the backend list and the settings; no data leaves the
-gateway. The TES variant of `generic.routing.carbon`.
+Routes requests of any API to the backends with the lowest estimated carbon
+emissions first: ranks the candidate backends by the emissions of a
+reference workload (cores and memory, set in the pipeline step) at each of
+them, from the carbon intensity of the backend's electricity grid, its data
+centre's PUE and its power draw. Static values from the backend list and
+the settings; no data leaves the gateway. For TES, `tes.routing.carbon`
+takes the workload from each task's requested resources instead.
 <!-- --8<-- [end:summary] -->
 
 | | |
@@ -14,7 +15,7 @@ gateway. The TES variant of `generic.routing.carbon`.
 | Plugin ID | `generic.routing.carbon` |
 | Distribution | `foca-plugin-generic-routing-carbon` |
 | Import path | `foca_plugins.generic.routing.carbon` |
-| APIs | `tes` |
+| APIs | all (`*`) |
 | Phases | `route` |
 | Capabilities | `routing-by-carbon-intensity` |
 | Maturity | experimental |
@@ -26,10 +27,10 @@ gateway. The TES variant of `generic.routing.carbon`.
 
 `route`:
 
-1. Takes the task's requested cores (`resources.cpu_cores`) and memory
-   (`resources.ram_gb`), as the client submitted them (`ctx.original`).
-   Values that are missing, of another type or out of range (also 0
-   cores) are replaced by the step's parameters `cores` and `memory_gb`.
+1. Takes the reference workload from the step's parameters `cores` and
+   `memory_gb`. It never reads the request: the plugin works the same for
+   every API, and the parameters describe a typical request of the
+   gateway (or of a preset, see [below](#a-preset-that-clients-choose)).
 2. Estimates the emissions of that workload per hour at each candidate
    backend with the model of [Green
    Algorithms](https://www.green-algorithms.org/) (Lannelongue, Grealey and
@@ -42,7 +43,10 @@ gateway. The TES variant of `generic.routing.carbon`.
 
     The run time is the same at every backend, so the ranking needs none.
     The values of each backend come from its [labels](#labels-of-backends)
-    and the [settings](#configuration).
+    and the [settings](#configuration). With the default PUE and power of
+    every backend, only the carbon intensity decides the order, and the
+    workload changes the estimates, not the order; it matters once
+    backends have labels of their own for PUE or power.
 3. Ranks the backends with a known carbon intensity by these emissions,
    lowest first; ties keep the candidates' order. With `tolerance`,
    backends within that relative margin of the lowest of a group count as
@@ -53,33 +57,34 @@ gateway. The TES variant of `generic.routing.carbon`.
 
 It raises `NotApplicable` (so that the step's next alternative routes, e.g.,
 FOCA's `foca.routing.ordered` or
-[`generic.routing.random`](../../../generic/routing/random/README.md)) if no
-candidate has a known carbon intensity. It never rejects a request.
+[`generic.routing.random`](../random/README.md)) if no candidate has a
+known carbon intensity. It never rejects a request.
 
 Annotations: `cores` and `memory_gb` (the workload compared),
-`from_request` (how many of the two came from the task, 0 to 2), `rated`
+`from_request` (always 0: the workload comes from the parameters), `rated`
 and `unrated` (backends with and without known carbon intensity),
 `invalid_labels` (backends with an invalid label) and `rates` (the
 estimated emissions in gCO2e per hour of the first 16 rated backends, in
 the new order). The order is in the provenance of each request
 (`route.candidates_out`), so the plugin doesn't record it again.
 
-The numbers are **estimates for ranking**, based on requested (not
-measured) resources and static, average values: they say which backend is
-likely greener, not how much a task emitted. Grid carbon intensity varies
-by hour and season; yearly averages capture the large differences between
-countries (e.g., hydro and nuclear versus coal), not the daily ones. The
-ranking ignores data transfers and queues: combine it with distance routing
-in a pipeline of your own, or keep `tolerance` above 0 and FOCA's failover
-to other backends.
+The numbers are **estimates for ranking**, based on a reference workload
+(not the request's own resources, nor measured ones) and static, average
+values: they say which backend is likely greener, not how much a request
+emitted. Grid carbon intensity varies by hour and season; yearly averages
+capture the large differences between countries (e.g., hydro and nuclear
+versus coal), not the daily ones. The ranking ignores data transfers and
+queues: combine it with other routing in a pipeline of your own, or keep
+`tolerance` above 0 and FOCA's failover to other backends.
 
 ## Labels of backends
 
 Set the values of each backend as labels in the gateway's backend list
-(FOCA's `Backend.labels`; for TES instances discovered in a service
+(FOCA's `Backend.labels`; for backends discovered in a service
 registry, on the registry's entry). Labels are strings; numbers are
-written as such, e.g., `"1.2"`. Labels are public in proTES's service info,
-which makes the basis of the ranking transparent.
+written as such, e.g., `"1.2"`. Gateways may publish labels in their
+service info (proTES does), which makes the basis of the ranking
+transparent.
 
 | Label | Unit | Description |
 | --- | --- | --- |
@@ -99,21 +104,22 @@ the gateway: they describe the backend, not this plugin.
 
 ## Configuration
 
-Admin settings, in the gateway app's configuration (FOCA's `plugins`
-section), with a backend list (here proTES's `custom.tes.backends`):
+Labels of the backends, in the gateway app's backend list (where the app
+keeps it, e.g., proTES's `custom.tes.backends`; other fields of each entry
+as the app requires):
 
 ```yaml
-custom:
-  tes:
-    backends:
-      - type: ga4gh-tes
-        url: https://tes.example.org
-        labels: {carbon.zone: SE, energy.pue: "1.2"}
-      - type: ga4gh-tes
-        url: https://tes.example.com
-        labels: {carbon.zone: DE}
-      - type: ga4gh-tes
-        url: https://tes.example.net  # location unknown: not ranked
+- url: https://backend.example.org
+  labels: {carbon.zone: SE, energy.pue: "1.2"}
+- url: https://backend.example.com
+  labels: {carbon.zone: DE}
+- url: https://backend.example.net  # location unknown: not ranked
+```
+
+Admin settings, in the gateway app's configuration (FOCA's `plugins`
+section):
+
+```yaml
 plugins:
   available:
     generic.routing.carbon:
@@ -139,8 +145,8 @@ plugins:
 | `config.pue` | number, 1 to 10 | `1.56` | PUE of backends without `energy.pue` |
 | `config.power_per_core` | number, above 0 to 1000 | `12.0` | power draw per core, in W, of backends without `energy.power_per_core` |
 | `config.power_per_gb` | number, 0 to 100 | `0.3725` | power draw per GB of memory, in W/GB, of backends without `energy.power_per_gb` |
-| `params.cores` | number, above 0 to 100000 | `1.0` | cores of tasks that don't request a valid number |
-| `params.memory_gb` | number, 0 to 10000000 | `4.0` | memory of tasks that don't request a valid amount, in GB |
+| `params.cores` | number, above 0 to 100000 | `1.0` | cores of the reference workload |
+| `params.memory_gb` | number, 0 to 10000000 | `4.0` | memory of the reference workload, in GB |
 | `params.tolerance` | number, 0 to 1 | `0.0` | relative difference of emissions up to which backends count as equal and are tried in random order (e.g., `0.1` for 10%) |
 
 The defaults of PUE and power are those of Green Algorithms: PUE 1.56, the
@@ -156,10 +162,12 @@ model `Any`) and 0.3725 W per GB of memory
 
 ### A preset that clients choose
 
-To leave the default routing as it is and let clients opt in per task,
+To leave the default routing as it is and let clients opt in per request,
 define the carbon routing as a preset and let clients choose presets
 (FOCA's `plugins.presets` and `plugins.client_pipelines`). Clients choose
-it with the reserved tag `gateway.pipeline` of the task:
+it with the reserved tag `gateway.pipeline` of the request, for APIs whose
+requests carry tags (e.g., TES tasks and WES runs). Presets can also set a
+reference workload that fits the requests that choose them:
 
 ```yaml
 plugins:
@@ -168,7 +176,7 @@ plugins:
       - id: route
         alternatives:
           - plugin: generic.routing.carbon
-            params: {tolerance: 0.1}
+            params: {cores: 4, memory_gb: 16, tolerance: 0.1}
           - plugin: foca.routing.ordered
   client_pipelines:
     enabled: true
@@ -176,15 +184,13 @@ plugins:
 ```
 
 ```json
-{"tags": {"gateway.pipeline": "green"}, "executors": [...]}
+{"tags": {"gateway.pipeline": "green"}}
 ```
 
 A chosen preset replaces the default pipeline: steps that must run for
-every task (e.g., policies or identity tags) belong in
+every request (e.g., policies or identity tags) belong in
 `client_pipelines.prepend` as well (see FOCA's [plugin
 configuration](https://foca.readthedocs.io/en/latest/configuration/plugins/)).
-Workflow engines that pass task tags through (e.g., per-process TES tags)
-can set the tag for all their tasks.
 
 ## Data
 
@@ -210,7 +216,8 @@ reports agree.
 
 ## Data transfers
 
-None: the plugin reads the task, the backend list and its settings only.
+None: the plugin reads the backend list, its settings and its parameters
+only.
 
 ## Installation
 
@@ -233,7 +240,7 @@ uv run coverage run --source plugins/generic/routing/carbon/src \
 uv run coverage report
 ```
 
-`ranking.py` is shared with `generic.routing.carbon`: change both copies
+`ranking.py` is shared with `tes.routing.carbon`: change both copies
 together (`tests/test_shared_modules.py` checks that they are the same),
 and their `tests/test_ranking.py`.
 
