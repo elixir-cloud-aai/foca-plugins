@@ -355,6 +355,7 @@ def test_plugin_class_is_valid() -> None:
     """FOCA accepts the class for TES, with its phases and title."""
     assert check_plugin_class(Tasks, PLUGIN_ID, "tes") is Tasks
     assert Tasks.phases() == ("request", "response")
+    assert Tasks.capabilities == frozenset({"task-result-caching"})
     title, description = Tasks.summary()
     assert title == "Reuse the outputs of the owner's identical earlier tasks."
     assert description.startswith("Reuses the outputs")
@@ -367,7 +368,7 @@ def test_settings_have_defaults(plugin: Tasks) -> None:
         plugin: Plugin.
     """
     assert plugin.base_url == GATEWAY
-    assert plugin.settings.ttl == 7 * 86400
+    assert plugin.settings.cache_ttl == 7 * 86400
     assert plugin.settings.copy_command == ["true"]
     assert TasksParams().reuse is True
 

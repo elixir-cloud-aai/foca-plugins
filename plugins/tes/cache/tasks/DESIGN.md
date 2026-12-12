@@ -91,7 +91,7 @@ In FOCA's plugin store (`ctx.store`): the gateway's database when it has
 one (shared by processes and replicas), otherwise per process. Entries:
 
 - per owner and key, the identifiers of up to `entry_tasks` tasks at the
-  gateway, newest first, with a TTL (`ttl`, default 7 days);
+  gateway, newest first, with a TTL (`cache_ttl`, default 7 days);
 - per owner and output URL, the key and output path that wrote it
   (lineage), with the same TTL.
 
@@ -151,7 +151,7 @@ with fresher outputs (cf. retention below).
 
 ## Invalidation
 
-- Entries expire after `ttl`, which operators set below the retention of
+- Entries expire after `cache_ttl`, which operators set below the retention of
   the storage that outputs live in (e.g., storage that deletes run data
   after 30 days: a TTL of a few days).
 - Failed, canceled or vanished tasks remove their entry (table above).

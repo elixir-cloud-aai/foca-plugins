@@ -78,8 +78,8 @@ class TasksConfig(BaseModel):
             `copy_command`, e.g., a pinned small base image.
         copy_command: Command of the executor of copy tasks.
         copy_resources: Resources of copy tasks.
-        ttl: Seconds that entries are kept; set it below the retention of
-            the storage of outputs.
+        cache_ttl: Seconds that entries and lineage records are kept; set
+            it below the retention of the storage of outputs.
         entry_tasks: Most tasks kept per key, newest first.
         max_outputs: Most outputs of a task that is cached.
         immutable_urls: Regular expressions (whole match) of input URLs
@@ -102,7 +102,7 @@ class TasksConfig(BaseModel):
     copy_image: str = Field(min_length=1, max_length=512)
     copy_command: list[str] = Field(default=["true"], min_length=1)
     copy_resources: CopyResources = CopyResources()
-    ttl: float = Field(default=7 * 86400, gt=0)
+    cache_ttl: float = Field(default=7 * 86400, gt=0)
     entry_tasks: int = Field(default=3, ge=1, le=8)
     max_outputs: int = Field(default=64, ge=1, le=1024)
     immutable_urls: list[str] = []
@@ -182,7 +182,7 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
     Config = TasksConfig
     Params = TasksParams
     apis = frozenset({"tes"})
-    capabilities = frozenset({"caching"})
+    capabilities = frozenset({"task-result-caching"})
     maturity = "experimental"
     description = (
         "Reuses the outputs of an identical earlier task of the same owner:"
@@ -197,10 +197,11 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
     )
     data_stored = (
         "Identifiers of the caller's tasks at the gateway, by a hash of the"
-        " caller's identity and of the task's cache key, for up to 'ttl'",
+        " caller's identity and of the task's cache key, for up to"
+        " 'cache_ttl'",
         "Cache keys and output paths of the caller's output URLs, by a hash"
-        " of the caller's identity and of the URL, for up to 'ttl'; only"
-        " with 'lineage'",
+        " of the caller's identity and of the URL, for up to 'cache_ttl';"
+        " only with 'lineage'",
     )
 
     settings: TasksConfig
@@ -477,7 +478,7 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         store.set(
             entry_key,
             {"tasks": items[: self.settings.entry_tasks]},
-            ttl=self.settings.ttl,
+            ttl=self.settings.cache_ttl,
         )
 
     def _record_lineage(
@@ -503,7 +504,7 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
                 store.set(
                     lineage_key,
                     {"key": key, "path": output["path"]},
-                    ttl=self.settings.ttl,
+                    ttl=self.settings.cache_ttl,
                 )
 
 

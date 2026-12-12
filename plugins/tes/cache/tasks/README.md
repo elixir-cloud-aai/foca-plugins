@@ -15,7 +15,7 @@ output paths. Only the caller's own tasks are reused.
 | Import path | `foca_plugins.tes.cache.tasks` |
 | APIs | `tes` |
 | Phases | `request`, `response` |
-| Capabilities | `caching` |
+| Capabilities | `task-result-caching` |
 | Maturity | experimental |
 | Data transfers | none by default; with `probe_etags`, `HEAD` requests to the hosts of task inputs (see [Data transfers](#data-transfers)) |
 | Data stored | task identifiers per owner and cache key, and the cache keys of output URLs, by hashes (see [Data stored](#data-stored)) |
@@ -99,7 +99,7 @@ requested CPU cores of the earlier task times its run time) and, in the
 - **Lineage** assumes that output URLs are written by tasks through the
   gateway only. Turn `lineage` off if users write them otherwise (uploads,
   tasks sent to backends directly).
-- **Retention:** set `ttl` below the retention of the storage of outputs.
+- **Retention:** set `cache_ttl` below the retention of the storage of outputs.
   If outputs are deleted before, the copy task fails, its failure removes
   the entry at the next lookup, and a retry runs the task anew.
 - **Gateway endpoint:** `gateway_url` must be the gateway's public `https`
@@ -120,7 +120,7 @@ plugins:
       config:
         gateway_url: https://tes-gateway.example.org/ga4gh/tes/v1
         copy_image: docker.io/library/busybox:1.37
-        ttl: 259200  # 3 days, below the retention of the output storage
+        cache_ttl: 259200  # 3 days, below the retention of the output storage
         immutable_urls:
           - "https://zenodo\\.org/records/[0-9]+/files/.*"
   pipeline:
@@ -143,7 +143,7 @@ fails. Pin `copy_image` by digest in production.
 | `copy_image` | string | (required) | Image of the copy executor; must have `copy_command` |
 | `copy_command` | list of strings | `["true"]` | Command of the copy executor |
 | `copy_resources` | object | `{cpu_cores: 1, ram_gb: 0.5}` | Resources of copy tasks (plus the task's `disk_gb`) |
-| `ttl` | number | `604800` (7 days) | Seconds that entries are kept, at most the store's `max_ttl` |
+| `cache_ttl` | number | `604800` (7 days) | Seconds that cache entries and lineage records are kept, at most the store's `max_ttl` |
 | `entry_tasks` | integer | `3` | Tasks kept per key (1 to 8) |
 | `max_outputs` | integer | `64` | Most outputs of a cached task (1 to 1024) |
 | `immutable_urls` | list of regular expressions | `[]` | Input URLs whose content never changes (whole match) |
@@ -169,7 +169,7 @@ own token.
 
 ## Data stored
 
-In FOCA's plugin store, for up to `ttl`, keyed by hashes (HMACs if the
+In FOCA's plugin store, for up to `cache_ttl`, keyed by hashes (HMACs if the
 operator set `plugins.defaults.store.key_secret`) of the owner's identity
 and of the cache key or URL:
 
