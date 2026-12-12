@@ -15,7 +15,9 @@ in the docs).
   (`measure_input_bytes`, default `false`): sizes from `HEAD` requests to
   the servers of `http(s)` inputs, bounded in time and threads
   (`measure_timeout`, `measure_max_inputs`, `measure_threads`), cached by
-  URL (`measure_cache_ttl`); annotations `sized_inputs`,
+  a hash of the URL (`measure_cache_ttl`, failures `cache_failure_ttl`),
+  never sent where private addresses are allowed; annotations
+  `sized_inputs`,
   `unsized_inputs`, `input_bytes`, `located_input_bytes` and
   `local_input_bytes` (bytes within `local_distance_km` of each
   candidate, in the order returned), counts and bytes only (#119, #120).
