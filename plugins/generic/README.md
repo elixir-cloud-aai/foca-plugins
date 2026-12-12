@@ -10,6 +10,8 @@ Subgroups, with their plugins as `<subgroup>/<name>/`:
 
 - `example/`: [`noop`](example/noop/), the template of new plugins (never
   published).
-- `routing/`: [`random`](routing/random/), routing in random order.
+- `routing/`: [`random`](routing/random/), routing in random order;
+  [`carbon`](routing/carbon/), routing by the estimated carbon
+  emissions of a reference workload.
 
 See [`plugins/README.md`](../README.md) for the groups and subgroups.
