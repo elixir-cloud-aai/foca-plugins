@@ -111,6 +111,13 @@ def test_workload_from_task() -> None:
     )
 
 
+def test_workload_whole_number_float_cores() -> None:
+    """Whole-number floats count as cores, as JSON doesn't tell 8 from 8.0."""
+    assert workload({"resources": {"cpu_cores": 8.0}}) == Workload(
+        cores=8, memory_gb=8, from_request=1
+    )
+
+
 @pytest.mark.parametrize(
     "task",
     [
@@ -121,7 +128,10 @@ def test_workload_from_task() -> None:
         {"resources": []},
         {"resources": {"cpu_cores": 0, "ram_gb": -1}},
         {"resources": {"cpu_cores": True, "ram_gb": False}},
-        {"resources": {"cpu_cores": 2.0, "ram_gb": "8"}},
+        {"resources": {"cpu_cores": 2.5, "ram_gb": "8"}},
+        {"resources": {"cpu_cores": 100000.0001, "ram_gb": 10000000.5}},
+        {"resources": {"cpu_cores": 1e300, "ram_gb": None}},
+        {"resources": {"cpu_cores": "2", "ram_gb": None}},
         {"resources": {"cpu_cores": -2, "ram_gb": float("nan")}},
         {"resources": {"cpu_cores": 10**400, "ram_gb": 1e300}},
         {"resources": {"cpu_cores": 100001, "ram_gb": float("inf")}},

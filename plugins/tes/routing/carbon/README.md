@@ -28,8 +28,11 @@ gateway. The TES variant of `generic.routing.carbon`.
 
 1. Takes the task's requested cores (`resources.cpu_cores`) and memory
    (`resources.ram_gb`), as the client submitted them (`ctx.original`).
-   Values that are missing, of another type or out of range (also 0
-   cores) are replaced by the step's parameters `cores` and `memory_gb`.
+   Cores may be whole-number floats (e.g., `8.0`). Values that are
+   missing, of another type or out of range (also 0 cores, more than
+   100000 cores or more than 10000000 GB) are replaced by the step's
+   parameters `cores` and `memory_gb`, not clamped: an invalid request
+   says nothing about its workload.
 2. Estimates the emissions of that workload per hour at each candidate
    backend with the model of [Green
    Algorithms](https://www.green-algorithms.org/) (Lannelongue, Grealey and

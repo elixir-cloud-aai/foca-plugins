@@ -46,7 +46,10 @@ class Carbon(CarbonRouting):
         """Get the requested cores and memory of the task.
 
         Values that are missing, of another type or out of range (also 0
-        cores) are replaced by those of the parameters.
+        cores) are replaced by those of the parameters: a request that
+        isn't valid says nothing about the workload, so it isn't clamped
+        either. Cores may be whole-number floats (e.g., `8.0`), as JSON
+        doesn't tell them from integers.
 
         Args:
             params: Parameters of the call.
@@ -77,7 +80,8 @@ def _number(value: object, high: float, *, integer: bool) -> float | None:
     Args:
         value: Value, as submitted.
         high: Highest valid value (the lowest is 0).
-        integer: Whether the value must be an integer (TES `cpu_cores`).
+        integer: Whether the value must be a whole number (TES
+            `cpu_cores`); whole-number floats count.
 
     Returns:
         Value, or `None` if it is missing, of another type, not finite or
@@ -89,7 +93,7 @@ def _number(value: object, high: float, *, integer: bool) -> float | None:
         if not 0 <= value <= high:  # before `float()`, which may overflow
             return None
         number = float(value)
-    elif isinstance(value, float) and not integer:
+    elif isinstance(value, float) and (not integer or value.is_integer()):
         number = value
     else:
         return None
