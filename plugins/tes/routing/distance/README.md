@@ -17,7 +17,7 @@ successor of proTES's distance-based task distribution.
 | Phases | `route` |
 | Capabilities | `routing-by-data-locality` |
 | Maturity | experimental |
-| Data transfers | none by default; with `provider: dbip`, db-ip.com and Nominatim (see [Data transfers](#data-transfers)) |
+| Data transfers | none by default; with `provider: dbip`, db-ip.com and Nominatim; with `measure_input_bytes`, `HEAD` requests to the servers of inputs (see [Data transfers](#data-transfers)) |
 | Data stored | none by default; with `provider: dbip`, located addresses and daily lookup counts per caller, by hashes (see [Data stored](#data-stored)) |
 | FOCA | 0.19, 0.20, 0.21, 0.22, 0.23 (`>=0.19.0,<0.24`) |
 
@@ -60,6 +60,72 @@ provider), `cache_hits`, `failed_lookups` and `skipped_lookups`
 (addresses not looked up for lack of time, beyond `dbip_max_lookups` or
 beyond the caller's `dbip_user_daily_lookups`).
 The order is in the provenance of each request (`route.candidates_out`).
+
+### Input bytes per location (opt-in)
+
+With `measure_input_bytes: true`, the plugin also records how many bytes
+of a task's inputs are where, so that the data transfers that routing
+avoids can be measured for any workflow. For each task it routes (not for
+those it raises `NotApplicable` for), after ranking:
+
+1. It asks the servers of the task's `http` and `https` inputs for their
+   sizes: a `HEAD` request per input URL (at most `measure_max_inputs`
+   per task), through FOCA's guarded HTTP client (`ctx.http`: public
+   addresses only, no redirects, `https` only unless the operator allows
+   `http` in `plugins.defaults.http`). A size is the `Content-Length` of a
+   `200` response, if it is a plain decimal number.
+2. It records, as annotations of the call (counts and bytes only, never
+   hosts, addresses or URLs):
+   - `sized_inputs`: input URLs with a size;
+   - `unsized_inputs`: input URLs without a size;
+   - `input_bytes`: bytes of the inputs with a size;
+   - `located_input_bytes`: bytes of those whose host was located;
+   - `local_input_bytes`: for each candidate, in the order the plugin
+     returns (`route.candidates_out` of the step's provenance), the bytes
+     of the located inputs within `local_distance_km` (50 km) of it;
+     `null` for candidates without location. At most the first 16
+     candidates are listed (FOCA's limit of annotation lists).
+
+The route step only orders the candidates: which backend runs the task is
+decided later, when the gateway forwards it (the first that accepts it).
+So the plugin records the local bytes of every candidate rather than of
+one "chosen" backend: a consumer (e.g., the gateway's usage reports) finds
+the backend the task went to in the provenance (`forward`) and reads the
+element at its position in `route.candidates_out`. The bytes that had to
+move are then `located_input_bytes` minus that element, plus the bytes of
+inputs without location (`input_bytes` minus `located_input_bytes`).
+
+Limits:
+
+- Inputs without a size are counted (`unsized_inputs`), never guessed:
+  inputs of other schemes (e.g., `s3://`, `ftp://`, `file://`), servers
+  that don't answer `HEAD` with a size (e.g., redirects, errors, chunked
+  responses), requests that failed or took too long, and inputs beyond
+  `measure_max_inputs` or the thread limits below.
+- Sizes are what servers say; they are not checked. Each input URL counts
+  once, also if the task lists it more than once. Sums are capped at
+  2^53 - 1 bytes.
+- "At a candidate's site" means within `local_distance_km` of its
+  location, with the accuracy of the locations (GeoIP databases locate
+  addresses to a city, at best).
+- The sizes of inputs are cached by URL, also answers without size, for
+  `measure_cache_ttl` (5 minutes), in the memory of each process (at most
+  `cache_size` URLs); errors are not cached.
+
+The URLs come from clients, so, as for name resolution, slow or hostile
+servers must not tie up the gateway or delay routing:
+
+- all sizes of a call are asked for in parallel, within one
+  `measure_timeout` (2 seconds), and never more than half of the time
+  left in the step; then the plugin returns the order, with the inputs
+  not answered yet counted as without size;
+- each process runs at most `measure_threads` (64) requests at a time, in
+  threads of their own; a call starts at most a quarter of them; requests
+  that are abandoned end by the deadline of the call at the latest.
+
+The measurement never changes the order and never fails routing. It is
+off by default, so that gateways send no requests to the servers of
+inputs unless the operator decides to.
 
 ### Cache and limits
 
@@ -133,10 +199,16 @@ know them: they are exact, and need no lookup.
 | `config.resolve_timeout` | seconds, up to 60 | `2.0` | time to resolve the host names of a call, in total: half for inputs, the rest for backends (and never beyond the step's deadline) |
 | `config.resolve_threads` | 1 to 256 | `16` | host names resolved at a time, per process, for inputs and for backends each (a call: at most a quarter for its inputs) |
 | `config.resolve_cache_ttl` | seconds, ≥ 0 | `300` | time to keep the addresses of host names, also of names that couldn't be resolved |
-| `config.cache_size` | ≥ 0 | `10000` | entries of each cache of a process (addresses with `offline`; host names of inputs and of backends; with `dbip`, places and coordinates); 0 turns the caches off, also that of addresses in the plugin store (`dbip`) |
+| `config.cache_size` | ≥ 0 | `10000` | entries of each cache of a process (addresses with `offline`; host names of inputs and of backends; sizes of inputs; with `dbip`, places and coordinates); 0 turns the caches off, also that of addresses in the plugin store (`dbip`) |
 | `config.cache_ttl` | seconds, ≥ 0 | `86400` | time to keep located addresses |
 | `config.cache_miss_ttl` | seconds, ≥ 0 | `3600` | time to keep addresses without location |
 | `config.cache_failure_ttl` | seconds, ≥ 0 | `60` | time to keep addresses whose lookup failed as unlocated |
+| `config.measure_input_bytes` | boolean | `false` | whether to record the bytes of the inputs of routed tasks, in total and near each candidate, with `HEAD` requests to the servers of inputs (see [Input bytes per location](#input-bytes-per-location-opt-in)) |
+| `config.measure_timeout` | seconds, up to 60 | `2.0` | time to ask for the sizes of a task's inputs, in total (and never more than half of the time left in the step) |
+| `config.measure_max_inputs` | 1 to 1000 | `16` | input URLs per task whose sizes are asked for; further ones count as without size |
+| `config.measure_threads` | 1 to 256 | `64` | `HEAD` requests at a time, per process (a call: at most a quarter) |
+| `config.measure_cache_ttl` | seconds, ≥ 0 | `300` | time to keep the sizes of inputs (also answers without size), by URL |
+| `config.local_distance_km` | kilometres, 0 to 20040 | `50` | distance within which an input counts as at a candidate's site |
 
 The plugin has no parameters.
 
@@ -232,6 +304,11 @@ of service for your use. Nominatim's data is © OpenStreetMap contributors
   The hosts of inputs may reveal where users keep their data: tell users,
   e.g., in your gateway's privacy notice. Clients see these transfers in
   the plugin listing (`data_transfers`), whatever the provider.
+- **`measure_input_bytes: true`:** the **servers of the task's `http(s)`
+  inputs** get a `HEAD` request for each input URL (with the gateway's
+  address, as the backend's later download would), from the gateway
+  instead of only from the backend. Nothing goes to third parties; the
+  annotations hold counts and bytes only.
 
 ## Data stored
 
