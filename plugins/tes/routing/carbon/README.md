@@ -238,7 +238,11 @@ uv run coverage report
 
 `ranking.py` is shared with `generic.routing.carbon`: change both copies
 together (`tests/test_shared_modules.py` checks that they are the same),
-and their `tests/test_ranking.py`.
+and their `tests/test_ranking.py` (checked too, apart from the import
+path). The plugin tests in `tests/test_carbon.py` of both plugins have
+similar helpers (contract checks, harness and pipeline tests), copied
+rather than shared, as each plugin is a distribution of its own and is
+tested alone: keep them in step.
 
 ## Changelog
 
