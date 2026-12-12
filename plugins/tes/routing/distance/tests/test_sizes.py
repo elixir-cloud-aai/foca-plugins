@@ -202,6 +202,44 @@ def test_probe_skips_long_urls() -> None:
     assert http.calls == []
 
 
+def test_probe_counts_url_length_in_bytes() -> None:
+    """The length limit counts UTF-8 bytes, not characters."""
+    http = FakeHttp()
+    wide_url = "https://data.example.org/" + "\u00e9" * (MAX_URL_LENGTH // 2)
+    assert len(wide_url) < MAX_URL_LENGTH
+    http.add("HEAD", wide_url, headers={"Content-Length": "1"})
+    assert make_probe().measure([wide_url], http, soon()) == {}
+    assert http.calls == []
+
+
+def test_probe_rechecks_cache_before_asking() -> None:
+    """An answer cached meanwhile (by another call) isn't asked for again."""
+    http = FakeHttp()
+    http.add("HEAD", URL, headers={"Content-Length": "100"})
+    probe = make_probe()
+    probe.cache.put(url_key(URL), 42, 60)
+    real_get = probe.cache.get
+    missed: list[bytes] = []
+
+    def get_after_miss(key: bytes) -> tuple[bool, int | None]:
+        """Miss once (as if the answer came in just after), then look up.
+
+        Args:
+            key: Key.
+
+        Returns:
+            Whether cached, and the size.
+        """
+        if not missed:
+            missed.append(key)
+            return False, None
+        return real_get(key)
+
+    probe.cache.get = get_after_miss  # type: ignore[method-assign]
+    assert probe.measure([URL], http, soon()) == {URL: 42}
+    assert http.calls == []
+
+
 def test_probe_never_asks_with_private_addresses_allowed() -> None:
     """Where private addresses are allowed, nothing is asked for.
 

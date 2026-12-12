@@ -36,7 +36,7 @@ MAX_SIZE = 2**53 - 1
 """Largest size taken (larger ones are no exact I-JSON integers)."""
 
 MAX_URL_LENGTH = 8192
-"""Longest URL asked for, in characters; longer ones stay without size."""
+"""Longest URL asked for, in UTF-8 bytes; longer ones stay without size."""
 
 SIZE_SCHEMES = frozenset({"http", "https"})
 """Schemes of URLs whose sizes are asked for."""
@@ -81,6 +81,18 @@ def url_key(url: str) -> bytes:
         Hash of the URL (UTF-8, lone surrogates kept).
     """
     return hashlib.sha256(url.encode("utf-8", "surrogatepass")).digest()
+
+
+def _url_length(url: str) -> int:
+    """Get the length of a URL in UTF-8 bytes.
+
+    Args:
+        url: URL.
+
+    Returns:
+        Length, in bytes (lone surrogates kept).
+    """
+    return len(url.encode("utf-8", "surrogatepass"))
 
 
 def _scheme(url: str) -> str:
@@ -162,7 +174,7 @@ class SizeProbe:
         Args:
             urls: URLs of the inputs; duplicates are asked for once. Only
                 `http` and `https` URLs of up to `MAX_URL_LENGTH`
-                characters are asked for (`http` only if `http` allows it).
+                bytes (UTF-8) are asked for (`http` only if `http` allows it).
             http: Client of the call, e.g., `ctx.http`; the requests use a
                 copy of it with `deadline`.
             deadline: Deadline, in `time.monotonic()` seconds; no request
@@ -181,7 +193,7 @@ class SizeProbe:
         jobs: list[tuple[str, Job[bytes, int | None]]] = []
         started = 0
         for url in dict.fromkeys(urls):
-            if len(url) > MAX_URL_LENGTH or _scheme(url) not in SIZE_SCHEMES:
+            if _url_length(url) > MAX_URL_LENGTH or _scheme(url) not in SIZE_SCHEMES:
                 continue
             key = url_key(url)
             cached, size = self.cache.get(key)
@@ -216,6 +228,11 @@ class SizeProbe:
         Returns:
             Size, if known.
         """
+        # answered meanwhile, by a request of another call that ended
+        # between this call's cache lookup and the start of this one
+        cached, size = self.cache.get(key)
+        if cached:
+            return size
         try:
             response = client.request("HEAD", url, headers=HEADERS)
         except Exception:  # whatever fails, the input is without size

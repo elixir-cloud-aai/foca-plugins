@@ -108,7 +108,9 @@ one "chosen" backend: a consumer (e.g., the gateway's usage reports) finds
 the backend the task went to in the provenance (`forward`) and reads the
 element at its position in `route.candidates_out`. The bytes that had to
 move are then `located_input_bytes` minus that element, plus the bytes of
-inputs without location (`input_bytes` minus `located_input_bytes`).
+inputs without location (`input_bytes` minus `located_input_bytes`). If
+the task went to a candidate ranked 17th or later, or to one without
+location (`null`), the local bytes of that backend aren't known.
 
 Limits:
 
@@ -116,7 +118,7 @@ Limits:
   inputs of other schemes (e.g., `s3://`, `ftp://`, `file://`), servers
   that don't answer `HEAD` with a size (e.g., redirects, errors, chunked
   or encoded responses), a `Content-Length` above 2^53 - 1, URLs longer
-  than 8 KiB, hosts that weren't resolved to a public address in time
+  than 8 KiB (in UTF-8), hosts that weren't resolved to a public address in time
   (or beyond `max_hosts`), requests that failed or took too long, inputs
   beyond `measure_max_inputs` or the thread limits below, and all inputs
   where private addresses are allowed.
