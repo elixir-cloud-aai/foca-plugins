@@ -38,8 +38,8 @@ those of `foca-plugins` 0.4.0 are the same.
 in no extra yet: they can't be released before FOCA releases the WES run
 requests of its plugin API, which they need (see their READMEs).
 `generic.routing.carbon` and `tes.routing.carbon` are in no extra yet
-either: they join their subgroups' extras and `[experimental]` with
-their first release (they don't wait for FOCA).
+either: they join their groups' and subgroups' extras and
+`[experimental]` with their first release (they don't wait for FOCA).
 
 For example:
 
