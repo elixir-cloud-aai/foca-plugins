@@ -168,6 +168,7 @@ def test_plugin_class_is_valid() -> None:
     assert recipients == [
         "db-ip.com (api.db-ip.com)",
         "OpenStreetMap Nominatim (or the instance the admin configures)",
+        "Servers of the task's http(s) inputs",
     ]
     # With provider 'dbip' only: locations and counts in the plugin store
     stored = [entry.split(":")[0] for entry in Distance.data_stored]
