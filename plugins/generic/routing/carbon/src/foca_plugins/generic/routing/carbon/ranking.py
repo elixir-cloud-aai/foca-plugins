@@ -370,7 +370,7 @@ class CarbonRouting(Plugin[CarbonConfig, CarbonParams]):
 
     Config = CarbonConfig
     Params = CarbonParams
-    capabilities = frozenset({"routing-by-carbon-intensity"})
+    capabilities = frozenset({"routing-by-carbon-emissions"})
     # Nothing in the plugin store (listed in FOCA's plugin listing)
     data_stored = ()
 

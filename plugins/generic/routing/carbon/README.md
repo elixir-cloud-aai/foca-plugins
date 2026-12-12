@@ -17,7 +17,7 @@ takes the workload from each task's requested resources instead.
 | Import path | `foca_plugins.generic.routing.carbon` |
 | APIs | all (`*`) |
 | Phases | `route` |
-| Capabilities | `routing-by-carbon-intensity` |
+| Capabilities | `routing-by-carbon-emissions` |
 | Maturity | experimental |
 | Data transfers | none |
 | Data stored | none (no plugin store) |

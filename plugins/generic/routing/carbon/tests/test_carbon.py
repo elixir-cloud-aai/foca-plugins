@@ -91,7 +91,7 @@ def test_plugin_class_describes_itself() -> None:
     title, description = Carbon.summary()
     assert title == "Route to the backends with the lowest estimated emissions first."
     assert description.startswith("Orders the candidate backends")
-    assert Carbon.capabilities == frozenset({"routing-by-carbon-intensity"})
+    assert Carbon.capabilities == frozenset({"routing-by-carbon-emissions"})
     assert Carbon.data_transfers == ()
     assert Carbon.data_stored == ()
 

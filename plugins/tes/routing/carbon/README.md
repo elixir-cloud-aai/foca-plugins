@@ -16,7 +16,7 @@ gateway. The TES variant of `generic.routing.carbon`.
 | Import path | `foca_plugins.tes.routing.carbon` |
 | APIs | `tes` |
 | Phases | `route` |
-| Capabilities | `routing-by-carbon-intensity` |
+| Capabilities | `routing-by-carbon-emissions` |
 | Maturity | experimental |
 | Data transfers | none |
 | Data stored | none (no plugin store) |
