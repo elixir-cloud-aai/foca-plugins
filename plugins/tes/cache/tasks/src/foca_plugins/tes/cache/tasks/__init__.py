@@ -25,6 +25,7 @@ from foca.plugins import (
     BackendResponse,
     Context,
     InboundRequest,
+    OutboundRequest,
     Plugin,
     Principal,
     Store,
@@ -218,12 +219,13 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         " admin enables 'probe_etags'",
     )
     data_stored = (
-        "Identifiers of the caller's tasks at the gateway, by a hash of the"
-        " caller's identity and of the task's cache key, for up to"
-        " 'cache_ttl'",
-        "Cache keys and output paths of the caller's output URLs, by a hash"
-        " of the caller's identity and of the URL, for up to 'cache_ttl';"
-        " only with 'lineage'",
+        "Identifiers of the caller's tasks at the gateway and of the backends"
+        " that accepted them, by a hash of the caller's identity and of the"
+        " task's cache key, for up to 'cache_ttl'",
+        "Cache keys and output paths of the caller's output URLs, markers of"
+        " URLs that directory outputs wrote, and a lineage generation, by a"
+        " hash of the caller's identity and of the URL, for up to"
+        " 'cache_ttl'; only with 'lineage'",
     )
 
     settings: TasksConfig
@@ -294,19 +296,38 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
             return
         earlier, item, copy = found
         source = item.get("source", item["id"])
+        backend = item.get("source_backend", item.get("backend"))
         avoided = item.get("core_seconds", core_seconds(earlier))
         prefix = self.settings.tag_prefix
         if prefix:
             copy["tags"][f"{prefix}source_task"] = source
+            if isinstance(backend, str):
+                copy["tags"][f"{prefix}source_backend"] = backend
             if avoided is not None:
                 copy["tags"][f"{prefix}avoided_core_seconds"] = str(round(avoided))
         task.clear()
         task.update(copy)
         ctx.state["source"] = source
         ctx.record("cache", "hit")
+        if isinstance(backend, str):
+            ctx.state["source_backend"] = backend
+            ctx.record("source_backend", backend)
         if avoided is not None:
             ctx.state["core_seconds"] = avoided
             ctx.record("avoided_core_seconds", round(avoided, 3))
+
+    def on_forward(self, outbound: OutboundRequest, ctx: Context) -> None:
+        """Note the backend of the attempt, for the entry of the task.
+
+        The `response` phase runs for the attempt whose backend accepted
+        the task, so the backend noted last is that one.
+
+        Args:
+            outbound: Outbound request to a backend (left unchanged).
+            ctx: Context of the call.
+        """
+        if "owner" in ctx.state:
+            ctx.state["backend"] = outbound.backend.id
 
     def on_response(self, response: BackendResponse, ctx: Context) -> None:
         """Record the accepted task under its key, and its output URLs.
@@ -633,7 +654,8 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
             owner: Owner of the task.
             key: Cache key.
             task_id: Identifier of the task at the gateway.
-            ctx: Context of the call (state of a hit: `source`,
+            ctx: Context of the call (state: `backend` that accepted the
+                task; of a hit: `source`, `source_backend`,
                 `core_seconds`).
 
         Raises:
@@ -641,7 +663,7 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         """
         entry_key = store.key_for(ENTRY_KEY, *owner, key)
         item: dict[str, Any] = {"id": task_id}
-        for name in ("source", "core_seconds"):
+        for name in ("backend", "source", "source_backend", "core_seconds"):
             if name in ctx.state:
                 item[name] = ctx.state[name]
         items = [item] + [

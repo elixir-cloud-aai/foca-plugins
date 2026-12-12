@@ -21,6 +21,7 @@ from foca.plugins.testing import (
     FakeHttp,
     PluginHarness,
     check_plugin_contract,
+    make_backend,
     make_inbound,
     make_principal,
     make_response,
@@ -161,21 +162,27 @@ def harness(
 
 
 def submit(
-    h: PluginHarness, task: dict[str, Any], task_id: str, principal: Principal
+    h: PluginHarness,
+    task: dict[str, Any],
+    task_id: str,
+    principal: Principal,
+    backend: str = "a",
 ) -> dict[str, Any]:
-    """Run a task through the request and response phases.
+    """Run a task through the request, forward and response phases.
 
     Args:
         h: Harness.
         task: Task.
         task_id: Identifier that the gateway gives the task.
         principal: Caller.
+        backend: Identifier of the backend that accepts the task.
 
     Returns:
         Annotations per phase.
     """
     h.run_response(
         make_response(client_payload={"id": task_id}),
+        backend=make_backend(backend),
         inbound=make_inbound(task),
         principal=principal,
     )
@@ -378,7 +385,7 @@ def test_entry_point_is_registered() -> None:
 def test_plugin_class_is_valid() -> None:
     """FOCA accepts the class for TES, with its phases and title."""
     assert check_plugin_class(Tasks, PLUGIN_ID, "tes") is Tasks
-    assert Tasks.phases() == ("request", "response")
+    assert Tasks.phases() == ("request", "forward", "response")
     assert Tasks.capabilities == frozenset({"task-result-caching"})
     title, description = Tasks.summary()
     assert title == "Reuse the outputs of the owner's identical earlier tasks."
@@ -444,10 +451,14 @@ def test_miss_then_hit() -> None:
     annotations = submit(h, make_task("run-1"), "t1", alice())
     assert annotations["request"] == {"cache": "miss"}
     assert annotations["response"] == {"cache_stored": True}
-    assert entry(h, make_task()) == {"tasks": [{"id": "t1"}]}
+    assert entry(h, make_task()) == {"tasks": [{"id": "t1", "backend": "a"}]}
     h.http.add("GET", task_url("t1"), json=earlier())
     payload, annotations = outcome(h, make_task("run-2"), alice())
-    assert annotations == {"cache": "hit", "avoided_core_seconds": 2400.0}
+    assert annotations == {
+        "cache": "hit",
+        "source_backend": "a",
+        "avoided_core_seconds": 2400.0,
+    }
     assert payload == {
         "name": "align",
         "inputs": [{"url": "s3://bucket/run-1/b", "path": "/out/b", "type": "FILE"}],
@@ -456,6 +467,7 @@ def test_miss_then_hit() -> None:
         "resources": {"cpu_cores": 1, "ram_gb": 0.5, "disk_gb": 10},
         "tags": {
             "cache.source_task": "t1",
+            "cache.source_backend": "a",
             "cache.avoided_core_seconds": "2400",
         },
     }
@@ -466,20 +478,41 @@ def test_miss_then_hit() -> None:
 def test_copy_tasks_are_reused_with_their_source() -> None:
     """A copy task joins the entry, with the source and avoided seconds."""
     h = harness(config={"tag_prefix": ""})
-    submit(h, make_task("run-1"), "t1", alice())
+    submit(h, make_task("run-1"), "t1", alice(), backend="b1")
     h.http.add("GET", task_url("t1"), json=earlier())
-    submit(h, make_task("run-2"), "t2", alice())
+    submit(h, make_task("run-2"), "t2", alice(), backend="b2")
     assert entry(h, make_task()) == {
         "tasks": [
-            {"id": "t2", "source": "t1", "core_seconds": 2400.0},
-            {"id": "t1"},
+            {
+                "id": "t2",
+                "backend": "b2",
+                "source": "t1",
+                "source_backend": "b1",
+                "core_seconds": 2400.0,
+            },
+            {"id": "t1", "backend": "b1"},
         ]
     }
-    # the copy's own run time doesn't count
+    # the copy's own run time and backend don't count
     h.http.add("GET", task_url("t2"), json=earlier("t2", logs=[]))
     payload, annotations = outcome(h, make_task("run-3"), alice())
-    assert annotations == {"cache": "hit", "avoided_core_seconds": 2400.0}
+    assert annotations == {
+        "cache": "hit",
+        "source_backend": "b1",
+        "avoided_core_seconds": 2400.0,
+    }
     assert payload["tags"] == {}
+
+
+def test_hit_without_backend() -> None:
+    """Entries without backend give hits without source backend."""
+    h = harness()
+    submit(h, make_task(), "t1", alice())
+    h.store.set(entry_key(h, make_task()), {"tasks": [{"id": "t1"}]})
+    h.http.add("GET", task_url("t1"), json=earlier())
+    payload, annotations = outcome(h, make_task("run-2"), alice())
+    assert "source_backend" not in annotations
+    assert "cache.source_backend" not in payload["tags"]
 
 
 def test_hit_without_run_time() -> None:
@@ -488,8 +521,11 @@ def test_hit_without_run_time() -> None:
     submit(h, make_task(), "t1", alice())
     h.http.add("GET", task_url("t1"), json=earlier(logs=None))
     payload, annotations = outcome(h, make_task("run-2"), alice())
-    assert annotations == {"cache": "hit"}
-    assert payload["tags"] == {"cache.source_task": "t1"}
+    assert annotations == {"cache": "hit", "source_backend": "a"}
+    assert payload["tags"] == {
+        "cache.source_task": "t1",
+        "cache.source_backend": "a",
+    }
 
 
 @pytest.mark.parametrize(
@@ -586,7 +622,7 @@ def test_running_tasks_are_skipped(state: str) -> None:
     payload, annotations = outcome(h, make_task("run-2"), alice())
     assert annotations == {"cache": "miss"}
     assert payload == make_task("run-2")
-    assert entry(h, make_task()) == {"tasks": [{"id": "t1"}]}
+    assert entry(h, make_task()) == {"tasks": [{"id": "t1", "backend": "a"}]}
 
 
 def test_newer_running_task_falls_back_to_older() -> None:
@@ -645,7 +681,7 @@ def test_failed_lookups_keep_the_entry(answer: dict[str, Any]) -> None:
     h.http.add("GET", task_url("t1"), **answer)
     _, annotations = outcome(h, make_task("run-2"), alice())
     assert annotations == {"reason": "lookup_failed", "cache": "miss"}
-    assert entry(h, make_task()) == {"tasks": [{"id": "t1"}]}
+    assert entry(h, make_task()) == {"tasks": [{"id": "t1", "backend": "a"}]}
 
 
 def test_outputs_mismatch_is_a_miss() -> None:
@@ -664,7 +700,9 @@ def test_entries_are_bounded_and_deduplicated() -> None:
     for task_id in ("t1", "t2", "t2", "t3"):
         annotations = submit(h, make_task(), task_id, alice())
         assert annotations["request"] == {"cache": "miss", "reason": "reuse_off"}
-    assert entry(h, make_task()) == {"tasks": [{"id": "t3"}, {"id": "t2"}]}
+    assert entry(h, make_task()) == {
+        "tasks": [{"id": "t3", "backend": "a"}, {"id": "t2", "backend": "a"}]
+    }
 
 
 def test_invalid_entries_are_ignored() -> None:
@@ -952,7 +990,7 @@ def test_vanished_tasks_leave_the_others() -> None:
     _, annotations = outcome(h, make_task("run-3"), alice())
     assert annotations["cache"] == "hit"
     assert annotations["reason"] == "invalidated"
-    assert entry(h, make_task()) == {"tasks": [{"id": "t1"}]}
+    assert entry(h, make_task()) == {"tasks": [{"id": "t1", "backend": "a"}]}
 
 
 @pytest.mark.parametrize(
