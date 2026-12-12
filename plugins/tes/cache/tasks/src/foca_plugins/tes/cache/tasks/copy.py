@@ -26,7 +26,6 @@ def copy_task(
     command: Sequence[str],
     cpu_cores: int,
     ram_gb: float,
-    tags: Mapping[str, str],
 ) -> dict[str, Any]:
     """Build the copy task of a cache hit.
 
@@ -37,7 +36,6 @@ def copy_task(
         command: Command of the copy executor.
         cpu_cores: CPU cores of the copy task.
         ram_gb: Memory of the copy task, in GB.
-        tags: Tags to add to the new task's tags.
 
     Returns:
         Copy task: name, description, tags and outputs of the new task;
@@ -78,7 +76,7 @@ def copy_task(
         "outputs": outputs,
         "executors": [{"image": image, "command": list(command)}],
         "resources": resources,
-        "tags": {**(task.get("tags") or {}), **tags},
+        "tags": dict(task.get("tags") or {}),
     }
     for name in ("name", "description"):
         if task.get(name) is not None:

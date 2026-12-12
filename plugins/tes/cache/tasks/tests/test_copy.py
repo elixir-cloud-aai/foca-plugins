@@ -59,7 +59,6 @@ def build(task: dict[str, Any]) -> dict[str, Any]:
         command=["true"],
         cpu_cores=1,
         ram_gb=0.5,
-        tags={"cache.source_task": "t1"},
     )
 
 
@@ -76,7 +75,7 @@ def test_copy_task_copies_earlier_outputs() -> None:
         "outputs": task["outputs"],
         "executors": [{"image": "busybox:1", "command": ["true"]}],
         "resources": {"cpu_cores": 1, "ram_gb": 0.5, "disk_gb": 100},
-        "tags": {"run": "2", "cache.source_task": "t1"},
+        "tags": {"run": "2"},
     }
 
 
@@ -87,7 +86,7 @@ def test_copy_task_without_optional_fields() -> None:
     assert "name" not in copy
     assert "description" not in copy
     assert copy["resources"] == {"cpu_cores": 1, "ram_gb": 0.5}
-    assert copy["tags"] == {"cache.source_task": "t1"}
+    assert copy["tags"] == {}
 
 
 def test_copy_task_types_default() -> None:
@@ -104,7 +103,6 @@ def test_copy_task_types_default() -> None:
             command=["true"],
             cpu_cores=1,
             ram_gb=1,
-            tags={},
         )
         assert copy["inputs"][0]["type"] == expected
 

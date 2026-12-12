@@ -563,7 +563,6 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
                 command=self.settings.copy_command,
                 cpu_cores=self.settings.copy_resources.cpu_cores,
                 ram_gb=self.settings.copy_resources.ram_gb,
-                tags={},
             )
         except OutputsMismatch:
             ctx.record("reason", "outputs_mismatch")
