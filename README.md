@@ -47,8 +47,9 @@ far, all experimental: `generic.routing.random`,
 `wes.workflow.trs` and `wes.workflow.git` (run WES workflows from a TRS
 or from Git repositories) and `wes.routing.workflow-type` (route WES runs
 by their workflow type) are not released yet: they need FOCA's WES run
-requests, which are on FOCA's `dev` branch only. The latest release train
-is `foca-plugins` 0.4.0.
+requests, which are on FOCA's `dev` branch only. `tes.cache.tasks` (an
+owner-scoped job cache for TES gateways, experimental) is not released
+yet either. The latest release train is `foca-plugins` 0.4.0.
 <!-- --8<-- [end:status] -->
 
 **Read the [documentation][docs]** for installing plugins, writing them,
