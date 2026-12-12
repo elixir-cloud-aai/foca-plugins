@@ -10,7 +10,10 @@ import pytest
 
 from scripts.packages import ROOT
 
-SHARED = {"attach.py": "plugins/wes/workflow/*/src/foca_plugins/wes/workflow/*"}
+SHARED = {
+    "attach.py": "plugins/wes/workflow/*/src/foca_plugins/wes/workflow/*",
+    "ranking.py": "plugins/*/routing/carbon/src/foca_plugins/*/routing/carbon",
+}
 """Shared modules (file names) and the pattern of the packages with a copy;
 every module of that name in those packages is a copy."""
 
