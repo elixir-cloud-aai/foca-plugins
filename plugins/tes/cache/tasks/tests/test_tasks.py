@@ -14,7 +14,7 @@ from importlib.metadata import entry_points
 import time
 from typing import Any
 
-from foca.plugins import Context, Principal, StoreError, StoreFullError
+from foca.plugins import Context, Principal, StoreError
 from foca.plugins.base import check_plugin_class
 from foca.plugins.config import PluginsConfig
 from foca.plugins.engine import PluginHost
@@ -1407,10 +1407,12 @@ class FullBackend(MemoryStoreBackend):
             kwargs: Further keyword arguments.
 
         Raises:
-            StoreFullError: The store is full and the key is new.
+            StoreError: The store is full and the key is new (as
+                `StoreFullError` does from FOCA 0.23 on).
         """
         if self.full and (ns, key) not in self._entries:
-            raise StoreFullError("full")
+            # `StoreFullError` from FOCA 0.23 on, a `StoreError`
+            raise StoreError("full")
         super().set(ns, key, value, *args, **kwargs)
 
 
