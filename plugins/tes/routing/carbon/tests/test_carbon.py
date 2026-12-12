@@ -11,7 +11,7 @@ from importlib.metadata import entry_points
 import time
 from typing import Any
 
-from foca.plugins import Context, Principal
+from foca.plugins import Backend, Context, Principal
 from foca.plugins.base import check_plugin_class
 from foca.plugins.config import PluginsConfig
 from foca.plugins.engine import PluginHost
@@ -28,6 +28,7 @@ from foca_plugins.tes.routing.carbon import (
     CarbonConfig,
     CarbonParams,
     Workload,
+    ranking,
 )
 
 PLUGIN_ID = "tes.routing.carbon"
@@ -173,8 +174,114 @@ def test_harness_ranks_task_workload() -> None:
     ]
 
 
+INBOUND = make_inbound({"resources": {"cpu_cores": 1, "ram_gb": 4}})
+"""Task of 1 core and 4 GB."""
+
+LABELED = make_backend(
+    "labeled",
+    labels={
+        "carbon.intensity": "100",
+        "energy.pue": "1.0",
+        "energy.power_per_core": "10",
+        "energy.power_per_gb": "1",
+    },
+)
+"""Backend with all labels: 1 core and 4 GB take 14 W, 1.4 gCO2e/h."""
+
+
+def defaulted(label: str) -> Backend:
+    """Build a backend on a cleaner grid that lacks one energy label.
+
+    Args:
+        label: Energy label left out, so that the setting of the same name
+            counts.
+
+    Returns:
+        Backend whose other values are those of `LABELED`, but for a
+        carbon intensity of 80 gCO2e/kWh.
+    """
+    labels = dict(LABELED.labels, **{"carbon.intensity": "80"})
+    del labels[label]
+    return make_backend("defaulted", labels=labels)
+
+
+@pytest.mark.parametrize(
+    ("label", "setting", "greener"),
+    [
+        ("energy.pue", {"pue": 1.2}, "defaulted"),
+        ("energy.pue", {"pue": 1.3}, "labeled"),
+        ("energy.power_per_core", {"power_per_core": 10}, "defaulted"),
+        ("energy.power_per_core", {"power_per_core": 20}, "labeled"),
+        ("energy.power_per_gb", {"power_per_gb": 1}, "defaulted"),
+        ("energy.power_per_gb", {"power_per_gb": 5}, "labeled"),
+    ],
+)
+def test_harness_applies_energy_settings(
+    label: str, setting: dict[str, float], greener: str
+) -> None:
+    """Settings of PUE and power count for backends without the label.
+
+    Args:
+        label: Energy label that one backend lacks.
+        setting: Admin setting of the same value.
+        greener: Backend that the setting makes come first.
+    """
+    harness = PluginHarness(
+        Carbon,
+        config=setting,
+        plugin_id=PLUGIN_ID,
+    )
+    routed = harness.run_route([LABELED, defaulted(label)], INBOUND)
+    assert routed[0].id == greener
+
+
+class Reversing:
+    """Stand-in for `random.SystemRandom` that reverses instead of shuffling."""
+
+    def shuffle(self, items: list[Any]) -> None:
+        """Reverse a list in place.
+
+        Args:
+            items: List.
+        """
+        items.reverse()
+
+
+@pytest.mark.parametrize(
+    ("tolerance", "order"),
+    [(0, ["a", "b", "c"]), (0.1, ["b", "a", "c"]), (1, ["c", "b", "a"])],
+)
+def test_harness_spreads_within_tolerance(
+    monkeypatch: pytest.MonkeyPatch, tolerance: float, order: list[str]
+) -> None:
+    """Backends within `tolerance` of each other are shuffled.
+
+    Args:
+        monkeypatch: Pytest fixture to patch the randomness.
+        tolerance: Parameter of the step.
+        order: Expected order, with shuffling replaced by reversing.
+    """
+    monkeypatch.setattr(ranking.random, "SystemRandom", Reversing)
+    backends = [
+        make_backend(name, labels={"carbon.intensity": intensity})
+        for name, intensity in [("a", "100"), ("b", "105"), ("c", "150")]
+    ]
+    harness = PluginHarness(
+        Carbon,
+        config={},
+        params={"tolerance": tolerance},
+        plugin_id=PLUGIN_ID,
+    )
+    assert [b.id for b in harness.run_route(backends, INBOUND)] == order
+
+
 def test_pipeline_runs_plugin() -> None:
-    """The engine loads the installed plugin, as in a `green` preset."""
+    """The engine loads the installed plugin, as in a `green` preset.
+
+    The preset's `tolerance` of 0.1 doesn't group FI and CZ, whose
+    emissions differ by a factor of about six, so their order is fixed;
+    the shuffling within the tolerance is tested above.
+    """
     conf = PluginsConfig.model_validate(
         {
             "available": {PLUGIN_ID: {"config": CONFIG}},
