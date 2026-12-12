@@ -154,8 +154,10 @@ class DistanceConfig(BaseModel):
             in total (requests run in parallel), and never more than half of
             the time left in the step.
         measure_max_inputs: Maximum number of inputs per task whose sizes
-            are asked for; further inputs count as without size. Values
-            above a quarter of `measure_threads` have no effect.
+            are looked for; further inputs count as without size. A call
+            starts at most a quarter of `measure_threads` (at least 1) new
+            requests; further inputs get a size only from the cache or
+            from a request already running for another call.
         measure_threads: Maximum number of `HEAD` requests at a time, per
             process; a call starts at most a quarter of them (and at most
             `measure_max_inputs`).
@@ -247,6 +249,8 @@ class _Locator:
             hosts (inputs, backends); `None` for no limit.
         budget: Budget of lookups of the caller; `None` for no limit.
         hosts: Locations of the hosts located in this call.
+        resolved: Hosts of this call with a public address (IP addresses,
+            or names that the resolver resolved in time).
         lookups: Number of lookups by the provider.
         cache_hits: Number of addresses found in the cache.
         failed_lookups: Number of failed lookups.
@@ -263,6 +267,7 @@ class _Locator:
     max_lookups: int | None
     budget: UserBudget | None = None
     hosts: dict[str, Location | None] = field(default_factory=dict)
+    resolved: set[str] = field(default_factory=set)
     lookups: int = 0
     cache_hits: int = 0
     failed_lookups: int = 0
@@ -289,6 +294,8 @@ class _Locator:
             literal = literals[host]
             addresses = resolved.get(host, ()) if literal is None else (literal,)
             address = public_address(addresses)
+            if address is not None:
+                self.resolved.add(host)
             self.hosts[host] = None if address is None else self._lookup(address)
 
     def _lookup(self, address: str) -> Location | None:
@@ -565,11 +572,18 @@ class Distance(Plugin[DistanceConfig, EmptyModel]):
         settings = self.settings
         sizes: dict[str, int] = {}
         if ctx.http is not None:
+            # only hosts that the plugin's bounded resolver resolved to a
+            # public address: FOCA's client then resolves them quickly
+            # (cached by the system), not in threads that nothing bounds
+            # (https://github.com/elixir-cloud-aai/foca/issues/855)
+            measured = [
+                url
+                for url in urls[: settings.measure_max_inputs]
+                if url_host(url) in locator.resolved
+            ]
             budget = min(settings.measure_timeout, ctx.remaining() / 2)
             sizes = self.size_probe.measure(
-                urls[: settings.measure_max_inputs],
-                ctx.http,
-                time.monotonic() + budget,
+                measured, ctx.http, time.monotonic() + budget
             )
         located = [
             (size, location)

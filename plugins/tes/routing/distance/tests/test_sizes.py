@@ -20,6 +20,7 @@ from foca_plugins.tes.routing.distance.sizes import (
     content_length,
     url_key,
 )
+from foca_plugins.tes.routing.distance.threads import BoundedThreads
 
 URL = "https://data.example.org/a.bam"
 
@@ -53,11 +54,13 @@ class HangingHttp(FakeHttp):
     """Fake client whose servers never answer: requests end at the deadline.
 
     Like the guarded client, a request fails once its client's deadline
-    (or timeout) has passed.
+    (or timeout) has passed, or once released.
 
     Attributes:
         asked: URLs requested, in order.
         ended: URLs whose requests ended, in order.
+        started: Released once per request, when it starts.
+        release: Set to end all requests at once.
     """
 
     def __init__(self, **kwargs: Any) -> None:
@@ -69,6 +72,8 @@ class HangingHttp(FakeHttp):
         super().__init__(**kwargs)
         self.asked: list[str] = []
         self.ended: list[str] = []
+        self.started = threading.Semaphore(0)
+        self.release = threading.Event()
 
     def request(self, method: str, url: str, **kwargs: Any) -> HttpResponse:
         """Wait until the deadline, then fail.
@@ -82,16 +87,30 @@ class HangingHttp(FakeHttp):
             RequestMaybeSent: Always, at the deadline.
         """
         self.asked.append(url)
-        time.sleep(max(min(self.remaining(), 5), 0))
+        self.started.release()
+        self.release.wait(max(min(self.remaining(), 5), 0))
         self.ended.append(url)
         raise RequestMaybeSent("timed out", reason="read_timeout")
 
 
-class SlowHttp(FakeHttp):
-    """Fake client that answers after a while."""
+class GatedHttp(FakeHttp):
+    """Fake client that answers once released.
+
+    Attributes:
+        release: Set to let requests return their canned responses.
+    """
+
+    def __init__(self, **kwargs: Any) -> None:
+        """Create the client.
+
+        Args:
+            kwargs: Arguments of `FakeHttp`.
+        """
+        super().__init__(**kwargs)
+        self.release = threading.Event()
 
     def request(self, method: str, url: str, **kwargs: Any) -> HttpResponse:
-        """Answer after 0.2 seconds.
+        """Answer once released.
 
         Args:
             method: HTTP method.
@@ -101,7 +120,7 @@ class SlowHttp(FakeHttp):
         Returns:
             Canned response.
         """
-        time.sleep(0.2)
+        self.release.wait(5)
         return super().request(method, url, **kwargs)
 
 
@@ -277,13 +296,17 @@ def test_probe_bounds_threads() -> None:
     http = HangingHttp()
     probe = make_probe(threads=2)
     urls = [f"https://h{i}.example.org/x" for i in range(5)]
-    first = threading.Thread(target=probe.measure, args=(urls[:3], http, soon(1)))
+    first = threading.Thread(target=probe.measure, args=(urls[:2], http, soon(5)))
     first.start()
-    time.sleep(0.2)
-    # the first call holds both threads until its deadline
-    assert probe.measure(urls[3:], http, soon(0.05)) == {}
+    try:
+        assert http.started.acquire(timeout=5)
+        assert http.started.acquire(timeout=5)
+        # the first call holds both threads: the second one asks nothing
+        assert probe.measure(urls[2:], http, soon(0.05)) == {}
+    finally:
+        http.release.set()
     first.join(5)
-    assert http.asked == urls[:2]
+    assert sorted(http.asked) == urls[:2]
 
 
 def test_probe_limits_requests_per_call() -> None:
@@ -295,12 +318,35 @@ def test_probe_limits_requests_per_call() -> None:
     assert sorted(http.asked) == urls[:2]
 
 
-def test_probe_coalesces_concurrent_requests() -> None:
-    """Concurrent calls for the same URL share one request."""
-    http = SlowHttp()
+def test_probe_coalesces_concurrent_requests(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Concurrent calls for the same URL share one request.
+
+    Args:
+        monkeypatch: Pytest fixture.
+    """
+    http = GatedHttp()
     http.add("HEAD", URL, headers={"Content-Length": "9"})
     probe = SizeProbe(threads=4, ttl=60, cache_size=0)
     results: list[dict[str, int]] = []
+    joined = threading.Semaphore(0)
+    start = BoundedThreads.start
+
+    def counted(self: Any, *args: Any, **kwargs: Any) -> Any:
+        """Start or join work, and note it.
+
+        Args:
+            self: Pool.
+            args: Arguments.
+            kwargs: Keyword arguments.
+
+        Returns:
+            Job, and whether it was started.
+        """
+        result = start(self, *args, **kwargs)
+        joined.release()
+        return result
+
+    monkeypatch.setattr(BoundedThreads, "start", counted)
 
     def call() -> None:
         """Measure the URL."""
@@ -309,10 +355,32 @@ def test_probe_coalesces_concurrent_requests() -> None:
     callers = [threading.Thread(target=call) for _ in range(3)]
     for caller in callers:
         caller.start()
+    try:
+        for _ in callers:  # all three got the job while it runs
+            assert joined.acquire(timeout=5)
+    finally:
+        http.release.set()
     for caller in callers:
         caller.join(5)
     assert results == [{URL: 9}] * 3
     assert len(http.calls) == 1
+
+
+def test_coalesced_request_ends_with_its_starter() -> None:
+    """A shared request ends by the deadline of the call that started it.
+
+    A later caller with more time gets no size from it.
+    """
+    http = HangingHttp()
+    probe = make_probe(threads=2)
+    first = threading.Thread(target=probe.measure, args=([URL], http, soon(0.2)))
+    first.start()
+    assert http.started.acquire(timeout=5)
+    started = time.monotonic()
+    assert probe.measure([URL], http, soon(5)) == {}
+    assert time.monotonic() - started < 2
+    first.join(5)
+    assert http.asked == [URL]
 
 
 def test_probe_frees_slots_when_requests_end() -> None:

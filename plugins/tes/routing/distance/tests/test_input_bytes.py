@@ -8,6 +8,7 @@ test needs DNS or the network.
 
 from collections.abc import Iterator
 from pathlib import Path
+import socket
 import time
 from typing import Any
 
@@ -23,6 +24,7 @@ from foca_plugins.tes.routing.distance import (
     MAX_LISTED_CANDIDATES,
     Distance,
     DistanceConfig,
+    geo,
 )
 from foca_plugins.tes.routing.distance.sizes import MAX_SIZE
 
@@ -542,3 +544,84 @@ def test_probe_keeps_failures_like_lookups(plugin: Distance) -> None:
     assert plugin.size_probe.failure_ttl == settings.cache_failure_ttl
     assert plugin.size_probe.ttl == settings.measure_cache_ttl
     assert plugin.size_probe.per_call == settings.measure_threads // 4
+
+
+def test_only_hosts_resolved_by_the_plugin_are_asked(
+    database: Path,
+    world: list[Backend],
+    addresses: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Inputs on hosts the plugin's bounded resolver didn't resolve are unsized.
+
+    So that FOCA's client never resolves names the plugin couldn't (in
+    threads the plugin doesn't bound).
+
+    Args:
+        database: Test database.
+        world: Backends.
+        addresses: Addresses in the networks of the test database.
+        monkeypatch: Pytest fixture.
+    """
+    answers = {
+        "good.example.org": [addresses["zurich"]],
+        "private.example.org": ["10.0.0.1"],
+    }
+
+    def getaddrinfo(host: str, *args: Any, **kwargs: Any) -> list[Any]:
+        """Resolve the test names; fail for others.
+
+        Args:
+            host: Host name.
+            args: Other arguments.
+            kwargs: Other keyword arguments.
+
+        Returns:
+            Address infos.
+
+        Raises:
+            OSError: The name is unknown.
+        """
+        if host not in answers:
+            raise OSError("unknown")
+        return [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 443))
+            for address in answers[host]
+        ]
+
+    monkeypatch.setattr(geo.socket, "getaddrinfo", getaddrinfo)
+    urls = [
+        "https://good.example.org/a",
+        "https://bad.example.org/b",
+        "https://private.example.org/c",
+    ]
+    http = FakeHttp()
+    for url in urls:
+        http.add("HEAD", url, headers={"Content-Length": "10"})
+    harness = make_harness(database, http, measure_input_bytes=True)
+    harness.run_route(world, make_inbound(make_task(*urls)))
+    (execution,) = harness.executions
+    assert [call.url for call in http.calls] == [urls[0]]
+    assert execution.annotations["sized_inputs"] == 1
+    assert execution.annotations["unsized_inputs"] == 2
+
+
+def test_hosts_beyond_max_hosts_are_not_asked(
+    database: Path, world: list[Backend], addresses: dict[str, str]
+) -> None:
+    """Inputs on hosts beyond `max_hosts` (not resolved) are unsized.
+
+    Args:
+        database: Test database.
+        world: Backends.
+        addresses: Addresses in the networks of the test database.
+    """
+    urls = [f"https://{addresses['zurich']}/a", "https://5.5.5.5/b"]
+    http = FakeHttp()
+    for url in urls:
+        http.add("HEAD", url, headers={"Content-Length": "10"})
+    harness = make_harness(database, http, measure_input_bytes=True, max_hosts=1)
+    harness.run_route(world, make_inbound(make_task(*urls)))
+    (execution,) = harness.executions
+    assert [call.url for call in http.calls] == [urls[0]]
+    assert execution.annotations["unsized_inputs"] == 1

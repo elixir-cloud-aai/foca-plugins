@@ -6,9 +6,17 @@ guarded HTTP client (`ctx.http`: public addresses only, no redirects) whose
 deadline is that of the measurement. The URLs come from clients, so slow or
 hostile servers must not tie up the gateway: requests run in daemon threads
 (cf. :py:class:`~foca_plugins.tes.routing.distance.threads.BoundedThreads`),
-at most a fixed number per process and per call, one per URL at a time,
-and end by the measurement's deadline. Answers are cached by a hash of the
-URL: URLs can hold credentials (e.g., presigned query strings).
+a bounded number per process and per call, one per URL at a time, and end
+by the measurement's deadline. Answers are cached by a hash of the URL:
+URLs can hold credentials (e.g., presigned query strings).
+
+The guarded client resolves the host of each request once more, in a
+thread of FOCA's own that nothing bounds and that can outlive the request
+(https://github.com/elixir-cloud-aai/foca/issues/855). The plugin
+therefore asks only for URLs whose hosts its own bounded resolver has just
+resolved, so that the system usually answers from its cache; a name server
+that answers the plugin's lookup but hangs on FOCA's can still hold such
+threads until FOCA bounds them.
 """
 
 from collections.abc import Callable, Iterable
@@ -97,10 +105,13 @@ class SizeProbe:
     its measurement, also if its caller has gone. A process runs at most
     `threads` requests at a time, one per URL (concurrent callers share
     it), and one call starts at most `per_call`; further inputs stay without
-    size in that call. Answers of `200` (with or without size) and `404` are
-    cached for `ttl`; other answers and errors (e.g., timeouts) for
-    `failure_ttl`, so that a slow server isn't asked on every request. The
-    cache holds hashes of URLs, never URLs.
+    size in that call, unless cached or already asked for by another call.
+    A shared request ends by the deadline of the call that started it: a
+    later caller with more time may get no size from it. Answers of `200`
+    (with or without size) and `404` are cached for `ttl`; other answers
+    and errors (e.g., timeouts) for `failure_ttl`, so that a slow server
+    isn't asked on every request. The cache holds hashes of URLs, never
+    URLs.
 
     Attributes:
         ttl: Seconds to keep answers of `200` and `404`.
