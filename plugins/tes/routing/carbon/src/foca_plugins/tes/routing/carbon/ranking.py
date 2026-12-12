@@ -229,8 +229,11 @@ def _label(
         value = float(text)
     except ValueError:
         raise InvalidLabel(f"label {name!r} is not a number") from None
-    if not math.isfinite(value) or value > high or value < low or (
-        strict and value == low
+    if (
+        not math.isfinite(value)
+        or value > high
+        or value < low
+        or (strict and value == low)
     ):
         raise InvalidLabel(f"label {name!r} is out of range")
     return value

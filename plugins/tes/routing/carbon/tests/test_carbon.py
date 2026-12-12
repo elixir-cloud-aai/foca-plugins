@@ -185,7 +185,9 @@ def test_pipeline_runs_plugin() -> None:
     host = PluginHost(conf, api="tes")
     try:
         task = {"resources": {"cpu_cores": 1}, "tags": {"gateway.pipeline": "green"}}
-        run = host.start(make_inbound(task), Principal(subject="alice"), request_id="r1")
+        run = host.start(
+            make_inbound(task), Principal(subject="alice"), request_id="r1"
+        )
         run.request()
         routed = run.route(BACKENDS)
         assert [b.id for b in routed] == ["fi", "cz", "unknown"]

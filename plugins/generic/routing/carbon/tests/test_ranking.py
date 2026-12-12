@@ -151,9 +151,7 @@ def test_factors_from_labels() -> None:
     assert found == Factors(intensity=20, pue=1.1, power_per_core=5, power_per_gb=0)
 
 
-@pytest.mark.parametrize(
-    "labels", [{}, {"carbon_zone": "XX"}, {"energy_pue": "1.2"}]
-)
+@pytest.mark.parametrize("labels", [{}, {"carbon_zone": "XX"}, {"energy_pue": "1.2"}])
 def test_factors_unknown_intensity(labels: dict[str, str]) -> None:
     """Without intensity label or a known zone, the intensity is unknown.
 
