@@ -93,6 +93,25 @@ def normalize_zone(zone: str) -> str:
     return zone.strip().upper()
 
 
+def _refuse_bool(value: object) -> object:
+    """Refuse booleans where numbers are expected.
+
+    Pydantic would read `true` as 1 and `false` as 0; integers stay valid.
+
+    Args:
+        value: Value of a numeric setting, before validation.
+
+    Returns:
+        The value, unchanged.
+
+    Raises:
+        ValueError: The value is a boolean.
+    """
+    if isinstance(value, bool):
+        raise ValueError("Input should be a number, not a boolean")
+    return value
+
+
 class CarbonConfig(BaseModel):
     """Admin settings of a carbon routing plugin.
 
@@ -113,12 +132,25 @@ class CarbonConfig(BaseModel):
             W/GB, is Green Algorithms' value.
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     intensities: dict[Zone, Annotated[float, Field(ge=0, le=MAX_INTENSITY)]] = {}
     pue: float = Field(default=1.56, ge=1, le=MAX_PUE)
     power_per_core: float = Field(default=12.0, gt=0, le=MAX_POWER_PER_CORE)
     power_per_gb: float = Field(default=0.3725, ge=0, le=MAX_POWER_PER_GB)
+
+    @field_validator("pue", "power_per_core", "power_per_gb", mode="before")
+    @classmethod
+    def _refuse_bools(cls, value: object) -> object:
+        """Refuse booleans as numbers.
+
+        Args:
+            value: Value of the setting, before validation.
+
+        Returns:
+            The value, unchanged.
+        """
+        return _refuse_bool(value)
 
     @field_validator("intensities", mode="before")
     @classmethod
@@ -133,7 +165,8 @@ class CarbonConfig(BaseModel):
             are left to the validation of the field).
 
         Raises:
-            ValueError: Two zones are the same apart from case or spaces.
+            ValueError: Two zones are the same apart from case or spaces,
+                or an intensity is a boolean.
         """
         if not isinstance(value, Mapping):
             return value
@@ -142,7 +175,7 @@ class CarbonConfig(BaseModel):
             key = normalize_zone(zone) if isinstance(zone, str) else zone
             if key in normalized:
                 raise ValueError(f"Zone {zone!r} is listed twice")
-            normalized[key] = intensity
+            normalized[key] = _refuse_bool(intensity)
         return normalized
 
 
@@ -160,11 +193,24 @@ class CarbonParams(BaseModel):
             backends with exactly the same emissions.
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     cores: float = Field(default=1.0, gt=0, le=MAX_CORES)
     memory_gb: float = Field(default=4.0, ge=0, le=MAX_MEMORY_GB)
     tolerance: float = Field(default=0.0, ge=0, le=1)
+
+    @field_validator("cores", "memory_gb", "tolerance", mode="before")
+    @classmethod
+    def _refuse_bools(cls, value: object) -> object:
+        """Refuse booleans as numbers.
+
+        Args:
+            value: Value of the parameter, before validation.
+
+        Returns:
+            The value, unchanged.
+        """
+        return _refuse_bool(value)
 
 
 @dataclass(frozen=True)
@@ -266,10 +312,15 @@ def factors(backend: Backend, config: CarbonConfig) -> Factors | None:
         (neither the label `carbon.intensity` nor a zone of `intensities`).
 
     Raises:
-        InvalidLabel: A label has an invalid value.
+        InvalidLabel: A label has an invalid value, also where the carbon
+            intensity is unknown (so that invalid labels are reported for
+            unrated backends too).
     """
     labels = backend.labels
     intensity = _label(labels, LABEL_INTENSITY, 0, MAX_INTENSITY, strict=False)
+    pue = _label(labels, LABEL_PUE, 1, MAX_PUE, strict=False)
+    per_core = _label(labels, LABEL_POWER_PER_CORE, 0, MAX_POWER_PER_CORE, strict=True)
+    per_gb = _label(labels, LABEL_POWER_PER_GB, 0, MAX_POWER_PER_GB, strict=False)
     if intensity is None:
         zone = labels.get(LABEL_ZONE)
         if zone is None:
@@ -277,9 +328,6 @@ def factors(backend: Backend, config: CarbonConfig) -> Factors | None:
         intensity = config.intensities.get(normalize_zone(zone))
         if intensity is None:
             return None
-    pue = _label(labels, LABEL_PUE, 1, MAX_PUE, strict=False)
-    per_core = _label(labels, LABEL_POWER_PER_CORE, 0, MAX_POWER_PER_CORE, strict=True)
-    per_gb = _label(labels, LABEL_POWER_PER_GB, 0, MAX_POWER_PER_GB, strict=False)
     return Factors(
         intensity=intensity,
         pue=config.pue if pue is None else pue,

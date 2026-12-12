@@ -102,6 +102,21 @@ def test_config_normalizes_zones() -> None:
         (CarbonParams, {"cores": 0}),
         (CarbonParams, {"memory_gb": -1}),
         (CarbonParams, {"tolerance": 1.5}),
+        (CarbonConfig, {"intensities": {"FI": float("nan")}}),
+        (CarbonConfig, {"pue": float("nan")}),
+        (CarbonConfig, {"power_per_core": float("inf")}),
+        (CarbonConfig, {"power_per_gb": float("nan")}),
+        (CarbonParams, {"cores": float("nan")}),
+        (CarbonParams, {"memory_gb": float("nan")}),
+        (CarbonParams, {"tolerance": float("nan")}),
+        (CarbonParams, {"tolerance": "nan"}),
+        (CarbonConfig, {"intensities": {"FI": False}}),
+        (CarbonConfig, {"pue": True}),
+        (CarbonConfig, {"power_per_core": True}),
+        (CarbonConfig, {"power_per_gb": False}),
+        (CarbonParams, {"cores": True}),
+        (CarbonParams, {"memory_gb": False}),
+        (CarbonParams, {"tolerance": True}),
     ],
 )
 def test_settings_are_validated(model: type[BaseModel], data: dict[str, Any]) -> None:
@@ -113,6 +128,16 @@ def test_settings_are_validated(model: type[BaseModel], data: dict[str, Any]) ->
     """
     with pytest.raises(ValidationError):
         model.model_validate(data)
+
+
+def test_settings_accept_integers() -> None:
+    """Integers count as numbers, unlike booleans."""
+    assert CarbonConfig.model_validate(
+        {"intensities": {"FI": 76}, "pue": 1, "power_per_core": 10}
+    ) == CarbonConfig(intensities={"FI": 76.0}, pue=1.0, power_per_core=10.0)
+    assert CarbonParams.model_validate({"cores": 2, "tolerance": 0}) == CarbonParams(
+        cores=2.0, tolerance=0.0
+    )
 
 
 def test_unique_zones_passes_other_values_to_validation() -> None:
@@ -151,7 +176,15 @@ def test_factors_from_labels() -> None:
     assert found == Factors(intensity=20, pue=1.1, power_per_core=5, power_per_gb=0)
 
 
-@pytest.mark.parametrize("labels", [{}, {"carbon_zone": "XX"}, {"energy_pue": "1.2"}])
+@pytest.mark.parametrize(
+    "labels",
+    [
+        {},
+        {"carbon_zone": "XX"},
+        {"energy_pue": "1.2"},
+        {"carbon_zone": "XX", "energy_power_per_core": "5"},
+    ],
+)
 def test_factors_unknown_intensity(labels: dict[str, str]) -> None:
     """Without intensity label or a known zone, the intensity is unknown.
 
@@ -172,10 +205,16 @@ def test_factors_unknown_intensity(labels: dict[str, str]) -> None:
         {"carbon_zone": "FI", "energy_pue": "inf"},
         {"carbon_zone": "FI", "energy_power_per_core": "0"},
         {"carbon_zone": "FI", "energy_power_per_gb": "101"},
+        {"energy_pue": "0.5"},
+        {"carbon_zone": "XX", "energy_power_per_core": "0"},
+        {"energy_power_per_gb": "x"},
     ],
 )
 def test_factors_refuse_invalid_labels(labels: dict[str, str]) -> None:
     """Labels that are no finite numbers in range are invalid.
+
+    Energy labels are checked also where the intensity is unknown, so that
+    invalid ones are reported for unrated backends too.
 
     Args:
         labels: Labels of the backend.
@@ -233,6 +272,15 @@ def test_rank_logs_invalid_labels(caplog: pytest.LogCaptureFixture) -> None:
         )
     assert "carbon.intensity" in caplog.text
     assert "secret" not in caplog.text
+
+
+def test_rank_counts_invalid_labels_of_unrated_backends() -> None:
+    """An invalid energy label counts also where the intensity is unknown."""
+    candidates = [backend("bad", energy_pue="0.5"), backend("fi", carbon_zone="FI")]
+    ctx = make_context()
+    result = rank(candidates, CONFIG, Workload(cores=1, memory_gb=4), 0, ctx)
+    assert [b.id for b in result] == [candidates[1].id, candidates[0].id]
+    assert (ctx.annotations["unrated"], ctx.annotations["invalid_labels"]) == (1, 1)
 
 
 def test_rank_efficiency_can_beat_intensity() -> None:

@@ -149,6 +149,9 @@ plugins:
 | `params.memory_gb` | number, 0 to 10000000 | `4.0` | memory of the reference workload, in GB |
 | `params.tolerance` | number, 0 to 1 | `0.0` | relative difference of emissions up to which backends count as equal and are tried in random order (e.g., `0.1` for 10%) |
 
+Settings and parameters are finite numbers: integers count, booleans,
+NaN and infinity are refused.
+
 The defaults of PUE and power are those of Green Algorithms: PUE 1.56, the
 global average of the [Uptime Institute's 2024
 survey](https://datacenter.uptimeinstitute.com/rs/711-RIA-145/images/2024.GlobalDataCenterSurvey.Report.pdf)
