@@ -18,7 +18,7 @@ in the docs).
   URL (`measure_cache_ttl`); annotations `sized_inputs`,
   `unsized_inputs`, `input_bytes`, `located_input_bytes` and
   `local_input_bytes` (bytes within `local_distance_km` of each
-  candidate, in the order returned), counts and bytes only (#119).
+  candidate, in the order returned), counts and bytes only (#119, #120).
 
 ## 0.2.0
 
