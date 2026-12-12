@@ -133,7 +133,7 @@ class TasksConfig(BaseModel):
         require_image_digest: Whether only images pinned by digest are
             cached.
         tag_prefix: Prefix of the tags of copy tasks (`source_task`,
-            `avoided_core_seconds`); empty: no tags.
+            `source_backend`, `avoided_core_seconds`); empty: no tags.
         cache_unattributed_clients: Whether service clients that name no
             user they act for are cached, as one owner per client. Off by
             default, as the users behind such a client would share its

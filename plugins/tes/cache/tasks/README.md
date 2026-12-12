@@ -19,7 +19,7 @@ outputs still hold what they wrote.
 | Capabilities | `task-result-caching` |
 | Maturity | experimental |
 | Data transfers | none by default; with `probe_etags`, `HEAD` requests to the hosts of task inputs (see [Data transfers](#data-transfers)) |
-| Data stored | task and backend identifiers per owner and cache key, and the lineage of output URLs, by hashes (see [Data stored](#data-stored)) |
+| Data stored | task and backend identifiers per owner and cache key, and the last writers of output URLs, by hashes (see [Data stored](#data-stored)) |
 | FOCA | 0.19, 0.20, 0.21, 0.22, 0.23 (`>=0.19.0,<0.24`) |
 
 The design, its limits and how to show the savings are in
@@ -46,17 +46,20 @@ The design, its limits and how to show the savings are in
    request), so that tasks that can't be cached cause no `HEAD` requests.
    Inputs are identified by:
    - inline `content`: its SHA-256;
-   - **lineage** (files only): an output URL of an earlier task of the
-     same owner through the plugin (`lineage`): that task's key and output
-     path, unless a later task rewrote the URL (see the `response` phase);
    - a URL that matches a pattern of `immutable_urls`: the URL;
+   - **lineage** (files only): an output URL of an earlier task of the
+     same owner through the plugin (`lineage`) that is `COMPLETE` (read
+     from the gateway, at most `max_lineage_checks` tasks per phase):
+     that task's key and output path, unless the URL was rewritten since,
+     or may have been (see the `response` phase);
    - with `probe_etags`, an `https` URL whose `HEAD` answers with a strong
      `ETag`: URL and `ETag`.
 
    Tasks that can't be cached run as they are (see
    [Annotations](#annotations) for the reasons): tasks without outputs,
    with wildcard output paths, with outputs of type `DIRECTORY`, with
-   more than `max_outputs` outputs, with an input without identity, or
+   more than `max_outputs` outputs or `max_inputs` inputs, with an input
+   without identity, or
    with an image of a mutable tag (`mutable_image_tags`, also images
    without tag; with `require_image_digest`, every image without digest).
 3. Looks up the owner's entry of the key: up to `entry_tasks` task
@@ -65,9 +68,10 @@ The design, its limits and how to show the savings are in
    through `ctx.http`, with the caller's token, so that the gateway checks
    ownership again), until the first that is `COMPLETE`, which decides:
    - `COMPLETE`, with all requested output paths among its outputs, and
-     each of its output URLs still with the lineage of this key and path
-     (no other task of the owner rewrote it since): a **hit**; otherwise
-     the task runs, and a task with rewritten outputs leaves the entry;
+     each of its output URLs still recorded as written last by this very
+     task, uncontested (no other task, of any caller, rewrote it since, or
+     may have): a **hit**; otherwise the task runs, and a task with
+     rewritten outputs leaves the entry;
    - `QUEUED`, `INITIALIZING`, `RUNNING`, `PAUSED` or `UNKNOWN`: the next
      task of the entry;
    - another state, or `401`, `403` or `404`: the task leaves the entry,
@@ -97,15 +101,22 @@ the task. The outbound request is left unchanged.
    the backend that accepted it to the entry of its key, newest first;
    copy tasks too, with the task they reuse, its backend and its avoided
    core-seconds.
-2. With `lineage`, records the lineage of each output URL:
-   - file outputs of a task with a key: the key and the output's path;
-   - file outputs of a task without key: the lineage is removed, as the
-     content has no identity any more;
-   - directory and wildcard outputs (cached or not): their URL is marked
-     as written, and files at or below it have no lineage any more;
-   - a task with more than `max_outputs` outputs: instead of one store
-     call per output, it starts a new lineage generation of the owner,
-     which revokes all of the owner's lineage at once (`lineage_reset`).
+2. With `lineage`, records the task as the last writer of each output
+   URL, for **every** accepted task: also of callers that the plugin
+   skipped, and of tasks whose `request` step failed (outputs from the
+   original request). See "Lineage" in [`DESIGN.md`](DESIGN.md):
+   - file outputs: one record per URL, for all callers (scheme and host
+     lowercased): the task identifier, its key (if any), and hashes of
+     its owner and output path. The record is *contested*, and gives no
+     lineage, if the URL's earlier writer may still write after it:
+     another owner's or an unidentified task, one that isn't finished
+     (read from the gateway, at most `max_lineage_checks` tasks), or a
+     contested record;
+   - directory and wildcard outputs: their URL is marked as written, and
+     files at or below it have no lineage any more;
+   - a task with more than `max_outputs` outputs, or any failed write of
+     lineage (e.g., a full store): a new lineage generation, which
+     revokes all lineage at once (`lineage_reset`).
 
 Store errors are recorded, never raised: the plugin never fails a task.
 It never rejects a request.
@@ -125,6 +136,7 @@ earlier task times its run time) and, in the `response` phase,
 | `invalid_task` | `skipped` | The payload is no task, or a field has an unexpected shape |
 | `no_outputs` | `skipped` | The task has no outputs |
 | `too_many_outputs` | `skipped` | The task has more than `max_outputs` outputs |
+| `too_many_inputs` | `skipped` | The task has more than `max_inputs` inputs |
 | `wildcard_output` | `skipped` | An output path has a wildcard (TES 1.1) |
 | `directory_output` | `skipped` | An output is of type `DIRECTORY` |
 | `mutable_image_tag` | `skipped` | An image has a tag of `mutable_image_tags`, or no tag |
@@ -136,7 +148,7 @@ earlier task times its run time) and, in the `response` phase,
 | `store_error` | `miss` | The store failed during the lookup |
 | `lookup_failed` | `miss` | The gateway's answer for an earlier task was unusable |
 | `outputs_mismatch` | `miss` | The complete earlier task lacks a requested output path |
-| `stale_outputs` | `miss` | An output URL of the complete earlier task was rewritten since; it leaves the entry |
+| `stale_outputs` | `miss` | An output URL of the complete earlier task was (or may have been) rewritten since, by any caller; it leaves the entry |
 | `invalidated` | `miss` or `hit` | An earlier task failed or is not the caller's; it left the entry (the next may still hit) |
 
 ### Limits
@@ -156,15 +168,21 @@ earlier task times its run time) and, in the `response` phase,
   get hits only for tasks whose inputs have one; send scripts as inline
   content, or declare immutable URLs.
 - **Lineage** assumes that output URLs are written by tasks through the
-  gateway only, and compares URLs as strings (two spellings of one
-  location are two URLs). Turn `lineage` off if users write them
-  otherwise (uploads, tasks sent to backends directly); then there are no
-  hits, unless every task writes URLs of its own (`unique_output_urls`).
+  gateway only, and compares URLs as strings, with lowercase scheme and
+  host (two other spellings of one location are two URLs). Turn `lineage`
+  off if users write them otherwise (uploads, tasks sent to backends
+  directly); then there are no hits, unless every task writes URLs of its
+  own (`unique_output_urls`). A URL that two tasks wrote at overlapping
+  times, or that another owner or a skipped caller wrote, has no lineage
+  until its record expires (`cache_ttl` after its last write). Remaining
+  gaps: an output URL rewritten while a copy task copies it; a writer
+  whose record couldn't be stored, or whose `response` step failed, and
+  that finishes after a later writer of the same URL.
 - **Directory outputs** are not cached, and directory inputs have no
   lineage: their contents can't be checked file by file. A directory or
-  wildcard output revokes the lineage of all URLs below it for
-  `cache_ttl`, also of files written there later. URLs with more than 32
-  parts have no lineage.
+  wildcard output, of any caller, revokes the lineage of all URLs below
+  it for `cache_ttl`, also of files written there later. URLs with more
+  than 32 parts have no lineage.
 - **Retention:** set `cache_ttl` below the retention of the storage of
   outputs. If outputs are deleted before, the copy task fails, its failure
   removes it from the entry at the next lookup, and a retry runs the task
@@ -174,7 +192,8 @@ earlier task times its run time) and, in the `response` phase,
   operator allows private ones in `plugins.defaults.http`).
 - **Self-calls:** each lookup calls the gateway itself, synchronously,
   while it handles the request: up to `entry_tasks` `GET` requests (2 by
-  default) per created task. A gateway needs spare request threads for
+  default) per created task, plus up to `max_lineage_checks` (4) in each
+  of the `request` and `response` phases to check writers of lineage. A gateway needs spare request threads for
   them, or at least two replicas behind its public URL: with one worker
   and few threads (e.g., proTES' chart default of 1 worker with 4
   threads), concurrent creates can take all threads and the lookups wait
@@ -184,7 +203,12 @@ earlier task times its run time) and, in the `response` phase,
   replicas; without one, each process has its own cache. Two tasks with
   the same key accepted at the same time may lose one entry (a miss, never
   a wrong hit). A lookup reads one store entry per prefix of each output
-  URL to check its lineage.
+  URL to check its lineage; `max_inputs` and `max_outputs` bound the
+  reads per task.
+- **Source backend:** FOCA doesn't tell hooks which attempt they serve.
+  If the plugin's `forward` hook failed for the attempt that the backend
+  accepted (it can only time out), `source_backend` names the backend of
+  an earlier attempt, which refused the task.
 
 ## Configuration
 
@@ -221,11 +245,13 @@ fails. Pin `copy_image` by digest in production.
 | `copy_resources` | object | `{cpu_cores: 1, ram_gb: 0.5}` | Resources of copy tasks (plus the task's `disk_gb`) |
 | `cache_ttl` | number | `604800` (7 days) | Seconds that cache entries and lineage records are kept, at most the store's `max_ttl` |
 | `entry_tasks` | integer | `2` | Tasks kept per key (1 to 8), and so the most `GET` requests to the gateway per lookup |
-| `max_outputs` | integer | `64` | Most outputs of a cached task (1 to 1024); tasks with more reset the owner's lineage |
+| `max_outputs` | integer | `64` | Most outputs of a cached task (1 to 1024); tasks with more reset all lineage |
+| `max_inputs` | integer | `64` | Most inputs of a cached task (1 to 1024) |
 | `immutable_urls` | list of regular expressions | `[]` | Input URLs whose content never changes (whole match) |
 | `probe_etags` | boolean | `false` | Identify `https` inputs by a strong `ETag` (`HEAD` request) |
 | `lineage` | boolean | `true` | Identify inputs by the earlier tasks that wrote them, and check at hits that earlier outputs weren't rewritten |
 | `unique_output_urls` | boolean | `false` | Assert that every task writes output URLs of its own, which nothing rewrites: allows hits without `lineage` |
+| `max_lineage_checks` | integer | `4` | Most earlier tasks read from the gateway per phase to check lineage (0 to 64); beyond, inputs have no lineage identity and outputs' records are contested |
 | `mutable_image_tags` | list of strings | `["latest"]` | Image tags that are not cached |
 | `require_image_digest` | boolean | `false` | Cache only images pinned by digest |
 | `tag_prefix` | string | `cache.` | Prefix of the tags of copy tasks; empty for none |
@@ -254,9 +280,11 @@ identity and of the cache key or URL:
 - per owner and cache key: identifiers of the owner's tasks at the
   gateway and of the backends that accepted them, and for copy tasks the
   identifier of the task they reuse, its backend and its core-seconds;
-- with `lineage`, per owner and output URL: the cache key and output path
-  of the task that wrote it, or a marker that a directory or wildcard
-  output wrote it; and per owner a random lineage generation.
+- with `lineage`, per output URL of every accepted task (of all
+  callers), keyed by a hash of the URL: the identifier of the task that
+  wrote it last, its cache key, and hashes of its owner and output path,
+  or a marker that a directory or wildcard output wrote it; and one random
+  lineage generation.
 
 No task payloads, outputs, tokens or names are stored. The entries are
 personal data (they belong to an identifiable owner): set the key secret,

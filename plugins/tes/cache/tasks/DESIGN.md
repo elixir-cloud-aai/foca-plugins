@@ -67,32 +67,66 @@ probed, so that tasks that can't be cached cause no requests.
 
 ### Lineage
 
-Lineage assumes that output URLs are written by tasks through the gateway:
-whenever a task through the plugin writes an output URL, its lineage is
-replaced (or removed, if the task has no key); writes from elsewhere
-(uploads, tasks sent to backends directly) are not seen. Operators whose
-users do that turn `lineage` off. URLs are compared as strings.
+Lineage follows the writes of output URLs by tasks through the gateway,
+of **all** callers: one record per URL (keyed by a hash of the URL, with
+lowercase scheme and host; the path keeps its case), replaced whenever any
+accepted task writes the URL, also tasks that the plugin skips (callers
+without identity, unattributed service clients, tasks that can't be
+cached) and tasks whose `request` step failed (their outputs are read from
+the original request). A record holds the writer's task identifier, its
+cache key, and hashes of its owner and output path; owners see nothing of
+each other's records, which only ever tell them "no lineage".
 
-Lineage fails closed where it can't follow writes exactly:
+A record gives lineage only if it fails none of these checks:
 
-- Directory and wildcard outputs write anything below their URL. Their
-  URL is marked as written (per owner, for `cache_ttl`), and a file URL
-  has no lineage while it or one of its prefixes is marked (one store read
-  per prefix; URLs with more than 32 parts have none). Directory inputs
-  never get a lineage identity. Marks have no time, so files written below
-  a marked prefix later have no lineage either, until the mark expires.
-- A task with more than `max_outputs` outputs would need one store call
-  per output. Instead, it starts a new lineage generation of the owner (a
-  random value, stored per owner); lineage records carry the generation
-  they were written in, and records of another generation don't count.
+- **The writer completed.** A record is written when a backend accepts
+  the task, before it writes anything, so it only counts once its writer
+  is `COMPLETE`: at a hit, the record of each earlier output URL must name
+  the very task (or copy task) that the lookup just read as `COMPLETE`;
+  for an input's lineage identity, the plugin reads the writer from the
+  gateway, with the caller's token, at most `max_lineage_checks` tasks per
+  phase (default 4), each once. A canceled rewriter, or a copy task
+  whose copy failed, thus leaves no lineage.
+- **No earlier writer may have written after it.** A record is
+  *contested* if, when its writer was accepted, the URL's earlier writer
+  may still have been running: another owner's or an unidentified task,
+  one that wasn't finished (read from the gateway, within the same
+  bound), or one whose record was contested itself. Contested records
+  give no lineage; the URL gets lineage again once its record expires
+  (`cache_ttl` after its last write) or a later writer is accepted after
+  an uncontested, finished one.
+- **No directory write.** Directory and wildcard outputs write anything
+  below their URL. Their URL is marked as written (for all owners, for
+  `cache_ttl`), and a file URL has no lineage while it or one of its
+  prefixes is marked (one store read per prefix; URLs with more than 32
+  parts have none). Directory inputs never get a lineage identity. Marks
+  have no time, so files written below a marked prefix later have no
+  lineage either, until the mark expires.
+- **The current generation.** Records carry the lineage generation they
+  were written in. A task with more than `max_outputs` outputs starts a
+  new generation instead of one store call per output, and so does any
+  failed write of lineage (e.g., a full store), which revokes all lineage
+  at once. Records have one size, and replacements are written before new
+  records, so they never grow the store; the generation always exists, so
+  a reset replaces it with a value of the same size, which even a full
+  store accepts. Without a stored generation (a full store before the
+  first write), nothing has lineage.
 
-Lineage also guards hits (cf. below): a hit copies the earlier task's
-output URLs, so each of them must still have the lineage of the key and
-the path, i.e., no other task of the owner rewrote it since (e.g., a task
-with other parameters that writes the same fixed URL). Without lineage,
-this can't be checked: there are no hits, unless the operator asserts
-`unique_output_urls` (every task writes URLs of its own, e.g., one prefix
-per run, and nothing rewrites them).
+Writes from outside the gateway (uploads, tasks sent to backends directly)
+are not seen; operators whose users do that turn `lineage` off. Without
+lineage, earlier outputs can't be checked: there are no hits, unless the
+operator asserts `unique_output_urls` (every task writes URLs of its own,
+e.g., one prefix per run, and nothing rewrites them).
+
+Remaining gaps, all needing writes that the gateway doesn't see in time:
+
+- Between the check and the copy: an output URL that another task
+  rewrites after the lookup checked it, while the copy task runs, is
+  copied as it is then.
+- A writer whose record couldn't be stored (a full store), or whose
+  `response` step failed, and that finishes after a later writer of the
+  same URL: the generation reset revokes the lineage before, but not the
+  later writer's.
 
 Tasks without outputs, with wildcard output paths (TES 1.1) or with
 directory outputs are not cached: the first may exist for their side
@@ -135,9 +169,10 @@ one (shared by processes and replicas), otherwise per process. Entries:
 - per owner and key, the identifiers of up to `entry_tasks` tasks at the
   gateway and of the backends that accepted them, newest first, with a
   TTL (`cache_ttl`, default 7 days);
-- per owner and output URL, the key and output path that wrote it
-  (lineage), or a mark that a directory or wildcard output wrote it, and
-  per owner a lineage generation, with the same TTL.
+- per output URL, for all owners, the last writer (task identifier, key,
+  hashes of owner and output path), or a mark that a directory or
+  wildcard output wrote it, and one lineage generation, with the same
+  TTL.
 
 No task payloads, outputs or tokens are stored; the gateway keeps the
 tasks themselves. Entries are written in the `response` phase, when a
@@ -195,7 +230,8 @@ change and is left for later):
 - resources: `copy_resources` (small), with the disk of the new task;
 - name, description and other tags as the new task; plus tags
   `<tag_prefix>source_task` (the task whose outputs are reused, through
-  copies) and `<tag_prefix>avoided_core_seconds`, which the owner sees.
+  copies), `<tag_prefix>source_backend` (the backend that ran it) and
+  `<tag_prefix>avoided_core_seconds`, which the owner sees.
 
 The routing steps after the cache then choose the backend of the copy task
 as for any task (e.g., the closest to the data). The copy task itself
@@ -232,7 +268,10 @@ The backend comes from FOCA's plugin API, so it works with any gateway:
 the `forward` phase notes the backend of each attempt (`Backend.id`), and
 the `response` phase, which runs for the attempt that the backend
 accepted, stores it with the task's item of the entry; copy tasks keep the
-backend of the task they reuse.
+backend of the task they reuse. FOCA doesn't tell hooks which attempt
+they serve, so if the plugin's `forward` hook failed for the accepted
+attempt (it can only time out), the backend of an earlier attempt that
+refused the task is recorded instead.
 
 What to show:
 
