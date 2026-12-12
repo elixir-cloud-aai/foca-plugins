@@ -251,6 +251,7 @@ def task_key(
     mutable_tags: Sequence[str] = ("latest",),
     require_digest: bool = False,
     max_outputs: int = 64,
+    max_inputs: int = 64,
 ) -> str:
     """Compute the cache key of a task.
 
@@ -270,6 +271,8 @@ def task_key(
         mutable_tags: Cf. `check_image()`.
         require_digest: Cf. `check_image()`.
         max_outputs: Cf. `outputs_of()`.
+        max_inputs: Most inputs of a task that is cached (so that
+            identifying them stays bounded).
 
     Returns:
         Hexadecimal SHA-256 of the key's parts.
@@ -290,12 +293,17 @@ def task_key(
     inputs = task.get("inputs") or []
     if not isinstance(inputs, list):
         raise NotCacheable("invalid_task")
+    if len(inputs) > max_inputs:
+        raise NotCacheable("too_many_inputs")
     paths = [_path(item) for item in inputs]
-    identities = [identify(item) for item in inputs]
+    identities: list[str | None] = []
+    for item in inputs:
+        identity = identify(item)
+        if identity is None and probe is None:
+            raise NotCacheable("input_without_identity")
+        identities.append(identity)
     for position, identity in enumerate(identities):
-        if identity is None:
-            if probe is None:
-                raise NotCacheable("input_without_identity")
+        if identity is None and probe is not None:
             identities[position] = probe(inputs[position])
     input_parts = sorted(
         (

@@ -288,3 +288,30 @@ def test_parse_outputs(value: Any, expected: list[Output] | None) -> None:
         expected: Parsed outputs.
     """
     assert parse_outputs(value) == expected
+
+
+def test_identification_stops_without_probe() -> None:
+    """Without probe, inputs after one without identity aren't identified."""
+    calls: list[str] = []
+
+    def cheap(item: Mapping[str, Any]) -> str | None:
+        calls.append(item["path"])
+        return None
+
+    with pytest.raises(NotCacheable, match="input_without_identity"):
+        task_key(make_task(), cheap)
+    assert calls == ["/in/a"]
+
+
+def test_too_many_inputs_are_not_cached() -> None:
+    """Tasks with more inputs than allowed are not cached, unidentified."""
+    calls: list[str] = []
+
+    def cheap(item: Mapping[str, Any]) -> str | None:
+        calls.append(item["path"])
+        return "x"
+
+    with pytest.raises(NotCacheable, match="too_many_inputs"):
+        task_key(make_task(), cheap, max_inputs=1)
+    assert calls == []
+    assert task_key(make_task(), cheap, max_inputs=2)

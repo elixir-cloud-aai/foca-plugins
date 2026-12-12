@@ -1132,6 +1132,17 @@ def test_entries_expire_after_cache_ttl() -> None:
             "too_many_outputs",
         ),
         ({"mutable_image_tags": ["1.2"]}, make_task(), "mutable_image_tag"),
+        (
+            {"max_inputs": 1},
+            {
+                **make_task(),
+                "inputs": [
+                    {"content": "a", "path": "/in/a"},
+                    {"content": "b", "path": "/in/b"},
+                ],
+            },
+            "too_many_inputs",
+        ),
     ],
 )
 def test_settings_decide_what_is_cached(

@@ -96,6 +96,7 @@ class TasksConfig(BaseModel):
         entry_tasks: Most tasks kept per key, newest first; each lookup
             reads up to this many tasks from the gateway.
         max_outputs: Most outputs of a task that is cached.
+        max_inputs: Most inputs of a task that is cached.
         immutable_urls: Regular expressions (whole match) of input URLs
             whose content never changes; the URL is their identity.
         probe_etags: Whether to identify `https` inputs by a strong `ETag`
@@ -128,6 +129,7 @@ class TasksConfig(BaseModel):
     cache_ttl: float = Field(default=7 * 86400, gt=0)
     entry_tasks: int = Field(default=2, ge=1, le=8)
     max_outputs: int = Field(default=64, ge=1, le=1024)
+    max_inputs: int = Field(default=64, ge=1, le=1024)
     immutable_urls: list[str] = []
     probe_etags: bool = False
     lineage: bool = True
@@ -278,10 +280,13 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
             key = task_key(
                 task,
                 lambda item: self._identify(item, owner, ctx),
-                lambda item: self._probe(item, ctx),
+                (lambda item: self._probe(item, ctx))
+                if self.settings.probe_etags
+                else None,
                 mutable_tags=self.settings.mutable_image_tags,
                 require_digest=self.settings.require_image_digest,
                 max_outputs=self.settings.max_outputs,
+                max_inputs=self.settings.max_inputs,
             )
         except NotCacheable as exc:
             ctx.record("cache", "skipped")
