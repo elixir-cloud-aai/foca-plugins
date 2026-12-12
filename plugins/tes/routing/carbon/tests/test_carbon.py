@@ -261,7 +261,7 @@ def test_harness_spreads_within_tolerance(
         tolerance: Parameter of the step.
         order: Expected order, with shuffling replaced by reversing.
     """
-    monkeypatch.setattr(ranking.random, "SystemRandom", Reversing)
+    monkeypatch.setattr(ranking, "SystemRandom", Reversing)
     backends = [
         make_backend(name, labels={"carbon.intensity": intensity})
         for name, intensity in [("a", "100"), ("b", "105"), ("c", "150")]

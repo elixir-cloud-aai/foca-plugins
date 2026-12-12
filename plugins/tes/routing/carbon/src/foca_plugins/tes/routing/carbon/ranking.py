@@ -76,6 +76,10 @@ ZONE_PATTERN = r"^[A-Z0-9][A-Z0-9_-]{0,31}$"
 
 Zone = Annotated[str, StringConstraints(pattern=ZONE_PATTERN)]
 
+SystemRandom = random.SystemRandom
+"""Source of the randomness that spreads load (an alias, so that tests
+can replace it here without patching the `random` module)."""
+
 
 def normalize_zone(zone: str) -> str:
     """Normalize a grid zone for comparison.
@@ -354,7 +358,7 @@ def _spread(
     """
     if tolerance == 0:
         return list(rated)
-    rng = random.SystemRandom()
+    rng = SystemRandom()
     result: list[tuple[float, Backend]] = []
     group: list[tuple[float, Backend]] = []
     for item in rated:
