@@ -108,22 +108,56 @@ def test_plugin_meets_contract(api: str) -> None:
     )
 
 
-def test_harness_ranks_reference_workload() -> None:
-    """Through the engine, the reference workload of the parameters counts."""
-    harness = PluginHarness(
-        Carbon,
-        config=CONFIG,
-        params={"cores": 4, "memory_gb": 16},
-        plugin_id=PLUGIN_ID,
-    )
-    routed = harness.run_route(BACKENDS, make_inbound({"resources": {"cpu_cores": 64}}))
-    assert [b.id for b in routed] == ["fi", "cz", "unknown"]
+@pytest.mark.parametrize(
+    ("params", "order", "cores", "memory_gb"),
+    [
+        ({}, ["cores", "memory"], 1, 4),
+        ({"cores": 1, "memory_gb": 64}, ["memory", "cores"], 1, 64),
+        ({"cores": 16, "memory_gb": 1}, ["cores", "memory"], 16, 1),
+    ],
+)
+def test_harness_ranks_reference_workload(
+    params: dict[str, float], order: list[str], cores: float, memory_gb: float
+) -> None:
+    """Through the engine, the reference workload of the parameters counts.
+
+    The backends are on the same grid but differ in power per core and per
+    GB, so the workload decides between them; the request (64 cores) does
+    not count.
+
+    Args:
+        params: Parameters of the step.
+        order: Expected order of the backends.
+        cores: Cores of the workload compared.
+        memory_gb: Memory of the workload compared, in GB.
+    """
+    backends = [
+        make_backend(
+            "memory",
+            labels={
+                "carbon.intensity": "100",
+                "energy.power_per_core": "20",
+                "energy.power_per_gb": "0.1",
+            },
+        ),
+        make_backend(
+            "cores",
+            labels={
+                "carbon.intensity": "100",
+                "energy.power_per_core": "2",
+                "energy.power_per_gb": "2",
+            },
+        ),
+    ]
+    harness = PluginHarness(Carbon, config={}, params=params, plugin_id=PLUGIN_ID)
+    request = make_inbound({"resources": {"cpu_cores": 64}})
+    assert [b.id for b in harness.run_route(backends, request)] == order
     ((phase, outcome, annotations),) = [
         (e.phase, e.outcome, e.annotations) for e in harness.executions
     ]
     assert (phase, outcome) == ("route", "ok")
-    assert annotations["cores"] == 4
-    assert annotations["memory_gb"] == 16
+    assert annotations["cores"] == cores
+    assert annotations["memory_gb"] == memory_gb
     assert annotations["from_request"] == 0
 
 
