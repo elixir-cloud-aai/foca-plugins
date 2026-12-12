@@ -127,6 +127,10 @@ Remaining gaps, all needing writes that the gateway doesn't see in time:
   `response` step failed, and that finishes after a later writer of the
   same URL: the generation reset revokes the lineage before, but not the
   later writer's.
+- Two writers of one URL whose `response` steps record it at the same
+  moment: both read the earlier record before either writes, so neither
+  marks the other as contested (the store has no compare-and-set), and
+  the surviving record may not name the task that writes last.
 
 Tasks without outputs, with wildcard output paths (TES 1.1) or with
 directory outputs are not cached: the first may exist for their side

@@ -177,7 +177,9 @@ earlier task times its run time) and, in the `response` phase,
   until its record expires (`cache_ttl` after its last write). Remaining
   gaps: an output URL rewritten while a copy task copies it; a writer
   whose record couldn't be stored, or whose `response` step failed, and
-  that finishes after a later writer of the same URL.
+  that finishes after a later writer of the same URL; two writers of one
+  URL whose `response` steps record it at the same moment (the store has
+  no compare-and-set, so neither sees the other).
 - **Directory outputs** are not cached, and directory inputs have no
   lineage: their contents can't be checked file by file. A directory or
   wildcard output, of any caller, revokes the lineage of all URLs below
