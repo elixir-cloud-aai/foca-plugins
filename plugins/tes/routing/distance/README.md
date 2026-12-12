@@ -55,11 +55,12 @@ located. It never rejects a request.
 
 Annotations, counts only (and, with `measure_input_bytes`, bytes, see
 [Input bytes per location](#input-bytes-per-location-opt-in); hosts,
-addresses, URLs and places of inputs could be personal data): `inputs` (input URLs), `input_hosts`, `located_inputs`
-(input URLs with a location), `located_backends`, `lookups` (by the
-provider), `cache_hits`, `failed_lookups` and `skipped_lookups`
-(addresses not looked up for lack of time, beyond `dbip_max_lookups` or
-beyond the caller's `dbip_user_daily_lookups`).
+addresses, URLs and places of inputs could be personal data): `inputs`
+(input URLs), `input_hosts`, `located_inputs` (input URLs with a
+location), `located_backends`, `lookups` (by the provider), `cache_hits`,
+`failed_lookups` and `skipped_lookups` (addresses not looked up for lack
+of time, beyond `dbip_max_lookups` or beyond the caller's
+`dbip_user_daily_lookups`).
 The order is in the provenance of each request (`route.candidates_out`).
 
 ### Input bytes per location (opt-in)
@@ -70,15 +71,20 @@ avoids can be measured for any workflow. For each task it routes (not for
 those it raises `NotApplicable` for), after ranking:
 
 1. It asks the servers of the task's `http` and `https` inputs for their
-   sizes: a `HEAD` request per input URL (at most `measure_max_inputs`
-   per task; values above a quarter of `measure_threads` have no effect),
-   with `Accept-Encoding: identity`, through FOCA's guarded HTTP client
-   (`ctx.http`: public addresses only, no redirects, `https` only unless
-   the operator allows `http` in `plugins.defaults.http`). If the operator
-   allows private addresses there (`allow_private_addresses`), the plugin
-   asks nothing, so that URLs that clients choose can't reach internal
-   hosts. A size is the `Content-Length` of a `200` response without
-   content coding, if it is a plain decimal number.
+   sizes: a `HEAD` request per input URL, with `Accept-Encoding:
+   identity`, through FOCA's guarded HTTP client (`ctx.http`: public
+   addresses only, no redirects, `https` only unless the operator allows
+   `http` in `plugins.defaults.http`). It looks at most at
+   `measure_max_inputs` inputs per task, and starts at most a quarter of
+   `measure_threads` (at least 1) new requests per task; further inputs
+   get a size only from the cache or from a request already running for
+   another task. It asks only for inputs whose hosts it has just resolved
+   to a public address (step 2 of [What it does](#what-it-does)). If the
+   operator allows private addresses in `ctx.http`
+   (`allow_private_addresses`), the plugin asks nothing, so that URLs that
+   clients choose can't reach internal hosts. A size is the
+   `Content-Length` of a `200` response without content coding, if it is
+   a plain decimal number of at most 2^53 - 1.
 2. It records, as annotations of the call (counts and bytes only, never
    hosts, addresses or URLs):
    - `sized_inputs`: input URLs with a size;
@@ -109,9 +115,11 @@ Limits:
 - Inputs without a size are counted (`unsized_inputs`), never guessed:
   inputs of other schemes (e.g., `s3://`, `ftp://`, `file://`), servers
   that don't answer `HEAD` with a size (e.g., redirects, errors, chunked
-  or encoded responses), URLs longer than 8 KiB, requests that failed or
-  took too long, inputs beyond `measure_max_inputs` or the thread limits
-  below, and all inputs where private addresses are allowed.
+  or encoded responses), a `Content-Length` above 2^53 - 1, URLs longer
+  than 8 KiB, hosts that weren't resolved to a public address in time
+  (or beyond `max_hosts`), requests that failed or took too long, inputs
+  beyond `measure_max_inputs` or the thread limits below, and all inputs
+  where private addresses are allowed.
 - Sizes are what servers say; they are not checked. Each input URL counts
   once, also if the task lists it more than once. Sums are capped at
   2^53 - 1 bytes.
@@ -138,7 +146,16 @@ the step's deadline:
   threads are free again;
 - each process runs at most `measure_threads` (64) requests at a time, in
   threads of their own, one per URL (concurrent tasks with the same input
-  share it); a call starts at most a quarter of them.
+  share it); a call starts at most a quarter of them. A shared request
+  ends by the deadline of the task that started it, so a later task with
+  more time may get no size from it;
+- the guarded client resolves the host of each request once more, in a
+  thread of FOCA's that nothing bounds and that can outlive the request
+  ([foca#855](https://github.com/elixir-cloud-aai/foca/issues/855)). As
+  the plugin asks only for hosts its own bounded resolver has just
+  resolved, the system usually answers from its cache. A name server that
+  answers the plugin's lookup but hangs on FOCA's can still hold such
+  threads, beyond `measure_threads`, until FOCA bounds them.
 
 The measurement never changes the order and never fails routing. It is
 off by default, so that gateways send no requests to the servers of
@@ -222,7 +239,7 @@ know them: they are exact, and need no lookup.
 | `config.cache_failure_ttl` | seconds, ≥ 0 | `60` | time to keep addresses whose lookup failed as unlocated, and failed size requests (`measure_input_bytes`) |
 | `config.measure_input_bytes` | boolean | `false` | whether to record the bytes of the inputs of routed tasks, in total and near each candidate, with `HEAD` requests to the servers of inputs (see [Input bytes per location](#input-bytes-per-location-opt-in)) |
 | `config.measure_timeout` | seconds, up to 60 | `2.0` | time to ask for the sizes of a task's inputs, in total (and never more than half of the time left in the step) |
-| `config.measure_max_inputs` | 1 to 1000 | `16` | input URLs per task whose sizes are asked for; further ones count as without size; values above a quarter of `measure_threads` have no effect |
+| `config.measure_max_inputs` | 1 to 1000 | `16` | input URLs per task whose sizes are looked for; further ones count as without size; a task starts at most a quarter of `measure_threads` (at least 1) new requests, and further inputs get a size only from the cache or a request already running |
 | `config.measure_threads` | 1 to 256 | `64` | `HEAD` requests at a time, per process (a call: at most a quarter) |
 | `config.measure_cache_ttl` | seconds, ≥ 0 | `300` | time to keep the answers of `200` and `404` (sizes, also none), by a hash of the URL; other answers and errors are kept for `cache_failure_ttl` |
 | `config.local_distance_km` | kilometres, 0 to 20040 | `50` | distance within which an input counts as at a candidate's site (only with `measure_input_bytes`) |
