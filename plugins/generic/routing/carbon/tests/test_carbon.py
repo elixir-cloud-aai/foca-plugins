@@ -7,9 +7,10 @@ the plugin through its installed entry point, as gateway apps do.
 """
 
 from importlib.metadata import entry_points
+from inspect import signature
 from typing import Any
 
-from foca.plugins import Principal
+from foca.plugins import InboundRequest, Principal
 from foca.plugins.base import check_plugin_class
 from foca.plugins.config import PluginsConfig
 from foca.plugins.engine import PluginHost
@@ -30,6 +31,42 @@ BACKENDS = [
     make_backend("unknown"),
     make_backend("fi", labels={"carbon.zone": "FI"}),
 ]
+
+WES_KIT = "api" in signature(make_inbound).parameters
+"""Whether FOCA's test kit builds requests of other APIs than TES.
+
+FOCA 0.23 added WES requests to the test kit (`make_inbound(api=)`) and the
+engine; with earlier FOCA, the plugin runs for any API, but only TES
+requests can be built in tests.
+"""
+
+APIS = [
+    "tes",
+    pytest.param(
+        "wes",
+        marks=pytest.mark.skipif(
+            not WES_KIT, reason="FOCA's test kit builds WES requests from 0.23 on"
+        ),
+    ),
+]
+"""APIs whose requests the tests run the plugin on."""
+
+
+def inbound(api: str) -> InboundRequest:
+    """Build a minimal inbound request of an API.
+
+    Args:
+        api: API of a gateway app; other than `tes` only if `WES_KIT`.
+
+    Returns:
+        Inbound request, with FOCA's default payload of the API.
+    """
+    if api == "tes":
+        return make_inbound()
+    # Passed as a mapping: the keyword exists only from FOCA 0.23 on, and
+    # mypy runs against every supported FOCA version
+    kwargs: dict[str, Any] = {"api": api}
+    return make_inbound(**kwargs)
 
 
 def test_entry_point_is_registered() -> None:
@@ -59,7 +96,7 @@ def test_plugin_class_describes_itself() -> None:
     assert Carbon.data_stored == ()
 
 
-@pytest.mark.parametrize("api", ["tes", "wes"])
+@pytest.mark.parametrize("api", APIS)
 def test_plugin_meets_contract(api: str) -> None:
     """The plugin passes FOCA's contract checks.
 
@@ -90,11 +127,12 @@ def test_harness_ranks_reference_workload() -> None:
     assert annotations["from_request"] == 0
 
 
-def make_host(config: dict[str, Any]) -> PluginHost:
+def make_host(config: dict[str, Any], api: str) -> PluginHost:
     """Create a plugin host that loads the installed plugin.
 
     Args:
         config: Admin settings of the plugin.
+        api: API of the gateway app.
 
     Returns:
         Host whose default pipeline routes with the plugin, falling back to
@@ -114,16 +152,19 @@ def make_host(config: dict[str, Any]) -> PluginHost:
             ],
         }
     )
-    return PluginHost(conf, api="wes")
+    return PluginHost(conf, api=api)
 
 
-def test_pipeline_runs_plugin() -> None:
-    """The engine loads the installed plugin and routes with it."""
-    host = make_host(CONFIG)
+@pytest.mark.parametrize("api", APIS)
+def test_pipeline_runs_plugin(api: str) -> None:
+    """The engine loads the installed plugin and routes with it.
+
+    Args:
+        api: API of a gateway app.
+    """
+    host = make_host(CONFIG, api)
     try:
-        run = host.start(
-            make_inbound(api="wes"), Principal(subject="alice"), request_id="r1"
-        )
+        run = host.start(inbound(api), Principal(subject="alice"), request_id="r1")
         run.request()
         routed = run.route(BACKENDS)
         assert [b.id for b in routed] == ["fi", "cz", "unknown"]
@@ -132,13 +173,16 @@ def test_pipeline_runs_plugin() -> None:
         host.close()
 
 
-def test_pipeline_falls_back_without_intensities() -> None:
-    """Without known intensities, the next alternative routes."""
-    host = make_host({})
+@pytest.mark.parametrize("api", APIS)
+def test_pipeline_falls_back_without_intensities(api: str) -> None:
+    """Without known intensities, the next alternative routes.
+
+    Args:
+        api: API of a gateway app.
+    """
+    host = make_host({}, api)
     try:
-        run = host.start(
-            make_inbound(api="wes"), Principal(subject="alice"), request_id="r1"
-        )
+        run = host.start(inbound(api), Principal(subject="alice"), request_id="r1")
         run.request()
         assert [b.id for b in run.route(BACKENDS)] == ["cz", "unknown", "fi"]
         assert [(e.plugin, e.outcome) for e in run.executions] == [
