@@ -14,6 +14,7 @@ dependencies (and scanner findings) out of their images.
     `tes.routing.distance` (0.2.0 each) and `tes.data.crypt4gh` (0.1.1),
     are experimental; the latest release train is `foca-plugins` 0.4.0,
     which pins all three.
+    `tes.cache.tasks` (experimental) is not released yet.
     Distributions named below that don't exist yet are examples of the
     naming scheme.
 
@@ -37,6 +38,8 @@ those of `foca-plugins` 0.4.0 are the same.
 `wes.workflow.trs`, `wes.workflow.git` and `wes.routing.workflow-type` are
 in no extra yet: they can't be released before FOCA releases the WES run
 requests of its plugin API, which they need (see their READMEs).
+`tes.cache.tasks` is in no extra yet either: it joins a release train
+when it is released.
 
 For example:
 

@@ -10,6 +10,7 @@ resolution-markers = [
 members = [
     "foca-plugin-generic-example-noop",
     "foca-plugin-generic-routing-random",
+    "foca-plugin-tes-cache-tasks",
     "foca-plugin-tes-data-crypt4gh",
     "foca-plugin-tes-routing-distance",
     "foca-plugin-wes-routing-workflow-type",
@@ -1296,6 +1297,21 @@ requires-dist = [
 name = "foca-plugin-generic-routing-random"
 version = "0.2.0"
 source = { editable = "plugins/generic/routing/random" }
+dependencies = [
+    { name = "foca" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "foca", git = "https://github.com/elixir-cloud-aai/foca?branch=dev" },
+    { name = "pydantic", specifier = ">=2.7,<3" },
+]
+
+[[package]]
+name = "foca-plugin-tes-cache-tasks"
+version = "0.1.0"
+source = { editable = "plugins/tes/cache/tasks" }
 dependencies = [
     { name = "foca" },
     { name = "pydantic" },
