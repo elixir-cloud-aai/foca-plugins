@@ -18,10 +18,10 @@ in FOCA's `docs/plugins.md` (https://foca.readthedocs.io/en/latest/plugins/).
 """
 
 from collections.abc import Mapping
-import contextlib
 from dataclasses import dataclass
 import hashlib
 import re
+import time
 from typing import Any
 from urllib.parse import quote
 import uuid
@@ -68,15 +68,19 @@ NO_HASH = "0" * 64
 TASK_ID = re.compile(r"[A-Za-z0-9._:~-]{1,64}")
 """Task identifiers that lineage records keep (others: none)."""
 
-RECORD_LENGTH = 32 + 4 * 64 + 1
+RECORD_LENGTH = 32 + 4 * 64 + 16 + 1
 """Length of lineage records, the same for all, so replacing one never
 grows the store."""
+
+MAX_MARKERS = 1024
+"""Most directories that a writer with too many outputs marks."""
 
 MAX_URL_DEPTH = 32
 """Most parts of a URL that has lineage (one store read per part)."""
 
-RUNNING_STATES = frozenset({"QUEUED", "INITIALIZING", "RUNNING", "PAUSED", "UNKNOWN"})
-"""States of earlier tasks that may still complete."""
+ENDED_STATES = frozenset({"EXECUTOR_ERROR", "SYSTEM_ERROR", "CANCELED", "PREEMPTED"})
+"""Final states of earlier tasks other than `COMPLETE`; in all others
+(e.g., `CANCELING`), a task may still write."""
 
 GONE_STATUSES = frozenset({401, 403, 404})
 """Statuses of the gateway for earlier tasks that the caller can't get."""
@@ -108,7 +112,8 @@ class TasksConfig(BaseModel):
         copy_command: Command of the executor of copy tasks.
         copy_resources: Resources of copy tasks.
         cache_ttl: Seconds that entries and lineage records are kept; set
-            it below the retention of the storage of outputs.
+            it below the retention of the storage of outputs, and above
+            the longest run time of tasks.
         entry_tasks: Most tasks kept per key, newest first; each lookup
             reads up to this many tasks from the gateway.
         max_outputs: Most outputs of a task that is cached.
@@ -258,6 +263,7 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
     settings: TasksConfig
     base_url: str
     patterns: tuple[re.Pattern[str], ...]
+    suspended: bool
 
     def setup(self, config: TasksConfig) -> None:
         """Keep the settings; idempotent.
@@ -268,6 +274,8 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         self.settings = config
         self.base_url = str(config.gateway_url).rstrip("/")
         self.patterns = tuple(re.compile(pattern) for pattern in config.immutable_urls)
+        # set when revoking lineage failed (cf. `_revoke()`)
+        self.suspended = False
 
     def on_request(self, request: InboundRequest, ctx: Context) -> None:
         """Look up the task; rewrite it into a copy task on a hit.
@@ -347,15 +355,17 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
             ctx.record("avoided_core_seconds", round(avoided, 3))
 
     def on_forward(self, outbound: OutboundRequest, ctx: Context) -> None:
-        """Note the backend of the attempt, for the entry of the task.
+        """Note the backend and time of the attempt.
 
         The `response` phase runs for the attempt whose backend accepted
-        the task, so the backend noted last is that one.
+        the task, so the backend noted last is that one (for the entry of
+        the task); the time orders writers of lineage (cf. `_contested()`).
 
         Args:
             outbound: Outbound request to a backend (left unchanged).
             ctx: Context of the call.
         """
+        ctx.state["forwarded"] = _now()
         if "owner" in ctx.state:
             ctx.state["backend"] = outbound.backend.id
 
@@ -535,8 +545,12 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
 
         Raises:
             StoreError: The store failed (e.g., it is full and has no
-                generation yet).
+                generation yet), or lineage is suspended in this process
+                and the reset that ends it failed (cf. `_revoke()`).
         """
+        if self.suspended:
+            self._reset(store, ctx)
+            self.suspended = False
         if "generation" not in ctx.state:
             key = store.key_for(GENERATION_KEY)
             value = store.get(key)
@@ -686,6 +700,8 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
             ctx.record("reason", "outputs_mismatch")
             return None
         if self.settings.lineage:
+            # a reset since the request read the generation revokes the hit
+            ctx.state.pop("generation", None)
             try:
                 own = self._owner_hash(store, owner)
                 holds = True
@@ -720,7 +736,8 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
 
         Returns:
             The task if it is `COMPLETE`, or else a verdict: `next` (it may
-            still complete), `ended` (it failed or was canceled), `gone`
+            still complete or write, e.g., `CANCELING`, or its state is
+            unknown), `ended` (it failed or was canceled), `gone`
             (it isn't the caller's, or vanished) or `failed` (the gateway's
             answer is unusable).
         """
@@ -744,9 +761,9 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         state = earlier.get("state")
         if state == "COMPLETE":
             return earlier
-        if state in RUNNING_STATES:
-            return "next"
-        return "ended"
+        if state in ENDED_STATES:
+            return "ended"
+        return "next"
 
     def _remove(self, store: Store, entry_key: str, task_id: str, ctx: Context) -> None:
         """Remove a task from its entry (the entry, if it was the last).
@@ -844,6 +861,7 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         try:
             if len(outputs) > self.settings.max_outputs:
                 self._reset(store, ctx)
+                self._mark_parents(store, outputs, ctx)
                 return
             generation = self._generation(store, ctx)
             own = self._owner_hash(store, owner)
@@ -858,28 +876,111 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
                     continue
                 normal = _normal(output["url"])
                 previous = _decode(store.get(store.key_for(LINEAGE_KEY, normal)))
-                files.append((normal, output["path"], previous))
+                below = self._marked(store, normal)
+                files.append((normal, output["path"], previous, below))
             # replacements first: they never grow the store
             files.sort(key=lambda file: file[2] is None)
-            for normal, path, previous in files:
-                contested = self._contested(previous, owner, own, task, ctx)
+            forwarded = ctx.state.get("forwarded")
+            now = _now()
+            for normal, path, previous, below in files:
+                contested = below or self._contested(
+                    previous, owner, own, task, forwarded, ctx
+                )
                 record = _encode(
                     generation,
                     own,
                     key or NO_HASH,
                     NO_HASH if path is None else _sha(path),
                     task,
+                    now,
                     contested,
                 )
                 store.set(store.key_for(LINEAGE_KEY, normal), record, ttl=ttl)
             for output in outputs:
                 if output["prefix"]:
-                    marker = store.key_for(PREFIX_KEY, _normal(output["url"]))
+                    marker = store.key_for(PREFIX_KEY, _directory(output["url"]))
                     store.set(marker, 1, ttl=ttl)
         except StoreError:
             ctx.record("store_error", True)
-            with contextlib.suppress(StoreError):
-                self._reset(store, ctx)
+            self._revoke(store, ctx)
+
+    def _mark_parents(
+        self, store: Store, outputs: list[dict[str, Any]], ctx: Context
+    ) -> None:
+        """Mark the directories of a writer with too many outputs.
+
+        At most `max_outputs` directories (or, if its outputs lie in more
+        top-level locations, `MAX_MARKERS`), so that files that later
+        writers write below them are contested (cf. `_marked()`).
+
+        Args:
+            store: Plugin store.
+            outputs: What the writer's outputs write (cf. `_written()`).
+            ctx: Context of the call.
+
+        Raises:
+            StoreError: The store failed.
+        """
+        urls = [output["url"] for output in outputs]
+        directories = _parents(urls, self.settings.max_outputs) or _parents(
+            urls, MAX_MARKERS
+        )
+        if directories is None:
+            ctx.record("lineage_unmarked", True)
+            return
+        for directory in directories:
+            store.set(
+                store.key_for(PREFIX_KEY, directory), 1, ttl=self.settings.cache_ttl
+            )
+
+    def _marked(self, store: Store, normal: str) -> bool:
+        """Tell whether a directory output may have written a file URL.
+
+        Args:
+            store: Plugin store.
+            normal: Normalized URL (cf. `_normal()`).
+
+        Returns:
+            Whether the URL or one of its prefixes is marked, or it is too
+            deep to check.
+
+        Raises:
+            StoreError: The store failed.
+        """
+        prefixes = _prefixes(normal)
+        if prefixes is None:
+            return True
+        return any(
+            store.get(store.key_for(PREFIX_KEY, prefix)) is not None
+            for prefix in prefixes
+        )
+
+    def _revoke(self, store: Store, ctx: Context) -> None:
+        """Revoke all lineage after a failed write, failing closed.
+
+        Starts a new generation (a replacement of the same size); if the
+        store refuses that, deletes the generation (a new one is made when
+        it is next read); if that fails as well, suspends lineage in this
+        process until a reset succeeds (cf. `_generation()`).
+
+        Never raises.
+
+        Args:
+            store: Plugin store.
+            ctx: Context of the call.
+        """
+        try:
+            self._reset(store, ctx)
+            return
+        except StoreError:
+            pass
+        ctx.state.pop("generation", None)
+        try:
+            if store.delete(store.key_for(GENERATION_KEY)):
+                ctx.record("lineage_reset", True)
+        except StoreError:
+            self.suspended = True
+            ctx.record("lineage_suspended", True)
 
     def _contested(
         self,
@@ -887,15 +988,24 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         owner: tuple[str, ...] | None,
         own: str,
         task: str,
+        forwarded: Any,
         ctx: Context,
     ) -> bool:
         """Tell whether a URL's earlier writer may still write after a task.
+
+        Contested if the earlier writer is another owner's or unknown, its
+        record is contested, it may still write (cf. `_task_state()`), or
+        its record was written after the new writer was forwarded (a
+        delayed `response` step of an older writer, whose data a newer
+        writer may have replaced).
 
         Args:
             previous: Record of the URL's earlier writer, if any.
             owner: Owner of the new writer; `None` if unidentified.
             own: Hash of that owner.
             task: Identifier of the new writer (empty if unknown).
+            forwarded: Time at which the new writer was forwarded, in
+                microseconds (cf. `on_forward()`); `None` if unknown.
             ctx: Context of the call.
 
         Returns:
@@ -910,6 +1020,8 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
             or owner is None
             or previous.owner != own
             or not previous.task
+            or not isinstance(forwarded, int)
+            or previous.written > forwarded
         ):
             return True
         return self._task_state(previous.task, ctx) not in ("complete", "ended")
@@ -962,6 +1074,7 @@ class Lineage:
         key: Cache key of the writer (`NO_HASH`: none).
         path: Hash of the output's path (`NO_HASH`: none).
         task: Identifier of the writer at the gateway (empty: unknown).
+        written: Time at which it was written, in microseconds.
         contested: Whether an earlier writer may have written after it.
     """
 
@@ -970,11 +1083,18 @@ class Lineage:
     key: str
     path: str
     task: str
+    written: int
     contested: bool
 
 
 def _encode(
-    generation: str, owner: str, key: str, path: str, task: str, contested: bool
+    generation: str,
+    owner: str,
+    key: str,
+    path: str,
+    task: str,
+    written: int,
+    contested: bool,
 ) -> str:
     """Encode a lineage record, always `RECORD_LENGTH` characters long.
 
@@ -984,13 +1104,20 @@ def _encode(
         key: Cache key (64).
         path: Hash of the path (64).
         task: Task identifier (up to 64, cf. `TASK_ID`).
+        written: Time of writing, in microseconds (16 digits).
         contested: Whether the record is contested.
 
     Returns:
         Record.
     """
     return (
-        generation + owner + key + path + task.ljust(64) + ("1" if contested else "0")
+        generation
+        + owner
+        + key
+        + path
+        + task.ljust(64)
+        + f"{written:016d}"
+        + ("1" if contested else "0")
     )
 
 
@@ -1003,7 +1130,11 @@ def _decode(value: Any) -> Lineage | None:
     Returns:
         Record; `None` if the value is none.
     """
-    if not isinstance(value, str) or len(value) != RECORD_LENGTH:
+    if (
+        not isinstance(value, str)
+        or len(value) != RECORD_LENGTH
+        or not value[288:304].isdigit()
+    ):
         return None
     return Lineage(
         generation=value[:32],
@@ -1011,8 +1142,18 @@ def _decode(value: Any) -> Lineage | None:
         key=value[96:160],
         path=value[160:224],
         task=value[224:288].rstrip(" "),
-        contested=value[288] == "1",
+        written=int(value[288:304]),
+        contested=value[304] == "1",
     )
+
+
+def _now() -> int:
+    """Get the time, for ordering writers.
+
+    Returns:
+        Microseconds since the epoch.
+    """
+    return time.time_ns() // 1000
 
 
 def _sha(text: str) -> str:
@@ -1028,20 +1169,66 @@ def _sha(text: str) -> str:
 
 
 def _normal(url: str) -> str:
-    """Normalize a URL for lineage: lowercase scheme and host.
+    """Normalize a URL for lineage.
 
     Args:
         url: URL.
 
     Returns:
-        The URL with lowercase scheme and authority, without trailing
-        slashes; the path keeps its case.
+        The URL with lowercase scheme and host (user information, path,
+        query and trailing slashes keep their case), without the fragment
+        of `http` and `https` URLs, which servers never see.
     """
     scheme, separator, rest = url.partition("://")
     if not separator:
-        return url.rstrip("/")
+        return url
+    scheme = scheme.lower()
+    if scheme in ("http", "https"):
+        rest = rest.partition("#")[0]
     authority, slash, path = rest.partition("/")
-    return f"{scheme.lower()}://{authority.lower()}{slash}{path}".rstrip("/")
+    userinfo, at, host = authority.rpartition("@")
+    return f"{scheme}://{userinfo}{at}{host.lower()}{slash}{path}"
+
+
+def _directory(url: str) -> str:
+    """Get the key of a URL as a directory (cf. `_prefixes()`).
+
+    Args:
+        url: URL.
+
+    Returns:
+        The normalized URL without trailing slashes.
+    """
+    return _normal(url).rstrip("/")
+
+
+def _parents(urls: list[str], limit: int) -> list[str] | None:
+    """Get at most `limit` directories that hold all of some URLs.
+
+    The URLs' parent directories, shortened while there are more than
+    `limit` of them.
+
+    Args:
+        urls: URLs.
+        limit: Most directories.
+
+    Returns:
+        Directories, sorted (cf. `_directory()`); `None` if the URLs lie
+        in more than `limit` top-level locations.
+    """
+    paths = set()
+    for url in urls:
+        scheme, separator, rest = _directory(url).partition("://")
+        if not separator:
+            scheme, rest = "", _directory(url)
+        parts = tuple(rest.split("/"))
+        paths.add((f"{scheme}{separator}", parts[:-1] or parts))
+    while len(paths) > limit:
+        shorter = {(head, parts[:-1] or parts) for head, parts in paths}
+        if shorter == paths:
+            return None
+        paths = shorter
+    return sorted(f"{head}{'/'.join(parts)}" for head, parts in paths)
 
 
 def _prefixes(url: str) -> list[str] | None:

@@ -33,14 +33,17 @@ from foca.utils.http import RequestNotSent
 from pydantic import BaseModel, ValidationError
 import pytest
 
+import foca_plugins.tes.cache.tasks as tasks_module
 from foca_plugins.tes.cache.tasks import (
     ENTRY_KEY,
     GENERATION_KEY,
     LINEAGE_KEY,
+    PREFIX_KEY,
     Tasks,
     TasksConfig,
     TasksParams,
     _normal,
+    _parents,
     _prefixes,
 )
 from foca_plugins.tes.cache.tasks.key import task_key
@@ -105,7 +108,7 @@ def make_task(
 
 
 def earlier(
-    task_id: str = "t1", state: str = "COMPLETE", **fields: Any
+    task_id: str = "t1", state: str | None = "COMPLETE", **fields: Any
 ) -> dict[str, Any]:
     """Build an earlier task as the gateway serves it.
 
@@ -576,7 +579,7 @@ def test_forward_of_skipped_requests_notes_nothing(plugin: Tasks) -> None:
     """
     ctx = make_context(state={})
     plugin.on_forward(make_outbound(backend=make_backend("b1")), ctx)
-    assert ctx.state == {}
+    assert "backend" not in ctx.state
 
 
 def test_hit_without_run_time() -> None:
@@ -705,7 +708,7 @@ def test_newer_running_task_falls_back_to_older() -> None:
     [
         {"json": earlier(state="EXECUTOR_ERROR")},
         {"json": earlier(state="CANCELED")},
-        {"json": {"state": None}},
+        {"json": earlier(state="PREEMPTED")},
         {"status": 404, "json": {}},
         {"status": 403, "json": {}},
         {"status": 401, "json": {}},
@@ -1463,13 +1466,17 @@ def test_full_stores_without_generation_give_no_lineage() -> None:
 @pytest.mark.parametrize(
     ("url", "expected"),
     [
-        ("S3://Bucket.Example/Run/X/", "s3://bucket.example/Run/X"),
+        ("S3://Bucket.Example/Run/X/", "s3://bucket.example/Run/X/"),
+        ("S3://Bucket/Run/X", "s3://bucket/Run/X"),
         ("HTTPS://Host", "https://host"),
-        ("Data/X/", "Data/X"),
+        ("HTTPS://User:Key@Host:8443/A#Part", "https://User:Key@host:8443/A"),
+        ("http://host/a?b=1#c", "http://host/a?b=1"),
+        ("s3://bucket/key#part", "s3://bucket/key#part"),
+        ("Data/X/", "Data/X/"),
     ],
 )
 def test_normal(url: str, expected: str) -> None:
-    """Scheme and host are lowercased, trailing slashes dropped.
+    """Scheme and host are lowercased; HTTP fragments are dropped.
 
     Args:
         url: URL.
@@ -1502,6 +1509,278 @@ def test_writers_are_read_once_per_phase() -> None:
     assert len(h.http.calls) == 1
 
 
+def test_canceling_writers_may_still_write() -> None:
+    """An earlier writer that is still canceling contests the next one."""
+    h = harness()
+    submit(h, other_params(), "t1", alice())
+    h.http.add("GET", task_url("t1"), json=fixed("t1", state="CANCELING"))
+    submit(h, make_task(output=FIXED), "t2", alice())
+    h.http.add("GET", task_url("t2"), json=fixed("t2"))
+    _, annotations = outcome(h, make_task(output="s3://bucket/new/b"), alice())
+    assert annotations == {"reason": "stale_outputs", "cache": "miss"}
+
+
+@pytest.mark.parametrize("state", ["CANCELING", None, "LATER"])
+def test_canceling_tasks_stay_in_the_entry(state: str | None) -> None:
+    """Tasks that may still write, or of unknown state, aren't removed.
+
+    Args:
+        state: State of the earlier task.
+    """
+    h = harness()
+    submit(h, make_task(), "t1", alice())
+    h.http.add("GET", task_url("t1"), json=earlier(state=state))
+    _, annotations = outcome(h, make_task("run-2"), alice())
+    assert annotations == {"cache": "miss"}
+    assert [item["id"] for item in entry(h, make_task())["tasks"]] == ["t1"]
+
+
+def test_http_fragments_name_one_resource() -> None:
+    """Writes of an HTTP URL with another fragment revoke its lineage."""
+    h = harness()
+    submit(h, make_task(output="https://host/fixed#old"), "t1", alice())
+    submit(h, other_params(output="https://host/fixed#new"), "t2", alice())
+    h.http.add(
+        "GET",
+        task_url("t1"),
+        json=earlier(outputs=[{"url": "https://host/fixed#old", "path": "/out/b"}]),
+    )
+    _, annotations = outcome(h, make_task(output="https://host/new"), alice())
+    assert annotations == {"reason": "stale_outputs", "cache": "miss"}
+
+
+def test_files_below_live_markers_are_contested() -> None:
+    """Files written below a marked directory stay contested.
+
+    So their lineage doesn't revive when the directory's mark expires.
+    """
+    h = harness()
+    writer = {
+        **make_task(),
+        "outputs": [{"url": "s3://bucket/fixed", "path": "/d", "type": "DIRECTORY"}],
+    }
+    submit(h, writer, "t1", alice())
+    submit(h, make_task(output=FIXED), "t2", alice())
+    h.store.delete(h.store.key_for(PREFIX_KEY, "s3://bucket/fixed"))
+    h.http.add("GET", task_url("t2"), json=fixed("t2"))
+    _, annotations = outcome(h, make_task(output="s3://bucket/new/b"), alice())
+    assert annotations == {"reason": "stale_outputs", "cache": "miss"}
+
+
+def test_oversized_writers_mark_their_directories() -> None:
+    """Writers with more than `max_outputs` outputs mark their directories."""
+    h = harness(config={"max_outputs": 2})
+    many = {
+        **make_task(),
+        "outputs": [
+            {"url": f"s3://bucket/fixed/x{n}", "path": f"/out/{n}"} for n in range(3)
+        ],
+    }
+    annotations = submit(h, many, "t1", alice())
+    assert annotations["response"] == {"lineage_reset": True}
+    submit(h, make_task(output=FIXED), "t2", alice())
+    h.http.add("GET", task_url("t2"), json=fixed("t2"))
+    _, annotations = outcome(h, make_task(output="s3://bucket/new/b"), alice())
+    assert annotations == {"reason": "stale_outputs", "cache": "miss"}
+
+
+@pytest.mark.parametrize(
+    ("urls", "limit", "expected"),
+    [
+        (["s3://b/r/x", "s3://b/r/y", "s3://b/q/z"], 2, ["s3://b/q", "s3://b/r"]),
+        (["s3://b/r/x", "s3://b/r/y", "s3://b/q/z"], 1, ["s3://b"]),
+        (["s3://a/x", "s3://b/y", "s3://c/z"], 2, None),
+        (["S3://B/r/x/", "s3://b/r/y"], 1, ["s3://b/r"]),
+        (["s3://b"], 1, ["s3://b"]),
+        (["data/x", "data/y/z"], 1, ["data"]),
+    ],
+)
+def test_parents(urls: list[str], limit: int, expected: list[str] | None) -> None:
+    """Oversized writers mark at most `limit` parent directories.
+
+    Args:
+        urls: Output URLs.
+        limit: Most directories.
+        expected: Directories; `None` if `limit` can't cover them.
+    """
+    assert _parents(urls, limit) == expected
+
+
+def test_oversized_writers_across_locations_mark_them() -> None:
+    """Oversized writers mark their top-level locations if need be."""
+    h = harness(config={"max_outputs": 1})
+    many = {
+        **make_task(),
+        "outputs": [
+            {"url": f"s3://bucket-{n}/x", "path": f"/out/{n}"} for n in range(2)
+        ],
+    }
+    annotations = submit(h, many, "t1", alice())
+    assert annotations["response"]["lineage_reset"] is True
+    submit(h, make_task(output="s3://bucket-0/y"), "t2", alice())
+    h.http.add(
+        "GET",
+        task_url("t2"),
+        json=earlier("t2", outputs=[{"url": "s3://bucket-0/y", "path": "/out/b"}]),
+    )
+    _, annotations = outcome(h, make_task(output="s3://bucket/new/b"), alice())
+    assert annotations == {"reason": "stale_outputs", "cache": "miss"}
+
+
+def test_unmarkable_oversized_writers_are_annotated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Oversized writers in more locations than markers are annotated.
+
+    Args:
+        monkeypatch: Pytest fixture.
+    """
+    monkeypatch.setattr(tasks_module, "MAX_MARKERS", 1)
+    h = harness(config={"max_outputs": 1})
+    many = {
+        **make_task(),
+        "outputs": [
+            {"url": f"s3://bucket-{n}/x", "path": f"/out/{n}"} for n in range(2)
+        ],
+    }
+    annotations = submit(h, many, "t1", alice())
+    assert annotations["response"] == {"lineage_reset": True, "lineage_unmarked": True}
+
+
+def test_hits_read_the_generation_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A reset after the request read the generation revokes its hit.
+
+    Args:
+        monkeypatch: Pytest fixture.
+    """
+    h = harness()
+    submit(h, make_task(), "t1", alice())
+    h.http.add("GET", task_url("t1"), json=earlier())
+    instance = h.plugin.instance
+    assert isinstance(instance, Tasks)
+    lookup = instance._lookup
+
+    def reset_meanwhile(
+        task: Any, key: str, owner: tuple[str, ...], ctx: Context
+    ) -> Any:
+        """Reset the generation after the request read it.
+
+        Args:
+            task: New task.
+            key: Cache key.
+            owner: Owner.
+            ctx: Context of the call.
+
+        Returns:
+            What `_lookup()` returns.
+        """
+        assert ctx.store is not None
+        stale = instance._generation(ctx.store, ctx)
+        instance._reset(ctx.store, ctx)
+        ctx.state["generation"] = stale
+        return lookup(task, key, owner, ctx)
+
+    monkeypatch.setattr(instance, "_lookup", reset_meanwhile)
+    _, annotations = outcome(h, make_task("run-2"), alice())
+    assert annotations["reason"] == "stale_outputs"
+
+
+def test_delayed_responses_of_older_writers_are_contested() -> None:
+    """A response recorded after a newer writer's record is contested.
+
+    t1 is forwarded first, but its `response` step runs only after t2,
+    which rewrote the URL, completed: the URL holds t2's data.
+    """
+    h = harness()
+    instance = h.plugin.instance
+    assert isinstance(instance, Tasks)
+    ctx = make_context(store=h.store, http=h.http)
+    task = make_task(output=FIXED)
+    instance.on_request(make_inbound(task), ctx)
+    instance.on_forward(make_outbound(task, backend=make_backend("a")), ctx)
+    submit(h, other_params(), "t2", alice())
+    h.http.add("GET", task_url("t2"), json=fixed("t2"))
+    instance.on_response(make_response(client_payload={"id": "t1"}), ctx)
+    h.http.add("GET", task_url("t1"), json=fixed("t1"))
+    _, annotations = outcome(h, make_task(output="s3://bucket/new/b"), alice())
+    assert annotations == {"reason": "stale_outputs", "cache": "miss"}
+
+
+class BrokenBackend(MemoryStoreBackend):
+    """In-memory store backend that can fail every write.
+
+    Attributes:
+        broken: Whether writes fail.
+        deletes_fail: Whether deletes fail too while `broken`.
+    """
+
+    broken = False
+    deletes_fail = False
+
+    def set(self, ns: str, key: str, value: str, *args: Any, **kwargs: Any) -> None:
+        """Set a value, unless broken.
+
+        Args:
+            ns: Namespace.
+            key: Key.
+            value: Value as compact JSON.
+            args: Further arguments.
+            kwargs: Further keyword arguments.
+
+        Raises:
+            StoreError: The backend is broken.
+        """
+        if self.broken:
+            raise StoreError("broken")
+        super().set(ns, key, value, *args, **kwargs)
+
+    def delete(self, ns: str, key: str, *args: Any, **kwargs: Any) -> bool:
+        """Delete an entry, unless broken and `deletes_fail`.
+
+        Args:
+            ns: Namespace.
+            key: Key.
+            args: Further arguments.
+            kwargs: Further keyword arguments.
+
+        Returns:
+            Whether an entry was deleted.
+
+        Raises:
+            StoreError: The backend is broken.
+        """
+        if self.broken and self.deletes_fail:
+            raise StoreError("broken")
+        return bool(super().delete(ns, key, *args, **kwargs))
+
+
+@pytest.mark.parametrize("deletes_fail", [False, True])
+def test_failed_resets_fail_closed(deletes_fail: bool) -> None:
+    """Old lineage doesn't hold again after a reset failed.
+
+    Args:
+        deletes_fail: Whether deleting the generation fails as well.
+    """
+    backend = BrokenBackend()
+    backend.deletes_fail = deletes_fail
+    h = PluginHarness(
+        Tasks,
+        config=CONFIG,
+        plugin_id=PLUGIN_ID,
+        http=FakeHttp(),
+        store_backend=backend,
+    )
+    submit(h, make_task(output=FIXED), "t1", alice())
+    backend.broken = True
+    annotations = submit(h, other_params(), "t2", alice())
+    assert annotations["response"]["store_error"] is True
+    assert annotations["response"].get("lineage_suspended", False) is deletes_fail
+    backend.broken = False
+    h.http.add("GET", task_url("t1"), json=fixed("t1"))
+    _, annotations = outcome(h, make_task(output="s3://bucket/new/b"), alice())
+    assert annotations["reason"] == "stale_outputs"
+
+
 def test_lineage_can_be_turned_off() -> None:
     """Without lineage, outputs of earlier tasks have no identity."""
     h = harness(config={"lineage": False})
@@ -1509,8 +1788,8 @@ def test_lineage_can_be_turned_off() -> None:
     downstream = make_task(input_url="s3://bucket/run-1/b")
     annotations = submit(h, downstream, "t2", alice())
     assert annotations["request"]["reason"] == "input_without_identity"
-    url = "s3://bucket/run-1/b"
-    assert h.store.get(h.store.key_for(LINEAGE_KEY, *ALICE, url)) is None
+    url = _normal("s3://bucket/run-1/b")
+    assert h.store.get(h.store.key_for(LINEAGE_KEY, url)) is None
 
 
 @pytest.mark.parametrize(
