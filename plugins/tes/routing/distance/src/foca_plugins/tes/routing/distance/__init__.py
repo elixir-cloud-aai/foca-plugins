@@ -24,6 +24,12 @@ together with a daily budget of lookups per caller (cf. :py:mod:`.store`).
 Annotations hold counts only: hosts, addresses and places of inputs could
 be personal data.
 
+As an opt-in (`measure_input_bytes`), the plugin also records the bytes of
+the inputs of each task it routes, in total and near each candidate, so
+that the data transfers it avoids can be measured: sizes come from `HEAD`
+requests (cf. :py:mod:`.sizes`), bounded in time and threads like name
+resolution.
+
 The plugin API is documented in FOCA's `docs/plugins.md`
 (https://foca.readthedocs.io/en/latest/plugins/).
 """
@@ -67,7 +73,23 @@ from foca_plugins.tes.routing.distance.providers import (
     OfflineProvider,
     Provider,
 )
+from foca_plugins.tes.routing.distance.sizes import MAX_SIZE, SizeProbe
 from foca_plugins.tes.routing.distance.store import StoreCache, UserBudget
+
+MAX_LISTED_CANDIDATES = 16
+"""Candidates listed in `local_input_bytes` (FOCA's limit of annotation lists)."""
+
+
+def _total(sizes: Iterable[int]) -> int:
+    """Add sizes up, capped at `MAX_SIZE` (exact in I-JSON).
+
+    Args:
+        sizes: Sizes, in bytes.
+
+    Returns:
+        Their sum, at most `MAX_SIZE`.
+    """
+    return min(sum(sizes), MAX_SIZE)
 
 
 class DistanceConfig(BaseModel):
@@ -121,6 +143,22 @@ class DistanceConfig(BaseModel):
         cache_miss_ttl: Seconds to keep addresses without location.
         cache_failure_ttl: Seconds to keep addresses whose lookup failed as
             unlocated, so that failures aren't retried on every request.
+        measure_input_bytes: Whether to record the bytes of the inputs of
+            the tasks the plugin routes (sizes from `HEAD` requests to the
+            servers of `http(s)` inputs), in total and near each candidate.
+        measure_timeout: Seconds to ask for the sizes of a task's inputs,
+            in total (requests run in parallel), and never more than half of
+            the time left in the step.
+        measure_max_inputs: Maximum number of inputs per task whose sizes
+            are asked for; further inputs count as without size.
+        measure_threads: Maximum number of `HEAD` requests at a time, per
+            process; a call starts at most a quarter of them (and at most
+            `measure_max_inputs`).
+        measure_cache_ttl: Seconds to keep the sizes of inputs (also
+            answers without size; not errors), by URL, in the memory of the
+            process (at most `cache_size` URLs).
+        local_distance_km: Distance, in kilometres, within which an input
+            counts as at a candidate's site.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -148,6 +186,13 @@ class DistanceConfig(BaseModel):
     cache_ttl: int = Field(default=86400, ge=0)
     cache_miss_ttl: int = Field(default=3600, ge=0)
     cache_failure_ttl: int = Field(default=60, ge=0)
+    measure_input_bytes: bool = False
+    measure_timeout: float = Field(default=2.0, gt=0, le=60)
+    measure_max_inputs: int = Field(default=16, ge=1, le=1000)
+    measure_threads: int = Field(default=64, ge=1, le=256)
+    measure_cache_ttl: int = Field(default=300, ge=0)
+    # up to half of the Earth's circumference
+    local_distance_km: float = Field(default=50, ge=0, le=20040)
 
     @field_validator("dbip_url", "nominatim_url")
     @classmethod
@@ -295,6 +340,9 @@ class Distance(Plugin[DistanceConfig, EmptyModel]):
         backend_resolver: Resolver of the host names of backends, with
             threads of its own, so that names of inputs (which clients
             choose) can't hold up backends.
+        size_probe: Asks for the sizes of inputs (`measure_input_bytes`),
+            shared by all calls; a call starts at most a quarter of its
+            threads.
         settings: Validated admin settings.
     """
 
@@ -315,6 +363,9 @@ class Distance(Plugin[DistanceConfig, EmptyModel]):
         " inputs and backends; only if the admin enables provider 'dbip'",
         "OpenStreetMap Nominatim (or the instance the admin configures): city,"
         " region and country of those addresses; only with provider 'dbip'",
+        "Servers of the task's http(s) inputs: HEAD requests for the inputs'"
+        " URLs, for their sizes; only if the admin enables"
+        " 'measure_input_bytes'",
     )
     data_stored = (
         "Locations of public IP addresses: of the hosts of task inputs and"
@@ -328,6 +379,7 @@ class Distance(Plugin[DistanceConfig, EmptyModel]):
     cache: TtlCache[str, Location | None]
     input_resolver: Resolver
     backend_resolver: Resolver
+    size_probe: SizeProbe
     settings: DistanceConfig
 
     def setup(self, config: DistanceConfig) -> None:
@@ -368,6 +420,12 @@ class Distance(Plugin[DistanceConfig, EmptyModel]):
         )
         self.backend_resolver = Resolver(
             config.resolve_threads, config.resolve_cache_ttl, config.cache_size
+        )
+        self.size_probe = SizeProbe(
+            config.measure_threads,
+            config.measure_cache_ttl,
+            config.cache_size,
+            per_call=max(1, config.measure_threads // 4),
         )
 
     def close(self) -> None:
@@ -471,7 +529,61 @@ class Distance(Plugin[DistanceConfig, EmptyModel]):
         if not ranked:
             raise NotApplicable("No candidate backend could be located")
         ranked.sort(key=lambda item: item[0])  # stable: ties keep their order
-        return [backend for _, backend in ranked] + unlocated
+        routed = [backend for _, backend in ranked] + unlocated
+        if settings.measure_input_bytes:
+            self._record_input_bytes(urls, routed, locator, ctx)
+        return routed
+
+    def _record_input_bytes(
+        self,
+        urls: Sequence[str],
+        routed: Sequence[Backend],
+        locator: _Locator,
+        ctx: Context,
+    ) -> None:
+        """Record the bytes of the inputs, in total and near each candidate.
+
+        Sizes are asked for within `measure_timeout` and half of the time
+        left in the step; inputs without size are counted, never guessed.
+
+        Args:
+            urls: URLs of the inputs, each once.
+            routed: Candidates, in the order returned.
+            locator: Locator of the call, with the locations of the hosts.
+            ctx: Context of the call.
+        """
+        settings = self.settings
+        sizes: dict[str, int] = {}
+        if ctx.http is not None:
+            budget = min(settings.measure_timeout, ctx.remaining() / 2)
+            sizes = self.size_probe.measure(
+                urls[: settings.measure_max_inputs],
+                ctx.http,
+                time.monotonic() + budget,
+            )
+        located = [
+            (size, location)
+            for url, size in sizes.items()
+            if (host := url_host(url)) is not None
+            and (location := locator.hosts.get(host)) is not None
+        ]
+        local: list[int | None] = []
+        for backend in routed[:MAX_LISTED_CANDIDATES]:
+            site = self._backend_location(backend, locator)
+            local.append(
+                None
+                if site is None
+                else _total(
+                    size
+                    for size, location in located
+                    if distance_km(site, location) <= settings.local_distance_km
+                )
+            )
+        ctx.record("sized_inputs", len(sizes))
+        ctx.record("unsized_inputs", len(urls) - len(sizes))
+        ctx.record("input_bytes", _total(sizes.values()))
+        ctx.record("located_input_bytes", _total(size for size, _ in located))
+        ctx.record("local_input_bytes", local)
 
     def _backend_location(self, backend: Backend, locator: _Locator) -> Location | None:
         """Get the location of a backend.
