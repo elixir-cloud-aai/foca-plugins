@@ -24,7 +24,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import math
 import random
-import re
 from typing import Annotated
 
 from foca.plugins import Backend, Context, NotApplicable, Plugin
@@ -72,10 +71,22 @@ MAX_MEMORY_GB = 10000000.0
 MAX_RATES = 16
 """Most rates in the annotation `rates` (FOCA's limit of annotation lists)."""
 
-ZONE_PATTERN = re.compile(r"^[A-Z0-9][A-Z0-9_-]{0,31}$")
+ZONE_PATTERN = r"^[A-Z0-9][A-Z0-9_-]{0,31}$"
 """Pattern of grid zones (after upper-casing), e.g., `FI` or `SE-SE3`."""
 
-Zone = Annotated[str, StringConstraints(pattern=ZONE_PATTERN.pattern)]
+Zone = Annotated[str, StringConstraints(pattern=ZONE_PATTERN)]
+
+
+def normalize_zone(zone: str) -> str:
+    """Normalize a grid zone for comparison.
+
+    Args:
+        zone: Grid zone, as written in the settings or a label.
+
+    Returns:
+        The zone, stripped and upper-cased.
+    """
+    return zone.strip().upper()
 
 
 class CarbonConfig(BaseModel):
@@ -124,7 +135,7 @@ class CarbonConfig(BaseModel):
             return value
         normalized: dict[object, object] = {}
         for zone, intensity in value.items():
-            key = zone.strip().upper() if isinstance(zone, str) else zone
+            key = normalize_zone(zone) if isinstance(zone, str) else zone
             if key in normalized:
                 raise ValueError(f"Zone {zone!r} is listed twice")
             normalized[key] = intensity
@@ -259,7 +270,7 @@ def factors(backend: Backend, config: CarbonConfig) -> Factors | None:
         zone = labels.get(LABEL_ZONE)
         if zone is None:
             return None
-        intensity = config.intensities.get(zone.strip().upper())
+        intensity = config.intensities.get(normalize_zone(zone))
         if intensity is None:
             return None
     pue = _label(labels, LABEL_PUE, 1, MAX_PUE, strict=False)
