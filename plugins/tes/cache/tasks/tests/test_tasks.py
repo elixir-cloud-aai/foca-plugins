@@ -14,7 +14,7 @@ from importlib.metadata import entry_points
 import time
 from typing import Any
 
-from foca.plugins import Context, Principal, StoreError
+from foca.plugins import Context, Principal, StoreError, StoreFullError
 from foca.plugins.base import check_plugin_class
 from foca.plugins.config import PluginsConfig
 from foca.plugins.engine import PluginHost
@@ -40,6 +40,7 @@ from foca_plugins.tes.cache.tasks import (
     Tasks,
     TasksConfig,
     TasksParams,
+    _normal,
     _prefixes,
 )
 from foca_plugins.tes.cache.tasks.key import task_key
@@ -497,7 +498,11 @@ def test_copy_tasks_are_reused_with_their_source() -> None:
         ]
     }
     # the copy's own run time and backend don't count
-    h.http.add("GET", task_url("t2"), json=earlier("t2", logs=[]))
+    h.http.add(
+        "GET",
+        task_url("t2"),
+        json=earlier("t2", logs=[], outputs=make_task("run-2")["outputs"]),
+    )
     payload, annotations = outcome(h, make_task("run-3"), alice())
     assert annotations == {
         "cache": "hit",
@@ -841,6 +846,7 @@ def test_lineage_identifies_outputs_of_earlier_tasks() -> None:
     """Outputs of an owner's earlier tasks identify the inputs that read them."""
     h = harness()
     submit(h, make_task(), "t1", alice())
+    h.http.add("GET", task_url("t1"), json=earlier())
     downstream = make_task(
         input_url="s3://bucket/run-1/b", output="s3://bucket/{run}/c"
     )
@@ -1017,6 +1023,7 @@ def test_tasks_with_too_many_outputs_reset_lineage() -> None:
     assert annotations["request"]["reason"] == "input_without_identity"
     # tasks after the reset have lineage again
     submit(h, make_task("run-5"), "t4", alice())
+    h.http.add("GET", task_url("t4"), json=earlier("t4"))
     downstream = make_task(
         input_url="s3://bucket/run-5/b", output="s3://bucket/{run}/c"
     )
@@ -1183,6 +1190,314 @@ def test_copy_tasks_use_the_copy_settings() -> None:
         {"image": "copier@sha256:" + "0" * 64, "command": ["sh", "-c", "exit 0"]}
     ]
     assert payload["resources"] == {"cpu_cores": 2, "ram_gb": 1.5, "disk_gb": 10}
+
+
+def fixed(task_id: str, **fields: Any) -> dict[str, Any]:
+    """Build an earlier task that wrote `FIXED`, as the gateway serves it.
+
+    Args:
+        task_id: Identifier.
+        fields: Further fields (e.g., `state`).
+
+    Returns:
+        Task.
+    """
+    return earlier(task_id, outputs=[{"url": FIXED, "path": "/out/b"}], **fields)
+
+
+def test_rewrites_by_tasks_that_never_ran_still_count() -> None:
+    """A rewriter of the same key that was canceled doesn't restore lineage.
+
+    t0 (key K) writes U; t1 (K') rewrites U; t2 (K, sent by a step that
+    only records) is accepted for U, but canceled before it wrote: U holds
+    t1's data, so K's re-run misses.
+    """
+    backend, http = MemoryStoreBackend(), FakeHttp()
+    h = PluginHarness(
+        Tasks, config=CONFIG, plugin_id=PLUGIN_ID, http=http, store_backend=backend
+    )
+    recorder = PluginHarness(
+        Tasks,
+        config=CONFIG,
+        params={"reuse": False},
+        plugin_id=PLUGIN_ID,
+        http=http,
+        store_backend=backend,
+    )
+    submit(h, make_task(output=FIXED), "t0", alice())
+    h.http.add("GET", task_url("t0"), json=fixed("t0"))
+    submit(h, other_params(), "t1", alice())
+    h.http.add("GET", task_url("t1"), json=fixed("t1"))
+    submit(recorder, make_task(output=FIXED), "t2", alice())
+    h.http.add("GET", task_url("t2"), json=fixed("t2", state="CANCELED"))
+    _, annotations = outcome(h, make_task(output="s3://bucket/new/b"), alice())
+    assert annotations == {"reason": "stale_outputs", "cache": "miss"}
+
+
+def test_overlapping_writers_contest_lineage() -> None:
+    """A writer accepted while an earlier writer runs has no lineage."""
+    h = harness()
+    submit(h, other_params(), "t1", alice())
+    h.http.add("GET", task_url("t1"), json=fixed("t1", state="RUNNING"))
+    submit(h, make_task(output=FIXED), "t2", alice())
+    h.http.add("GET", task_url("t2"), json=fixed("t2"))
+    _, annotations = outcome(h, make_task(output="s3://bucket/new/b"), alice())
+    assert annotations == {"reason": "stale_outputs", "cache": "miss"}
+    downstream = make_task(input_url=FIXED, output="s3://bucket/{run}/c")
+    annotations = submit(h, downstream, "t3", alice())
+    assert annotations["request"]["reason"] == "input_without_identity"
+
+
+def test_finished_earlier_writers_leave_lineage() -> None:
+    """A writer accepted after the earlier writer finished has lineage."""
+    h = harness()
+    submit(h, other_params(), "t1", alice())
+    h.http.add("GET", task_url("t1"), json=fixed("t1", state="EXECUTOR_ERROR"))
+    submit(h, make_task(output=FIXED), "t2", alice())
+    h.http.add("GET", task_url("t2"), json=fixed("t2"))
+    _, annotations = outcome(h, make_task(output="s3://bucket/new/b"), alice())
+    assert annotations["cache"] == "hit"
+
+
+def test_inputs_need_a_complete_writer() -> None:
+    """Outputs of running or failed tasks give inputs no lineage identity."""
+    h = harness()
+    submit(h, make_task(), "t1", alice())
+    downstream = make_task(
+        input_url="s3://bucket/run-1/b", output="s3://bucket/{run}/c"
+    )
+    for state in ("RUNNING", "SYSTEM_ERROR"):
+        h.http.add("GET", task_url("t1"), json=earlier(state=state))
+        annotations = submit(h, downstream, "t2", alice())
+        assert annotations["request"]["reason"] == "input_without_identity"
+
+
+def test_outputs_of_failed_copies_have_no_lineage() -> None:
+    """A copy task whose copy failed gives its outputs no lineage."""
+    h = harness()
+    submit(h, make_task(), "t1", alice())
+    h.http.add("GET", task_url("t1"), json=earlier())
+    submit(h, make_task("run-2"), "t2", alice())
+    h.http.add("GET", task_url("t2"), json=earlier("t2", state="SYSTEM_ERROR"))
+    downstream = make_task(
+        input_url="s3://bucket/run-2/b", output="s3://bucket/{run}/c"
+    )
+    annotations = submit(h, downstream, "t3", alice())
+    assert annotations["request"]["reason"] == "input_without_identity"
+
+
+def test_lineage_checks_are_bounded() -> None:
+    """Beyond `max_lineage_checks` reads, inputs have no lineage identity."""
+    h = harness(config={"max_lineage_checks": 0})
+    submit(h, make_task(), "t1", alice())
+    h.http.add("GET", task_url("t1"), json=earlier())
+    downstream = make_task(
+        input_url="s3://bucket/run-1/b", output="s3://bucket/{run}/c"
+    )
+    annotations = submit(h, downstream, "t2", alice())
+    assert annotations["request"]["reason"] == "input_without_identity"
+    assert h.http.calls == []
+
+
+def test_rewrites_by_other_owners_count() -> None:
+    """Another owner's rewrite of a URL revokes the owner's lineage."""
+    h = harness()
+    bob = make_principal("bob", token=fake_token("b"))
+    submit(h, make_task(output=FIXED), "t1", alice())
+    submit(h, other_params(), "t2", bob)
+    h.http.add("GET", task_url("t1"), json=fixed("t1"))
+    _, annotations = outcome(h, make_task(output="s3://bucket/new/b"), alice())
+    assert annotations == {"reason": "stale_outputs", "cache": "miss"}
+
+
+@pytest.mark.parametrize(
+    "writer",
+    [
+        make_principal(None),
+        make_principal("conquest", token=fake_token("c"), subject_type="client"),
+    ],
+)
+def test_rewrites_by_skipped_callers_count(writer: Principal) -> None:
+    """Rewrites by callers that the plugin skips revoke lineage too.
+
+    Args:
+        writer: Caller that the plugin skips.
+    """
+    h = harness()
+    submit(h, make_task(output=FIXED), "t1", alice())
+    submit(h, other_params(), "t2", writer)
+    h.http.add("GET", task_url("t1"), json=fixed("t1"))
+    _, annotations = outcome(h, make_task(output="s3://bucket/new/b"), alice())
+    assert annotations == {"reason": "stale_outputs", "cache": "miss"}
+
+
+def test_directory_writes_of_other_owners_count() -> None:
+    """Another owner's directory output revokes the lineage below it."""
+    h = harness()
+    submit(h, make_task(), "t1", alice())
+    writer = {
+        **make_task(),
+        "outputs": [{"url": "s3://bucket/run-1", "path": "/d", "type": "DIRECTORY"}],
+    }
+    submit(h, writer, "t2", make_principal("bob", token=fake_token("b")))
+    h.http.add("GET", task_url("t1"), json=earlier())
+    _, annotations = outcome(h, make_task("run-2"), alice())
+    assert annotations == {"reason": "stale_outputs", "cache": "miss"}
+
+
+def test_rewrites_without_request_state_count() -> None:
+    """Accepted tasks whose `request` step failed revoke lineage too."""
+    h = harness()
+    submit(h, make_task(output=FIXED), "t1", alice())
+    ctx = Context(
+        api="tes",
+        plugin_id=PLUGIN_ID,
+        principal=alice(),
+        params=TasksParams(),
+        original=other_params(),
+        deadline=time.monotonic() + 10,
+        state={},
+        store=h.store,
+    )
+    instance = h.plugin.instance
+    assert isinstance(instance, Tasks)
+    instance.on_response(make_response(client_payload={"id": "t2"}), ctx)
+    h.http.add("GET", task_url("t1"), json=fixed("t1"))
+    _, annotations = outcome(h, make_task(output="s3://bucket/new/b"), alice())
+    assert annotations == {"reason": "stale_outputs", "cache": "miss"}
+
+
+def test_urls_are_compared_with_lowercase_scheme_and_host() -> None:
+    """Scheme and host of URLs are case-insensitive for lineage."""
+    h = harness()
+    submit(h, make_task(output="S3://Bucket/{run}/b"), "t1", alice())
+    h.http.add("GET", task_url("t1"), json=earlier())
+    downstream = make_task(
+        input_url="s3://bucket/run-1/b", output="s3://bucket/{run}/c"
+    )
+    annotations = submit(h, downstream, "t2", alice())
+    assert annotations["request"] == {"cache": "miss"}
+    writer = {
+        **make_task(),
+        "outputs": [{"url": "S3://BUCKET/run-1", "path": "/d", "type": "DIRECTORY"}],
+    }
+    submit(h, writer, "t3", alice())
+    annotations = submit(h, downstream, "t4", alice())
+    assert annotations["request"]["reason"] == "input_without_identity"
+
+
+class FullBackend(MemoryStoreBackend):
+    """In-memory store backend that can refuse writes of new entries.
+
+    Attributes:
+        full: Whether writes of new entries are refused, as by a full
+            namespace (replacements of the same size are not).
+    """
+
+    full = False
+
+    def set(self, ns: str, key: str, value: str, *args: Any, **kwargs: Any) -> None:
+        """Set a value, unless it is new and the store is full.
+
+        Args:
+            ns: Namespace.
+            key: Key.
+            value: Value as compact JSON.
+            args: Further arguments.
+            kwargs: Further keyword arguments.
+
+        Raises:
+            StoreFullError: The store is full and the key is new.
+        """
+        if self.full and (ns, key) not in self._entries:
+            raise StoreFullError("full")
+        super().set(ns, key, value, *args, **kwargs)
+
+
+def test_full_stores_revoke_lineage() -> None:
+    """A write that a full store refuses resets the lineage generation."""
+    backend = FullBackend()
+    h = PluginHarness(
+        Tasks,
+        config=CONFIG,
+        plugin_id=PLUGIN_ID,
+        http=FakeHttp(),
+        store_backend=backend,
+    )
+    submit(h, make_task(output=FIXED), "t1", alice())
+    backend.full = True
+    writer = {
+        **make_task(),
+        "outputs": [{"url": "s3://bucket/fixed", "path": "/d", "type": "DIRECTORY"}],
+    }
+    annotations = submit(h, writer, "t2", alice())
+    assert annotations["response"] == {"store_error": True, "lineage_reset": True}
+    h.http.add("GET", task_url("t1"), json=fixed("t1"))
+    _, annotations = outcome(h, make_task(output="s3://bucket/new/b"), alice())
+    assert annotations == {"reason": "stale_outputs", "cache": "miss"}
+
+
+def test_full_stores_without_generation_give_no_lineage() -> None:
+    """Without a generation that can be stored, nothing has lineage."""
+    backend = FullBackend()
+    backend.full = True
+    h = PluginHarness(
+        Tasks,
+        config=CONFIG,
+        plugin_id=PLUGIN_ID,
+        http=FakeHttp(),
+        store_backend=backend,
+    )
+    annotations = submit(h, make_task(), "t1", alice())
+    assert annotations["response"] == {"store_error": True}
+    h.http.add("GET", task_url("t1"), json=earlier())
+    downstream = make_task(
+        input_url="s3://bucket/run-1/b", output="s3://bucket/{run}/c"
+    )
+    annotations = submit(h, downstream, "t2", alice())
+    assert annotations["request"]["reason"] == "input_without_identity"
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("S3://Bucket.Example/Run/X/", "s3://bucket.example/Run/X"),
+        ("HTTPS://Host", "https://host"),
+        ("Data/X/", "Data/X"),
+    ],
+)
+def test_normal(url: str, expected: str) -> None:
+    """Scheme and host are lowercased, trailing slashes dropped.
+
+    Args:
+        url: URL.
+        expected: Normalized URL.
+    """
+    assert _normal(url) == expected
+
+
+def test_writers_are_read_once_per_phase() -> None:
+    """Inputs written by one task read that task once."""
+    h = harness()
+    two = {
+        **make_task(),
+        "outputs": [
+            {"url": "s3://bucket/run-1/b", "path": "/out/b"},
+            {"url": "s3://bucket/run-1/c", "path": "/out/c"},
+        ],
+    }
+    submit(h, two, "t1", alice())
+    h.http.add("GET", task_url("t1"), json={**earlier(), "outputs": two["outputs"]})
+    downstream = {
+        **make_task(output="s3://bucket/{run}/d"),
+        "inputs": [
+            {"url": "s3://bucket/run-1/b", "path": "/in/b"},
+            {"url": "s3://bucket/run-1/c", "path": "/in/c"},
+        ],
+    }
+    annotations = submit(h, downstream, "t2", alice())
+    assert annotations["request"] == {"cache": "miss"}
+    assert len(h.http.calls) == 1
 
 
 def test_lineage_can_be_turned_off() -> None:
