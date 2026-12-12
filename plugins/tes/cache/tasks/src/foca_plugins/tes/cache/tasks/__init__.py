@@ -94,6 +94,11 @@ class TasksConfig(BaseModel):
             cached.
         tag_prefix: Prefix of the tags of copy tasks (`source_task`,
             `avoided_core_seconds`); empty: no tags.
+        cache_unattributed_clients: Whether service clients that name no
+            user they act for are cached, as one owner per client. Off by
+            default, as the users behind such a client would share its
+            outputs (e.g., a gateway that doesn't pass the user it reads
+            from its own header on to plugins).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -111,6 +116,7 @@ class TasksConfig(BaseModel):
     mutable_image_tags: list[str] = ["latest"]
     require_image_digest: bool = False
     tag_prefix: str = Field(default="cache.", max_length=64)
+    cache_unattributed_clients: bool = False
 
     @field_validator("gateway_url")
     @classmethod
@@ -231,9 +237,20 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         """
         task = request.payload
         owner = _owner(ctx.principal)
-        if owner is None or not isinstance(task, dict):
+        reason = None
+        if owner is None:
+            reason = "no_owner"
+        elif (
+            ctx.principal.subject_type == "client"
+            and not ctx.principal.acting_for
+            and not self.settings.cache_unattributed_clients
+        ):
+            reason = "unattributed_client"
+        elif not isinstance(task, dict):
+            reason = "invalid_task"
+        if owner is None or reason is not None:
             ctx.record("cache", "skipped")
-            ctx.record("reason", "no_owner" if owner is None else "invalid_task")
+            ctx.record("reason", reason)
             return
         ctx.state["owner"] = list(owner)
         ctx.state["outputs"] = _output_urls(task)

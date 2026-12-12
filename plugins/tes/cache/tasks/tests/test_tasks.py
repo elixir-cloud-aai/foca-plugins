@@ -487,13 +487,66 @@ def test_other_owners_never_hit(other: Principal) -> None:
     Args:
         other: Another caller.
     """
-    h = harness()
+    h = harness(config={"cache_unattributed_clients": True})
     submit(h, make_task(), "t1", alice())
     h.http.add("GET", task_url("t1"), json=earlier())
     payload, annotations = outcome(h, make_task("run-2"), other)
     assert annotations == {"cache": "miss"}
     assert payload == make_task("run-2")
     assert h.http.calls == []
+
+
+def client(acting_for: str | None = None) -> Principal:
+    """Build the service client conquest, with a token.
+
+    Args:
+        acting_for: User that the client names.
+
+    Returns:
+        Caller.
+    """
+    return make_principal(
+        "conquest",
+        token=fake_token("c"),
+        subject_type="client",
+        acting_for=acting_for,
+    )
+
+
+def test_unattributed_clients_are_skipped() -> None:
+    """Clients that name no user are not cached: users behind may differ."""
+    h = harness()
+    annotations = submit(h, make_task(), "t1", client())
+    assert annotations["request"] == {
+        "cache": "skipped",
+        "reason": "unattributed_client",
+    }
+    assert annotations["response"] == {}
+    h.http.add("GET", task_url("t1"), json=earlier())
+    payload, annotations = outcome(h, make_task("run-2"), client())
+    assert annotations["cache"] == "skipped"
+    assert payload == make_task("run-2")
+    assert h.http.calls == []
+
+
+def test_clients_acting_for_users_are_cached_per_user() -> None:
+    """Clients that name the user are cached per user."""
+    h = harness()
+    submit(h, make_task(), "t1", client("carol"))
+    h.http.add("GET", task_url("t1"), json=earlier())
+    _, annotations = outcome(h, make_task("run-2"), client("dave"))
+    assert annotations == {"cache": "miss"}
+    _, annotations = outcome(h, make_task("run-2"), client("carol"))
+    assert annotations["cache"] == "hit"
+
+
+def test_unattributed_clients_can_be_opted_in() -> None:
+    """With `cache_unattributed_clients`, a client is one owner."""
+    h = harness(config={"cache_unattributed_clients": True})
+    submit(h, make_task(), "t1", client())
+    h.http.add("GET", task_url("t1"), json=earlier())
+    _, annotations = outcome(h, make_task("run-2"), client())
+    assert annotations["cache"] == "hit"
 
 
 @pytest.mark.parametrize("state", ["QUEUED", "RUNNING", "UNKNOWN"])
