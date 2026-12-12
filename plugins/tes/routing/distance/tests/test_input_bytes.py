@@ -8,7 +8,6 @@ test needs DNS or the network.
 
 from collections.abc import Iterator
 from pathlib import Path
-import threading
 import time
 from typing import Any
 
@@ -20,7 +19,11 @@ from foca.utils.http import GuardedClient, HttpResponse, RequestMaybeSent
 from pydantic import ValidationError
 import pytest
 
-from foca_plugins.tes.routing.distance import Distance, DistanceConfig
+from foca_plugins.tes.routing.distance import (
+    MAX_LISTED_CANDIDATES,
+    Distance,
+    DistanceConfig,
+)
 from foca_plugins.tes.routing.distance.sizes import MAX_SIZE
 
 PLUGIN_ID = "tes.routing.distance"
@@ -400,45 +403,66 @@ def test_without_http_client_inputs_are_unsized(
     assert ctx.annotations["local_input_bytes"] == [0, 0, 0, 0, None]
 
 
+class HangingHttp(FakeHttp):
+    """Fake client whose servers never answer: requests end at the deadline.
+
+    Like the guarded client, a request fails once its client's deadline
+    (or timeout) has passed.
+
+    Attributes:
+        deadlines: Deadlines of the clients of the requests, in order.
+    """
+
+    def __init__(self, **kwargs: Any) -> None:
+        """Create the client.
+
+        Args:
+            kwargs: Arguments of `FakeHttp`.
+        """
+        super().__init__(**kwargs)
+        self.deadlines: list[float | None] = []
+
+    def request(self, method: str, url: str, **kwargs: Any) -> HttpResponse:
+        """Wait until the deadline, then fail.
+
+        Args:
+            method: HTTP method.
+            url: URL.
+            kwargs: Other arguments.
+
+        Raises:
+            RequestMaybeSent: Always, at the deadline.
+        """
+        self.deadlines.append(self.deadline)
+        time.sleep(max(min(self.remaining(), 5), 0))
+        raise RequestMaybeSent("timed out", reason="read_timeout")
+
+
 def test_hanging_servers_never_hold_up_routing(
     plugin: Distance, world: list[Backend], urls: dict[str, str]
 ) -> None:
-    """Requests are abandoned within `measure_timeout`; routing goes on.
+    """Requests end within `measure_timeout`; routing goes on.
 
     Args:
         plugin: Plugin.
         world: Backends.
         urls: Input URLs.
     """
-    release = threading.Event()
-
-    class Hanging(FakeHttp):
-        """Client whose requests hang until released."""
-
-        def request(self, method: str, url: str, **kwargs: Any) -> HttpResponse:
-            """Hang, then fail.
-
-            Args:
-                method: HTTP method.
-                url: URL.
-                kwargs: Other arguments.
-
-            Raises:
-                RequestMaybeSent: Always, once released.
-            """
-            release.wait(5)
-            raise RequestMaybeSent("timed out", reason="read_timeout")
-
-    ctx = make_context(make_task(*urls.values()), Hanging())
+    http = HangingHttp()
+    ctx = make_context(make_task(*urls.values()), http)
     started = time.monotonic()
-    try:
-        routed = plugin.on_route(world, ctx)
-    finally:
-        release.set()
-    assert time.monotonic() - started < 1
+    routed = plugin.on_route(world, ctx)
+    elapsed = time.monotonic() - started
+    assert elapsed < plugin.settings.resolve_timeout + 0.1 + 1
     assert routed[0].id == "zurich"
     assert ctx.annotations["sized_inputs"] == 0
     assert ctx.annotations["unsized_inputs"] == 6
+    # the requests' own deadline is the measurement's (0.1 s), not the call's
+    assert http.deadlines
+    assert all(
+        deadline is not None and deadline <= started + elapsed
+        for deadline in http.deadlines
+    )
 
 
 def test_never_beyond_half_the_time_left(
@@ -452,31 +476,43 @@ def test_never_beyond_half_the_time_left(
         urls: Input URLs.
     """
     plugin.settings = plugin.settings.model_copy(update={"measure_timeout": 60})
-    release = threading.Event()
-
-    class Hanging(FakeHttp):
-        """Client whose requests hang until released."""
-
-        def request(self, method: str, url: str, **kwargs: Any) -> HttpResponse:
-            """Hang, then fail.
-
-            Args:
-                method: HTTP method.
-                url: URL.
-                kwargs: Other arguments.
-
-            Raises:
-                RequestMaybeSent: Always, once released.
-            """
-            release.wait(5)
-            raise RequestMaybeSent("timed out", reason="read_timeout")
-
-    ctx = make_context(make_task(*urls.values()), Hanging(), seconds=0.4)
-    try:
-        plugin.on_route(world, ctx)
-    finally:
-        release.set()
+    http = HangingHttp()
+    ctx = make_context(make_task(*urls.values()), http, seconds=0.4)
+    plugin.on_route(world, ctx)
+    assert http.deadlines
+    assert all(
+        deadline is not None and deadline < ctx.deadline for deadline in http.deadlines
+    )
     assert ctx.remaining() > 0
+
+
+def test_private_addresses_allowed_nothing_is_measured(
+    database: Path, world: list[Backend], urls: dict[str, str]
+) -> None:
+    """Where the operator allows private addresses, no request is sent.
+
+    Args:
+        database: Test database.
+        world: Backends.
+        urls: Input URLs.
+    """
+    http = FakeHttp(allow_private_addresses=True)
+    for url in urls.values():
+        http.add("HEAD", url, headers={"Content-Length": "1"})
+    harness = make_harness(database, http, measure_input_bytes=True)
+    harness.run_route(world, make_inbound(make_task(*urls.values())))
+    (execution,) = harness.executions
+    assert http.calls == []
+    assert execution.annotations["sized_inputs"] == 0
+    assert execution.annotations["unsized_inputs"] == 6
+
+
+def test_listed_candidates_match_focas_limit() -> None:
+    """`MAX_LISTED_CANDIDATES` is FOCA's limit of annotation lists."""
+    ctx = make_context({}, None)
+    ctx.record("local_input_bytes", [0] * MAX_LISTED_CANDIDATES)
+    with pytest.raises(ValueError, match="at most"):
+        ctx.record("local_input_bytes", [0] * (MAX_LISTED_CANDIDATES + 1))
 
 
 def test_unlocated_tasks_are_not_measured(
@@ -494,3 +530,15 @@ def test_unlocated_tasks_are_not_measured(
         plugin.on_route(world, ctx)
     assert http.calls == []
     assert not NEW_ANNOTATIONS & set(ctx.annotations)
+
+
+def test_probe_keeps_failures_like_lookups(plugin: Distance) -> None:
+    """Failed requests are kept for `cache_failure_ttl`, answers longer.
+
+    Args:
+        plugin: Plugin.
+    """
+    settings = plugin.settings
+    assert plugin.size_probe.failure_ttl == settings.cache_failure_ttl
+    assert plugin.size_probe.ttl == settings.measure_cache_ttl
+    assert plugin.size_probe.per_call == settings.measure_threads // 4

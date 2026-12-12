@@ -21,14 +21,14 @@ lookups (also misses and, briefly, failures) are cached, with TTLs: per
 process, except the lookups of the `dbip` provider, which are kept in
 FOCA's plugin store (`ctx.store`), shared by all processes and replicas,
 together with a daily budget of lookups per caller (cf. :py:mod:`.store`).
-Annotations hold counts only: hosts, addresses and places of inputs could
-be personal data.
+Annotations hold counts (and, with `measure_input_bytes`, bytes) only:
+hosts, addresses, URLs and places of inputs could be personal data.
 
 As an opt-in (`measure_input_bytes`), the plugin also records the bytes of
 the inputs of each task it routes, in total and near each candidate, so
 that the data transfers it avoids can be measured: sizes come from `HEAD`
 requests (cf. :py:mod:`.sizes`), bounded in time and threads like name
-resolution.
+resolution; they make routing take up to `measure_timeout` longer.
 
 The plugin API is documented in FOCA's `docs/plugins.md`
 (https://foca.readthedocs.io/en/latest/plugins/).
@@ -77,7 +77,11 @@ from foca_plugins.tes.routing.distance.sizes import MAX_SIZE, SizeProbe
 from foca_plugins.tes.routing.distance.store import StoreCache, UserBudget
 
 MAX_LISTED_CANDIDATES = 16
-"""Candidates listed in `local_input_bytes` (FOCA's limit of annotation lists)."""
+"""Candidates listed in `local_input_bytes`.
+
+FOCA's limit of annotation lists (`Context.record()`, private in FOCA); a
+test checks that they match.
+"""
 
 
 def _total(sizes: Iterable[int]) -> int:
@@ -150,15 +154,18 @@ class DistanceConfig(BaseModel):
             in total (requests run in parallel), and never more than half of
             the time left in the step.
         measure_max_inputs: Maximum number of inputs per task whose sizes
-            are asked for; further inputs count as without size.
+            are asked for; further inputs count as without size. Values
+            above a quarter of `measure_threads` have no effect.
         measure_threads: Maximum number of `HEAD` requests at a time, per
             process; a call starts at most a quarter of them (and at most
             `measure_max_inputs`).
-        measure_cache_ttl: Seconds to keep the sizes of inputs (also
-            answers without size; not errors), by URL, in the memory of the
-            process (at most `cache_size` URLs).
+        measure_cache_ttl: Seconds to keep the sizes of inputs (answers of
+            `200` and `404`), by a hash of the URL, in the memory of the
+            process (at most `cache_size` URLs); other answers and errors
+            are kept for `cache_failure_ttl`.
         local_distance_km: Distance, in kilometres, within which an input
-            counts as at a candidate's site.
+            counts as at a candidate's site; only used with
+            `measure_input_bytes`.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -342,7 +349,9 @@ class Distance(Plugin[DistanceConfig, EmptyModel]):
             choose) can't hold up backends.
         size_probe: Asks for the sizes of inputs (`measure_input_bytes`),
             shared by all calls; a call starts at most a quarter of its
-            threads.
+            threads. Always created, so that the attribute is defined; it
+            starts no threads and holds nothing while the measurement is
+            off.
         settings: Validated admin settings.
     """
 
@@ -425,6 +434,7 @@ class Distance(Plugin[DistanceConfig, EmptyModel]):
             config.measure_threads,
             config.measure_cache_ttl,
             config.cache_size,
+            failure_ttl=config.cache_failure_ttl,
             per_call=max(1, config.measure_threads // 4),
         )
 
