@@ -456,7 +456,7 @@ def test_resolver_wakes_callers_if_no_thread_starts(
         Raises:
             RuntimeError: Always.
         """
-        shared.append(resolver._jobs["a.example.org"])
+        shared.append(resolver._threads._jobs["a.example.org"])
         raise RuntimeError("can't start new thread")
 
     monkeypatch.setattr(threading.Thread, "start", refuse)
@@ -464,4 +464,4 @@ def test_resolver_wakes_callers_if_no_thread_starts(
     (job,) = shared
     # a caller that got the job before the failure isn't left waiting
     assert job.done.is_set()
-    assert job.addresses == ()
+    assert job.result is None

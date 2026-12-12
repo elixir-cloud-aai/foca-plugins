@@ -5,11 +5,10 @@ threads bounded in time and number, used by the plugin.
 """
 
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from functools import partial
 import ipaddress
 import math
 import socket
-import threading
 import time
 from typing import Any
 from urllib.parse import urlsplit
@@ -18,6 +17,7 @@ from foca.plugins import Location
 from foca.utils.http import is_public_address
 
 from foca_plugins.tes.routing.distance.cache import TtlCache
+from foca_plugins.tes.routing.distance.threads import BoundedThreads, Job
 
 EARTH_RADIUS_KM = 6371.0088
 """Mean radius of the Earth (IUGG), in kilometres."""
@@ -131,21 +131,6 @@ def public_address(addresses: Iterable[str]) -> str | None:
     return None
 
 
-@dataclass
-class _Job:
-    """Resolution of a host name in a thread of its own.
-
-    Attributes:
-        host: Host name.
-        done: Set when the resolution is over.
-        addresses: Addresses, once done.
-    """
-
-    host: str
-    done: threading.Event = field(default_factory=threading.Event)
-    addresses: tuple[str, ...] = ()
-
-
 class Resolver:
     """Resolves host names with the system resolver, bounded in time and threads.
 
@@ -187,9 +172,9 @@ class Resolver:
         self.ttl = ttl
         self.per_call = per_call
         self.cache: TtlCache[str, tuple[str, ...]] = TtlCache(cache_size, clock)
-        self._slots = threading.BoundedSemaphore(threads)
-        self._lock = threading.Lock()
-        self._jobs: dict[str, _Job] = {}
+        self._threads: BoundedThreads[str, tuple[str, ...]] = BoundedThreads(
+            threads, "distance-resolve"
+        )
 
     def resolve(
         self, hosts: Iterable[str], deadline: float
@@ -207,7 +192,7 @@ class Resolver:
             can't be resolved); other names are left out.
         """
         results: dict[str, tuple[str, ...]] = {}
-        jobs: list[_Job] = []
+        jobs: list[Job[str, tuple[str, ...]]] = []
         started = 0
         for host in dict.fromkeys(hosts):
             cached, addresses = self.cache.get(host)
@@ -217,65 +202,33 @@ class Resolver:
             if time.monotonic() >= deadline:
                 continue
             may_start = self.per_call is None or started < self.per_call
-            job, new = self._job(host, may_start=may_start)
+            job, new = self._threads.start(
+                host, partial(self._resolve, host), may_start=may_start
+            )
             started += new
             if job is not None:
                 jobs.append(job)
         for job in jobs:
             if job.done.wait(max(deadline - time.monotonic(), 0)):
-                results[job.host] = job.addresses
+                results[job.key] = job.result or ()
         return results
 
-    def _job(self, host: str, *, may_start: bool) -> tuple[_Job | None, bool]:
-        """Get the running resolution of a name, or start one.
-
-        Args:
-            host: Host name.
-            may_start: Whether a resolution may be started.
-
-        Returns:
-            The job (`None` if none runs and none was started), and whether
-            it was started.
-        """
-        with self._lock:
-            job = self._jobs.get(host)
-            if job is not None:
-                return job, False
-            if not may_start or not self._slots.acquire(blocking=False):
-                return None, False
-            job = self._jobs[host] = _Job(host)
-        try:
-            threading.Thread(
-                target=self._run, args=(job,), name="distance-resolve", daemon=True
-            ).start()
-        except RuntimeError:  # no more threads
-            self._release(host)
-            job.done.set()  # wake callers that share the job: no addresses
-            return None, False
-        return job, True
-
-    def _run(self, job: _Job) -> None:
+    def _resolve(self, host: str) -> tuple[str, ...]:
         """Resolve a name and cache the result (in the job's thread).
 
         Args:
-            job: Job.
-        """
-        try:
-            infos = socket.getaddrinfo(job.host, None, type=socket.SOCK_STREAM)
-            job.addresses = tuple(dict.fromkeys(str(info[4][0]) for info in infos))
-        except (OSError, UnicodeError):
-            job.addresses = ()
-        finally:
-            self.cache.put(job.host, job.addresses, self.ttl)
-            self._release(job.host)
-            job.done.set()
-
-    def _release(self, host: str) -> None:
-        """Forget the job of a name and free its thread slot.
-
-        Args:
             host: Host name.
+
+        Returns:
+            Addresses, without duplicates; none if the name can't be
+            resolved.
         """
-        with self._lock:
-            del self._jobs[host]
-            self._slots.release()
+        addresses: tuple[str, ...] = ()
+        try:
+            infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+            addresses = tuple(dict.fromkeys(str(info[4][0]) for info in infos))
+        except (OSError, UnicodeError):
+            addresses = ()
+        finally:
+            self.cache.put(host, addresses, self.ttl)
+        return addresses
