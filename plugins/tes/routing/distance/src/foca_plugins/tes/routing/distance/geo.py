@@ -223,12 +223,10 @@ class Resolver:
             Addresses, without duplicates; none if the name can't be
             resolved.
         """
-        addresses: tuple[str, ...] = ()
         try:
             infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
-            addresses = tuple(dict.fromkeys(str(info[4][0]) for info in infos))
         except (OSError, UnicodeError):
-            addresses = ()
-        finally:
-            self.cache.put(host, addresses, self.ttl)
+            infos = []
+        addresses = tuple(dict.fromkeys(str(info[4][0]) for info in infos))
+        self.cache.put(host, addresses, self.ttl)
         return addresses
