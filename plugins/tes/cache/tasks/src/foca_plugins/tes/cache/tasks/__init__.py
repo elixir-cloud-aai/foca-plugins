@@ -2,11 +2,11 @@
 
 A job cache at the gateway, scoped to the task's owner. The `request` step
 computes a key of the task (executors, content identities of inputs,
-output paths; cf. :py:mod:`.key`) and looks it up in FOCA's plugin store
+output paths; cf. `key`) and looks it up in FOCA's plugin store
 (`ctx.store`), under the caller's identity. If an earlier task with that
 key is `COMPLETE` (checked with the gateway's own task endpoint and the
 caller's token), the task is rewritten into a copy task (cf.
-:py:mod:`.copy`): the backend copies the earlier outputs to the new output
+`copy`): the backend copies the earlier outputs to the new output
 URLs instead of running the task. The `response` step records accepted
 tasks under their key, and the identities of their output URLs (lineage),
 so that tasks that read them can be cached, too.
@@ -33,7 +33,12 @@ from foca.utils.http import GuardedClient, HttpError
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
 
 from foca_plugins.tes.cache.tasks.copy import OutputsMismatch, copy_task, core_seconds
-from foca_plugins.tes.cache.tasks.key import NotCacheable, content_identity, task_key
+from foca_plugins.tes.cache.tasks.key import (
+    NotCacheable,
+    content_identity,
+    parse_outputs,
+    task_key,
+)
 
 ENTRY_KEY = "task"
 """First part of the keys of cache entries (cf. `Store.key_for()`)."""
@@ -235,6 +240,7 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
             key = task_key(
                 task,
                 lambda item: self._identify(item, owner, ctx),
+                lambda item: self._probe(item, ctx),
                 mutable_tags=self.settings.mutable_image_tags,
                 require_digest=self.settings.require_image_digest,
                 max_outputs=self.settings.max_outputs,
@@ -311,8 +317,8 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
 
     def _identify(
         self, item: Mapping[str, Any], owner: tuple[str, ...], ctx: Context
-    ) -> str:
-        """Get the content identity of an input.
+    ) -> str | None:
+        """Get the cheap content identity of an input.
 
         Args:
             item: Input of the task.
@@ -321,10 +327,11 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
 
         Returns:
             Identity: of inline content, of an output of an earlier task
-            (lineage), of an immutable URL, or of an `ETag`.
+            (lineage), or of an immutable URL; `None` if it has none of
+            these, but may have an `ETag` (cf. `_probe()`).
 
         Raises:
-            NotCacheable: The input has none.
+            NotCacheable: The input can have no identity.
         """
         content = item.get("content")
         if isinstance(content, str):
@@ -345,6 +352,22 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
                 return f"lineage:{origin['key']}:{origin['path']}"
         if any(pattern.fullmatch(url) for pattern in self.patterns):
             return f"url:{url}"
+        return None
+
+    def _probe(self, item: Mapping[str, Any], ctx: Context) -> str:
+        """Get the content identity of an input from its `ETag`.
+
+        Args:
+            item: Input of the task, with a URL (cf. `_identify()`).
+            ctx: Context of the call.
+
+        Returns:
+            Identity of the `ETag` of an `https` URL (with `probe_etags`).
+
+        Raises:
+            NotCacheable: The input has none.
+        """
+        url = str(item["url"])
         if self.settings.probe_etags and url.startswith("https://"):
             etag = _etag(url, ctx)
             if etag is not None:
@@ -528,13 +551,10 @@ def _output_urls(task: Mapping[str, Any]) -> list[dict[str, str]]:
     Returns:
         `url` and `path` of each output with both.
     """
-    outputs = task.get("outputs")
     return [
-        {"url": output["url"], "path": output["path"]}
-        for output in (outputs if isinstance(outputs, list) else [])
-        if isinstance(output, Mapping)
-        and isinstance(output.get("url"), str)
-        and isinstance(output.get("path"), str)
+        {"url": output.url, "path": output.path}
+        for output in parse_outputs(task.get("outputs")) or []
+        if output.url is not None and output.path is not None
     ]
 
 

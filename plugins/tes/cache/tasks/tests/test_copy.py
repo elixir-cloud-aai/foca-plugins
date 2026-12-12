@@ -109,15 +109,24 @@ def test_copy_task_types_default() -> None:
         assert copy["inputs"][0]["type"] == expected
 
 
-@pytest.mark.parametrize("path", ["/out/other", "/out/no-url"])
-def test_copy_task_needs_all_outputs(path: str) -> None:
-    """An output without a matching earlier output with URL is a mismatch.
+@pytest.mark.parametrize(
+    "outputs",
+    [
+        [{"url": "s3://bucket/x", "path": "/out/other"}],
+        [{"url": "s3://bucket/x", "path": "/out/no-url"}],
+        [{"url": "s3://bucket/x"}],
+        ["invalid"],
+        "invalid",
+    ],
+)
+def test_copy_task_needs_all_outputs(outputs: Any) -> None:
+    """New outputs without path or without earlier output with URL mismatch.
 
     Args:
-        path: Path of the new task's output.
+        outputs: Outputs of the new task.
     """
     with pytest.raises(OutputsMismatch):
-        build(make_task(outputs=[{"url": "s3://bucket/x", "path": path}]))
+        build(make_task(outputs=outputs))
 
 
 @pytest.mark.parametrize(

@@ -7,9 +7,11 @@ import pytest
 
 from foca_plugins.tes.cache.tasks.key import (
     NotCacheable,
+    Output,
     canonical_hash,
     check_image,
     content_identity,
+    parse_outputs,
     task_key,
 )
 
@@ -197,3 +199,88 @@ def test_identities_decide() -> None:
     with pytest.raises(NotCacheable, match="input_without_identity"):
         task_key(make_task(), refuse)
     assert task_key(make_task(inputs=None), refuse)
+
+
+def test_identities_need_probe_without_cheap_one() -> None:
+    """Inputs without cheap identity have none unless a probe gives one."""
+    with pytest.raises(NotCacheable, match="input_without_identity"):
+        task_key(make_task(), lambda item: None)
+    assert task_key(make_task(), lambda item: None, lambda item: "etag")
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"volumes": "/v"},
+        {"executors": [{"image": "tool:latest", "command": ["x"]}]},
+        {"outputs": []},
+        {"inputs": [{"url": "https://data.example.org/a"}]},
+        {
+            "inputs": [
+                {"url": "https://data.example.org/a", "path": "/in/a"},
+                {"path": "/in/b"},
+            ]
+        },
+    ],
+)
+def test_probes_come_last(changes: dict[str, Any]) -> None:
+    """Tasks that can't be cached for cheap reasons are never probed.
+
+    Args:
+        changes: Changes of the task that make it not cacheable.
+    """
+    probed: list[Any] = []
+
+    def cheap(item: Mapping[str, Any]) -> str | None:
+        if "url" not in item:
+            raise NotCacheable("input_without_identity")
+        return None
+
+    def probe(item: Mapping[str, Any]) -> str:
+        probed.append(item)
+        return "etag"
+
+    with pytest.raises(NotCacheable):
+        task_key(make_task(**changes), cheap, probe)
+    assert probed == []
+
+
+def test_cheap_identities_come_first() -> None:
+    """All inputs get their cheap identity before any is probed."""
+    calls: list[str] = []
+
+    def cheap(item: Mapping[str, Any]) -> str | None:
+        calls.append(f"cheap:{item['path']}")
+        return None if "url" in item else "content"
+
+    def probe(item: Mapping[str, Any]) -> str:
+        calls.append(f"probe:{item['path']}")
+        return "etag"
+
+    task_key(make_task(), cheap, probe)
+    assert calls == ["cheap:/in/a", "cheap:/in/c", "probe:/in/a"]
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (None, []),
+        ("x", None),
+        (
+            [{"url": "s3://b/x", "path": "/x", "type": "DIRECTORY"}, "x", {"url": 1}],
+            [
+                Output(path="/x", url="s3://b/x", type="DIRECTORY"),
+                Output(path=None, url=None),
+                Output(path=None, url=None),
+            ],
+        ),
+    ],
+)
+def test_parse_outputs(value: Any, expected: list[Output] | None) -> None:
+    """Outputs are parsed leniently; only non-lists are refused.
+
+    Args:
+        value: Field `outputs`.
+        expected: Parsed outputs.
+    """
+    assert parse_outputs(value) == expected

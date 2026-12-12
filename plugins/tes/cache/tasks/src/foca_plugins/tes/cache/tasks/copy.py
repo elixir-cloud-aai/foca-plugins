@@ -11,6 +11,8 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
+from foca_plugins.tes.cache.tasks.key import parse_outputs
+
 
 class OutputsMismatch(Exception):
     """The earlier task lacks an output of the new one (path or URL)."""
@@ -43,27 +45,28 @@ def copy_task(
         resources, with the disk of the new task.
 
     Raises:
-        OutputsMismatch: An output of the new task has no output with the
-            same path and a URL in the earlier task.
+        OutputsMismatch: An output of the new task has no path, or no
+            output with the same path and a URL in the earlier task.
     """
     earlier_outputs = {
-        output["path"]: output
-        for output in earlier.get("outputs") or []
-        if isinstance(output, Mapping)
-        and isinstance(output.get("path"), str)
-        and isinstance(output.get("url"), str)
+        output.path: output
+        for output in parse_outputs(earlier.get("outputs")) or []
+        if output.path is not None and output.url is not None
     }
+    parsed = parse_outputs(task.get("outputs"))
+    if parsed is None:
+        raise OutputsMismatch("invalid outputs")
     outputs = list(task.get("outputs") or [])
     inputs = []
-    for output in outputs:
-        source = earlier_outputs.get(output["path"])
+    for output in parsed:
+        source = None if output.path is None else earlier_outputs.get(output.path)
         if source is None:
-            raise OutputsMismatch(output["path"])
+            raise OutputsMismatch(output.path)
         inputs.append(
             {
-                "url": source["url"],
-                "path": output["path"],
-                "type": source.get("type") or output.get("type") or "FILE",
+                "url": source.url,
+                "path": output.path,
+                "type": source.type or output.type or "FILE",
             }
         )
     resources: dict[str, Any] = {"cpu_cores": cpu_cores, "ram_gb": ram_gb}

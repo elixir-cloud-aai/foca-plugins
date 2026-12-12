@@ -8,6 +8,7 @@ caller (`identify`), as they may need the plugin store or HTTP requests.
 """
 
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 import hashlib
 import json
 from typing import Any
@@ -105,8 +106,8 @@ def _executor(
 
     Args:
         executor: Executor of the task.
-        mutable_tags: Cf. :py:func:`check_image`.
-        require_digest: Cf. :py:func:`check_image`.
+        mutable_tags: Cf. `check_image()`.
+        require_digest: Cf. `check_image()`.
 
     Returns:
         The executor's fields of the key that are set.
@@ -126,10 +127,10 @@ def _executor(
 
 
 def _path(item: Any) -> str:
-    """Get the path of an input or output.
+    """Get the path of an input.
 
     Args:
-        item: Input or output of the task.
+        item: Input of the task.
 
     Returns:
         Path.
@@ -140,6 +141,53 @@ def _path(item: Any) -> str:
     if not isinstance(item, Mapping) or not isinstance(item.get("path"), str):
         raise NotCacheable("invalid_task")
     return str(item["path"])
+
+
+@dataclass(frozen=True)
+class Output:
+    """An output of a TES task, as the plugin reads it.
+
+    Attributes:
+        path: Path in the container; `None` if missing or no string.
+        url: URL; `None` if missing or no string.
+        type: Type, as given (`FILE` if `None`).
+        path_prefix: Path prefix (TES 1.1 wildcard outputs), if any.
+    """
+
+    path: str | None
+    url: str | None
+    type: Any = None
+    path_prefix: Any = None
+
+
+def parse_outputs(value: Any) -> list[Output] | None:
+    """Parse the outputs of a task (its field `outputs`).
+
+    The one parser of outputs of the plugin: of keys, lineage records and
+    copy tasks.
+
+    Args:
+        value: Field `outputs` of a task; `None` for none.
+
+    Returns:
+        Outputs, in order (items that are no mapping as outputs without
+        path and URL); `None` if the value is no list.
+    """
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        return None
+    return [
+        Output(
+            path=item["path"] if isinstance(item.get("path"), str) else None,
+            url=item["url"] if isinstance(item.get("url"), str) else None,
+            type=item.get("type"),
+            path_prefix=item.get("path_prefix"),
+        )
+        if isinstance(item, Mapping)
+        else Output(path=None, url=None)
+        for item in value
+    ]
 
 
 def outputs_of(task: Mapping[str, Any], max_outputs: int) -> list[dict[str, Any]]:
@@ -156,8 +204,8 @@ def outputs_of(task: Mapping[str, Any], max_outputs: int) -> list[dict[str, Any]
         NotCacheable: The task has no outputs, too many, an invalid one, or
             one with a wildcard path.
     """
-    outputs = task.get("outputs") or []
-    if not isinstance(outputs, list):
+    outputs = parse_outputs(task.get("outputs"))
+    if outputs is None:
         raise NotCacheable("invalid_task")
     if not outputs:
         raise NotCacheable("no_outputs")
@@ -165,14 +213,15 @@ def outputs_of(task: Mapping[str, Any], max_outputs: int) -> list[dict[str, Any]
         raise NotCacheable("too_many_outputs")
     parts = []
     for output in outputs:
-        path = _path(output)
-        if WILDCARDS & set(path):
+        if output.path is None:
+            raise NotCacheable("invalid_task")
+        if WILDCARDS & set(output.path):
             raise NotCacheable("wildcard_output")
         parts.append(
             {
-                "path": path,
-                "type": output.get("type") or "FILE",
-                "path_prefix": output.get("path_prefix"),
+                "path": output.path,
+                "type": output.type or "FILE",
+                "path_prefix": output.path_prefix,
             }
         )
     return sorted(parts, key=lambda part: part["path"])
@@ -180,7 +229,8 @@ def outputs_of(task: Mapping[str, Any], max_outputs: int) -> list[dict[str, Any]
 
 def task_key(
     task: Mapping[str, Any],
-    identify: Callable[[Mapping[str, Any]], str],
+    identify: Callable[[Mapping[str, Any]], str | None],
+    probe: Callable[[Mapping[str, Any]], str] | None = None,
     *,
     mutable_tags: Sequence[str] = ("latest",),
     require_digest: bool = False,
@@ -188,13 +238,22 @@ def task_key(
 ) -> str:
     """Compute the cache key of a task.
 
+    Cheap checks come first: the task's shape, outputs, images and volumes,
+    then the cheap identities of all inputs (`identify`), and only then the
+    costly ones (`probe`, e.g., HTTP requests), so that tasks that can't be
+    cached cause no requests.
+
     Args:
         task: TES task.
-        identify: Content identity of an input; raises `NotCacheable` for
-            inputs without one.
-        mutable_tags: Cf. :py:func:`check_image`.
-        require_digest: Cf. :py:func:`check_image`.
-        max_outputs: Cf. :py:func:`outputs_of`.
+        identify: Cheap content identity of an input (e.g., of inline
+            content, or from the plugin store); `None` if it has none that
+            is cheap; raises `NotCacheable` for inputs that can have none.
+        probe: Costly content identity of an input without a cheap one;
+            raises `NotCacheable` if it has none. If `None`, such inputs
+            have none.
+        mutable_tags: Cf. `check_image()`.
+        require_digest: Cf. `check_image()`.
+        max_outputs: Cf. `outputs_of()`.
 
     Returns:
         Hexadecimal SHA-256 of the key's parts.
@@ -209,23 +268,26 @@ def task_key(
     executor_parts = [
         _executor(executor, mutable_tags, require_digest) for executor in executors
     ]
-    inputs = task.get("inputs") or []
-    if not isinstance(inputs, list):
-        raise NotCacheable("invalid_task")
-    input_parts = sorted(
-        (
-            {
-                "path": _path(item),
-                "type": item.get("type") or "FILE",
-                "identity": identify(item),
-            }
-            for item in inputs
-        ),
-        key=lambda part: (part["path"], part["identity"]),
-    )
     volumes = task.get("volumes") or []
     if not isinstance(volumes, list):
         raise NotCacheable("invalid_task")
+    inputs = task.get("inputs") or []
+    if not isinstance(inputs, list):
+        raise NotCacheable("invalid_task")
+    paths = [_path(item) for item in inputs]
+    identities = [identify(item) for item in inputs]
+    for position, identity in enumerate(identities):
+        if identity is None:
+            if probe is None:
+                raise NotCacheable("input_without_identity")
+            identities[position] = probe(inputs[position])
+    input_parts = sorted(
+        (
+            {"path": path, "type": item.get("type") or "FILE", "identity": identity}
+            for path, item, identity in zip(paths, inputs, identities, strict=True)
+        ),
+        key=lambda part: (part["path"], part["identity"]),
+    )
     return canonical_hash(
         {
             "version": KEY_VERSION,

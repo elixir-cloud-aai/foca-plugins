@@ -741,6 +741,27 @@ def test_etags_are_not_probed_by_default_or_for_http() -> None:
     assert h.http.calls == []
 
 
+def test_uncacheable_tasks_are_not_probed() -> None:
+    """Tasks that can't be cached for other reasons cause no HEAD requests."""
+    url = "https://files.example.org/reads.fq"
+    h = harness(config={"probe_etags": True})
+    h.http.add("HEAD", url, headers={"ETag": '"abc"'})
+    for task in (
+        {**make_task(input_url=url), "volumes": "/v"},
+        {
+            **make_task(input_url=url),
+            "executors": [{"image": "tool:latest", "command": ["x"]}],
+        },
+        {
+            **make_task(input_url=url),
+            "inputs": [{"url": url, "path": "/in/a"}, {"path": "/in/b"}],
+        },
+    ):
+        annotations = submit(h, task, "t1", alice())
+        assert annotations["request"]["cache"] == "skipped"
+    assert h.http.calls == []
+
+
 def test_invalid_payload_is_skipped(plugin: Tasks) -> None:
     """Payloads that are no task are left alone.
 
