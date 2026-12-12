@@ -9,6 +9,7 @@ point, as gateway apps do.
 """
 
 from collections.abc import Iterator
+from datetime import datetime, timedelta
 from importlib.metadata import entry_points
 import time
 from typing import Any
@@ -17,6 +18,7 @@ from foca.plugins import Context, Principal, StoreError
 from foca.plugins.base import check_plugin_class
 from foca.plugins.config import PluginsConfig
 from foca.plugins.engine import PluginHost
+from foca.plugins.store import MemoryStoreBackend, StoreEntry
 from foca.plugins.testing import (
     FakeHttp,
     PluginHarness,
@@ -1009,6 +1011,110 @@ def test_prefixes(url: str, expected: list[str]) -> None:
         expected: Prefixes.
     """
     assert _prefixes(url) == expected
+
+
+class LaterBackend(MemoryStoreBackend):
+    """In-memory store backend whose reads can be moved into the future.
+
+    Attributes:
+        later: Time added to the time of reads.
+    """
+
+    later = timedelta()
+
+    def get(
+        self, ns: str, key: str, now: datetime, timeout: float
+    ) -> StoreEntry | None:
+        """Get an entry, `later` than now.
+
+        Args:
+            ns: Namespace.
+            key: Key.
+            now: Current time.
+            timeout: Seconds that the call may take.
+
+        Returns:
+            Entry, unless absent or expired at the later time.
+        """
+        return super().get(ns, key, now + self.later, timeout)
+
+
+def test_entries_expire_after_cache_ttl() -> None:
+    """Entries and lineage live for `cache_ttl` seconds."""
+    backend = LaterBackend()
+    h = PluginHarness(
+        Tasks,
+        config={**CONFIG, "cache_ttl": 60},
+        plugin_id=PLUGIN_ID,
+        http=FakeHttp(),
+        store_backend=backend,
+    )
+    submit(h, make_task(), "t1", alice())
+    h.http.add("GET", task_url("t1"), json=earlier())
+    backend.later = timedelta(seconds=59)
+    _, annotations = outcome(h, make_task("run-2"), alice())
+    assert annotations["cache"] == "hit"
+    backend.later = timedelta(seconds=61)
+    _, annotations = outcome(h, make_task("run-2"), alice())
+    assert annotations == {"cache": "miss"}
+
+
+@pytest.mark.parametrize(
+    ("config", "task", "reason"),
+    [
+        ({"require_image_digest": True}, make_task(), "image_without_digest"),
+        (
+            {"max_outputs": 1},
+            {
+                **make_task(),
+                "outputs": [
+                    {"url": "s3://bucket/b", "path": "/out/b"},
+                    {"url": "s3://bucket/c", "path": "/out/c"},
+                ],
+            },
+            "too_many_outputs",
+        ),
+        ({"mutable_image_tags": ["1.2"]}, make_task(), "mutable_image_tag"),
+    ],
+)
+def test_settings_decide_what_is_cached(
+    config: dict[str, Any], task: dict[str, Any], reason: str
+) -> None:
+    """`require_image_digest`, `max_outputs` and `mutable_image_tags`.
+
+    Args:
+        config: Settings.
+        task: Task that the settings make not cacheable.
+        reason: Expected reason.
+    """
+    annotations = submit(harness(config=config), task, "t1", alice())
+    assert annotations["request"] == {"cache": "skipped", "reason": reason}
+
+
+def test_untagged_images_can_be_allowed() -> None:
+    """Without mutable tags, images without tag are cached."""
+    h = harness(config={"mutable_image_tags": []})
+    task = {**make_task(), "executors": [{"image": "tool", "command": ["x"]}]}
+    annotations = submit(h, task, "t1", alice())
+    assert annotations["request"] == {"cache": "miss"}
+
+
+def test_copy_tasks_use_the_copy_settings() -> None:
+    """`copy_image`, `copy_command` and `copy_resources` make copy tasks."""
+    h = harness(
+        config={
+            "copy_image": "copier@sha256:" + "0" * 64,
+            "copy_command": ["sh", "-c", "exit 0"],
+            "copy_resources": {"cpu_cores": 2, "ram_gb": 1.5},
+        }
+    )
+    submit(h, make_task(), "t1", alice())
+    h.http.add("GET", task_url("t1"), json=earlier())
+    payload, _ = outcome(h, make_task("run-2"), alice())
+    assert payload["executors"] == [
+        {"image": "copier@sha256:" + "0" * 64, "command": ["sh", "-c", "exit 0"]}
+    ]
+    assert payload["resources"] == {"cpu_cores": 2, "ram_gb": 1.5, "disk_gb": 10}
 
 
 def test_lineage_can_be_turned_off() -> None:
