@@ -7,6 +7,21 @@ Features, Security, Fixes, Documentation, Maintenance; empty ones left
 out), each entry with its issue and pull request numbers (see "Releasing"
 in the docs).
 
+## Unreleased
+
+### Features
+
+- Record the input bytes per location of each routed task, as an opt-in
+  (`measure_input_bytes`, default `false`): sizes from `HEAD` requests to
+  the servers of `http(s)` inputs, bounded in time and threads
+  (`measure_timeout`, `measure_max_inputs`, `measure_threads`), cached by
+  a hash of the URL (`measure_cache_ttl`, failures `cache_failure_ttl`),
+  only for hosts the plugin resolved, never sent where private addresses
+  are allowed; annotations `sized_inputs`, `unsized_inputs`,
+  `input_bytes`, `located_input_bytes` and `local_input_bytes` (bytes
+  within `local_distance_km` of each candidate, in the order returned),
+  counts and bytes only (#119, #120).
+
 ## 0.2.0
 
 The plugin keeps the locations of addresses in FOCA's plugin store,
