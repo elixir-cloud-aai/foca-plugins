@@ -9,8 +9,10 @@ resolution-markers = [
 [manifest]
 members = [
     "foca-plugin-generic-example-noop",
+    "foca-plugin-generic-routing-carbon",
     "foca-plugin-generic-routing-random",
     "foca-plugin-tes-data-crypt4gh",
+    "foca-plugin-tes-routing-carbon",
     "foca-plugin-tes-routing-distance",
     "foca-plugin-wes-routing-workflow-type",
     "foca-plugin-wes-workflow-git",
@@ -1293,6 +1295,21 @@ requires-dist = [
 ]
 
 [[package]]
+name = "foca-plugin-generic-routing-carbon"
+version = "0.1.0"
+source = { editable = "plugins/generic/routing/carbon" }
+dependencies = [
+    { name = "foca" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "foca", git = "https://github.com/elixir-cloud-aai/foca?branch=dev" },
+    { name = "pydantic", specifier = ">=2.7,<3" },
+]
+
+[[package]]
 name = "foca-plugin-generic-routing-random"
 version = "0.2.0"
 source = { editable = "plugins/generic/routing/random" }
@@ -1311,6 +1328,21 @@ requires-dist = [
 name = "foca-plugin-tes-data-crypt4gh"
 version = "0.1.1"
 source = { editable = "plugins/tes/data/crypt4gh" }
+dependencies = [
+    { name = "foca" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "foca", git = "https://github.com/elixir-cloud-aai/foca?branch=dev" },
+    { name = "pydantic", specifier = ">=2.7,<3" },
+]
+
+[[package]]
+name = "foca-plugin-tes-routing-carbon"
+version = "0.1.0"
+source = { editable = "plugins/tes/routing/carbon" }
 dependencies = [
     { name = "foca" },
     { name = "pydantic" },
