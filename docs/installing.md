@@ -38,8 +38,9 @@ those of `foca-plugins` 0.4.0 are the same.
 `wes.workflow.trs`, `wes.workflow.git` and `wes.routing.workflow-type` are
 in no extra yet: they can't be released before FOCA releases the WES run
 requests of its plugin API, which they need (see their READMEs).
-`tes.cache.tasks` is in no extra yet either: it joins a release train
-when it is released.
+`generic.routing.carbon`, `tes.routing.carbon` and `tes.cache.tasks` are
+in no extra yet either: they join their groups' and subgroups' extras and
+`[experimental]` with their first release (they don't wait for FOCA).
 
 For example:
 

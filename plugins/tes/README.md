@@ -13,7 +13,8 @@ Subgroups, with their plugins as `<subgroup>/<name>/`:
 - `data/`: [`crypt4gh`](data/crypt4gh/), decryption of a task's Crypt4GH
   inputs in an extra executor;
 - `routing/`: [`distance`](routing/distance/), routing by the distance of
-  a task's inputs to the backends.
+  a task's inputs to the backends; [`carbon`](routing/carbon/), routing
+  by the estimated carbon emissions of the task's requested resources.
 
 Planned are, e.g., `policy/allowed-images`.
 

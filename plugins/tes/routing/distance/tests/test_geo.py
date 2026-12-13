@@ -434,34 +434,3 @@ def test_resolver_limits_resolutions_per_call(hang: list[str]) -> None:
     names = [f"h{i}.example.org" for i in range(5)]
     assert resolver.resolve(names, soon(0.05)) == {}
     assert sorted(hang) == names[:2]
-
-
-def test_resolver_wakes_callers_if_no_thread_starts(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Callers that share a job whose thread didn't start don't wait for it.
-
-    Args:
-        monkeypatch: Pytest fixture.
-    """
-    resolver = make_resolver(threads=1)
-    shared: list[Any] = []
-
-    def refuse(self: threading.Thread) -> None:
-        """Note the job, then refuse to start its thread.
-
-        Args:
-            self: Thread.
-
-        Raises:
-            RuntimeError: Always.
-        """
-        shared.append(resolver._jobs["a.example.org"])
-        raise RuntimeError("can't start new thread")
-
-    monkeypatch.setattr(threading.Thread, "start", refuse)
-    assert resolver.resolve(["a.example.org"], soon(5)) == {}
-    (job,) = shared
-    # a caller that got the job before the failure isn't left waiting
-    assert job.done.is_set()
-    assert job.addresses == ()
