@@ -1,0 +1,348 @@
+# tes.cache.tasks
+
+<!-- --8<-- [start:summary] -->
+A job cache for TES gateways, scoped to each task's owner: a task that its
+owner already ran is not run again; the gateway rewrites it into a small
+copy task that copies the earlier outputs to the requested output URLs.
+Tasks match by executors, the content identity of their inputs and their
+output paths. Only the caller's own tasks are reused, and only while their
+outputs still hold what they wrote.
+<!-- --8<-- [end:summary] -->
+
+| | |
+| --- | --- |
+| Plugin ID | `tes.cache.tasks` |
+| Distribution | `foca-plugin-tes-cache-tasks` |
+| Import path | `foca_plugins.tes.cache.tasks` |
+| APIs | `tes` |
+| Phases | `request`, `forward`, `response` |
+| Capabilities | `task-result-caching` |
+| Maturity | experimental |
+| Data transfers | none by default; with `probe_etags`, `HEAD` requests to the hosts of task inputs (see [Data transfers](#data-transfers)) |
+| Data stored | task and backend identifiers per owner and cache key, and the last writers of output URLs, by hashes (see [Data stored](#data-stored)) |
+| FOCA | 0.19, 0.20, 0.21, 0.22, 0.23 (`>=0.19.0,<0.24`) |
+
+The design, its limits and how to show the savings are in
+[`DESIGN.md`](DESIGN.md).
+
+## What it does
+
+`request`:
+
+1. Takes the caller as the owner: issuer, subject type, subject and the
+   user that a service client acts for. Callers without subject or
+   subject type are skipped (`no_owner`). Service clients that name no
+   user they act for are skipped too (`unattributed_client`), unless
+   `cache_unattributed_clients` is on: the users behind such a client
+   would share one cache (see [Limits](#limits)). Callers without token
+   are recorded, but never get hits (`no_lookup`), as the lookup needs
+   their token.
+2. Computes the task's **cache key**: a hash of its executors (image,
+   command, working directory, environment, standard streams,
+   `ignore_error`), its inputs (path, type and content identity), its
+   outputs (path, type, path prefix) and its volumes; not its resources,
+   name, description, tags or output URLs. Cheap checks come first (the
+   task's shape, outputs, images, volumes, and the identities that need no
+   request), so that tasks that can't be cached cause no `HEAD` requests.
+   Inputs are identified by:
+   - inline `content`: its SHA-256;
+   - a URL that matches a pattern of `immutable_urls`: the URL;
+   - **lineage** (files only): an output URL of an earlier task of the
+     same owner through the plugin (`lineage`) that is `COMPLETE` (read
+     from the gateway, at most `max_lineage_checks` tasks per phase):
+     that task's key and output path, unless the URL was rewritten since,
+     or may have been (see the `response` phase);
+   - with `probe_etags`, an `https` URL whose `HEAD` answers with a strong
+     `ETag`: URL and `ETag`.
+
+   Tasks that can't be cached run as they are (see
+   [Annotations](#annotations) for the reasons): tasks without outputs,
+   with wildcard output paths, with outputs of type `DIRECTORY`, with
+   more than `max_outputs` outputs or `max_inputs` inputs, with an input
+   without identity, or
+   with an image of a mutable tag (`mutable_image_tags`, also images
+   without tag; with `require_image_digest`, every image without digest).
+3. Looks up the owner's entry of the key: up to `entry_tasks` task
+   identifiers at the gateway, newest first. Each is read from the
+   gateway's own task endpoint (`GET <gateway_url>/tasks/{id}?view=BASIC`,
+   through `ctx.http`, with the caller's token, so that the gateway checks
+   ownership again), until the first that is `COMPLETE`, which decides:
+   - `COMPLETE`, with all requested output paths among its outputs, and
+     each of its output URLs still recorded as written last by this very
+     task, uncontested (no other task, of any caller, rewrote it since, or
+     may have): a **hit**; otherwise the task runs, and a task with
+     rewritten outputs leaves the entry;
+   - `QUEUED`, `INITIALIZING`, `RUNNING`, `PAUSED` or `UNKNOWN`: the next
+     task of the entry;
+   - another state, or `401`, `403` or `404`: the task leaves the entry,
+     and the next is read;
+   - other answers or errors: the task runs, the entry stays.
+
+   Without `lineage`, earlier outputs can't be checked, so there are no
+   hits, unless the operator sets `unique_output_urls` (every task writes
+   URLs of its own, which nothing rewrites).
+4. On a hit, rewrites the task into a **copy task**: the earlier outputs
+   become its inputs, at the paths of the outputs; the outputs stay; one
+   executor (`copy_image`, `copy_command`); resources `copy_resources` and
+   the task's `disk_gb`; the task's name, description and tags, plus
+   `<tag_prefix>source_task` (the task whose outputs are reused),
+   `<tag_prefix>source_backend` (the backend that ran it) and
+   `<tag_prefix>avoided_core_seconds`. The backend's filer copies the
+   data, with the backend's own credentials. Later routing steps route the
+   copy task like any task.
+
+`forward` (each attempt): notes the identifier of the backend (FOCA's
+`Backend.id`), so that the `response` phase knows which backend accepted
+the task. The outbound request is left unchanged.
+
+`response` (the backend accepted the task):
+
+1. Adds the gateway's identifier of the task (`client_payload.id`) and
+   the backend that accepted it to the entry of its key, newest first;
+   copy tasks too, with the task they reuse, its backend and its avoided
+   core-seconds.
+2. With `lineage`, records the task as the last writer of each output
+   URL, for **every** accepted task: also of callers that the plugin
+   skipped, and of tasks whose `request` step failed (outputs from the
+   original request). See "Lineage" in [`DESIGN.md`](DESIGN.md):
+   - file outputs: one record per URL, for all callers (scheme and host
+     lowercased, fragments of `http` and `https` URLs dropped): the task
+     identifier, its key (if any), and hashes of its owner and output
+     path. The record is *contested*, and gives no lineage, if the URL's
+     earlier writer may still write after it: another owner's or an
+     unidentified task, one that isn't finished (read from the gateway,
+     at most `max_lineage_checks` tasks; `CANCELING` isn't finished), a
+     contested record, or a record written after this task was
+     forwarded; or if a directory output marked the URL or a prefix;
+   - directory and wildcard outputs: their URL is marked as written, and
+     files at or below it have no lineage any more;
+   - a task with more than `max_outputs` outputs: a new lineage
+     generation, which revokes all lineage at once (`lineage_reset`),
+     and marks on the directories that hold its outputs;
+   - any failed write of lineage (e.g., a full store): a new generation
+     too; if the store refuses that, the generation is deleted; if that
+     fails as well, lineage is suspended in this gateway process until a
+     reset succeeds (`lineage_suspended`).
+
+Store errors are recorded, never raised: the plugin never fails a task.
+It never rejects a request.
+
+### Annotations
+
+Codes and numbers only: `cache` (`hit`, `miss`, `skipped`), `reason`
+(below), `source_backend` (hits: identifier of the backend that ran the
+reused task), `avoided_core_seconds` (hits: requested CPU cores of the
+earlier task times its run time) and, in the `response` phase,
+`cache_stored`, `lineage_reset`, `lineage_suspended`,
+`lineage_unmarked` (a task with too many outputs in too many locations to
+mark) and `store_error`.
+
+| `reason` | `cache` | Meaning |
+| --- | --- | --- |
+| `no_owner` | `skipped` | The caller has no subject or subject type |
+| `unattributed_client` | `skipped` | A service client that names no user it acts for, and `cache_unattributed_clients` is off |
+| `invalid_task` | `skipped` | The payload is no task, or a field has an unexpected shape |
+| `no_outputs` | `skipped` | The task has no outputs |
+| `too_many_outputs` | `skipped` | The task has more than `max_outputs` outputs |
+| `too_many_inputs` | `skipped` | The task has more than `max_inputs` inputs |
+| `wildcard_output` | `skipped` | An output path has a wildcard (TES 1.1) |
+| `directory_output` | `skipped` | An output is of type `DIRECTORY` |
+| `mutable_image_tag` | `skipped` | An image has a tag of `mutable_image_tags`, or no tag |
+| `image_without_digest` | `skipped` | `require_image_digest` is on and an image has no digest |
+| `input_without_identity` | `skipped` | An input has no content identity |
+| `reuse_off` | `miss` | The step's parameter `reuse` is `false`: the task is only recorded |
+| `no_lookup` | `miss` | No token of the caller, or no store or HTTP client |
+| `unverifiable` | `miss` | `lineage` is off and `unique_output_urls` is not set |
+| `store_error` | `miss` | The store failed during the lookup |
+| `lookup_failed` | `miss` | The gateway's answer for an earlier task was unusable |
+| `outputs_mismatch` | `miss` | The complete earlier task lacks a requested output path |
+| `stale_outputs` | `miss` | An output URL of the complete earlier task was (or may have been) rewritten since, by any caller; it leaves the entry |
+| `invalidated` | `miss` or `hit` | An earlier task failed or is not the caller's; it left the entry (the next may still hit) |
+
+### Limits
+
+- **Owner scope:** outputs are never reused across owners, also not
+  across users that one service client acts for. That needs the gateway
+  to name the user in FOCA's `Principal.acting_for`: proTES, for
+  example, reads the user from a header of its own and doesn't pass it to
+  plugins, so service clients in front of it (e.g., a WES gateway) are
+  skipped. With `cache_unattributed_clients`, such a client is one owner,
+  and **all users behind it share its cache**: turn it on only for
+  clients that act for one user, or whose users may see each other's
+  outputs.
+- **Inputs need an identity.** TES has no checksums of inputs, so URLs of
+  mutable storage aren't trusted. Workflow engines that place each run's
+  scripts at new URLs without identity (e.g., one work directory per run)
+  get hits only for tasks whose inputs have one; send scripts as inline
+  content, or declare immutable URLs.
+- **Lineage** assumes that output URLs are written by tasks through the
+  gateway only, and compares URLs as strings, with lowercase scheme and
+  host and without fragments of `http` and `https` URLs (two other
+  spellings of one location are two URLs). Turn `lineage`
+  off if users write them otherwise (uploads, tasks sent to backends
+  directly); then there are no hits, unless every task writes URLs of its
+  own (`unique_output_urls`). A URL that two tasks wrote at overlapping
+  times, or that another owner or a skipped caller wrote, has no lineage
+  until its record expires (`cache_ttl` after its last write). Remaining
+  gaps: an output URL rewritten while a copy task copies it; a writer
+  whose record couldn't be stored, or whose `response` step failed, and
+  that finishes after a later writer of the same URL; two writers of one
+  URL whose `response` steps record it at the same moment (the store has
+  no compare-and-set, so neither sees the other); a writer that runs
+  longer than `cache_ttl` (its record expires: set `cache_ttl` above the
+  longest run time of tasks); a late `response` step on a gateway
+  process whose clock lags behind; a failed lineage write that can't
+  be revoked, in other gateway processes than the one that suspends
+  lineage. See "Lineage" in [`DESIGN.md`](DESIGN.md).
+- **Directory outputs** are not cached, and directory inputs have no
+  lineage: their contents can't be checked file by file. A directory or
+  wildcard output, of any caller, revokes the lineage of all URLs below
+  it for `cache_ttl`, also of files written there later. URLs with more
+  than 32 parts have no lineage.
+- **Resources** are not part of the key, so that a retry with more
+  CPU, memory or disk hits: tasks whose outputs depend on their
+  resources (e.g., on the scratch space or the number of cores) must not
+  be cached; give them distinct parameters or turn `reuse` off.
+- **Volumes** are part of the key by their paths only: in TES, they are
+  empty directories that executors of one task share ("initialized as
+  empty directories by the system when the task starts", TES 1.1), not
+  inputs.
+- **ETags** (`probe_etags`) identify an input as the `HEAD` request found
+  it: if the URL changes after that, before the task would have read it,
+  the hit reuses outputs of the content that the `HEAD` request saw. Turn
+  `probe_etags` on only for URLs that change rarely, or use
+  `immutable_urls`.
+- **Retention:** set `cache_ttl` below the retention of the storage of
+  outputs. If outputs are deleted before, the copy task fails, its failure
+  removes it from the entry at the next lookup, and a retry runs the task
+  anew.
+- **Gateway endpoint:** `gateway_url` must be the gateway's public `https`
+  URL, as `ctx.http` connects to public addresses only (unless the
+  operator allows private ones in `plugins.defaults.http`).
+- **Self-calls:** each lookup calls the gateway itself, synchronously,
+  while it handles the request: up to `entry_tasks` `GET` requests (2 by
+  default) per created task, plus up to `max_lineage_checks` (4) in each
+  of the `request` and `response` phases to check writers of lineage. A
+  gateway needs spare request threads for them, or at least two replicas behind its public URL: with one worker
+  and few threads (e.g., proTES' chart default of 1 worker with 4
+  threads), concurrent creates can take all threads and the lookups wait
+  until their deadline (a miss, `lookup_failed`). Keep `entry_tasks`
+  small.
+- **Store:** with a database, entries are shared by all processes and
+  replicas; without one, each process has its own cache. Two tasks with
+  the same key accepted at the same time may lose one entry (a miss, never
+  a wrong hit). A lookup reads one store entry per prefix of each output
+  URL to check its lineage; `max_inputs` and `max_outputs` bound the
+  reads per task.
+- **Source backend:** FOCA doesn't tell hooks which attempt they serve.
+  If the plugin's `forward` hook failed for the attempt that the backend
+  accepted (it can only time out), `source_backend` names the backend of
+  an earlier attempt, which refused the task.
+
+## Configuration
+
+```yaml
+plugins:
+  available:
+    tes.cache.tasks:
+      distribution: foca-plugin-tes-cache-tasks
+      config:
+        gateway_url: https://tes-gateway.example.org/ga4gh/tes/v1
+        copy_image: docker.io/library/busybox:1.37
+        cache_ttl: 259200  # 3 days, below the retention of the output storage
+        immutable_urls:
+          - "https://zenodo\\.org/records/[0-9]+/files/.*"
+  pipeline:
+    - id: cache
+      alternatives:
+        - plugin: tes.cache.tasks
+      on_failure: skip
+    - id: route
+      alternatives:
+        - plugin: generic.routing.random
+```
+
+Put the cache step before the routing steps, so that copy tasks are routed
+like other tasks; `on_failure: skip` keeps tasks running if the plugin
+fails. Pin `copy_image` by digest in production.
+
+| Setting | Type | Default | Description |
+| --- | --- | --- | --- |
+| `gateway_url` | URL | (required) | Public `https` base URL of the gateway's TES API, for `GET /tasks/{id}` |
+| `copy_image` | string | (required) | Image of the copy executor; must have `copy_command` |
+| `copy_command` | list of strings | `["true"]` | Command of the copy executor |
+| `copy_resources` | object | `{cpu_cores: 1, ram_gb: 0.5}` | Resources of copy tasks (plus the task's `disk_gb`) |
+| `cache_ttl` | number | `604800` (7 days) | Seconds that cache entries and lineage records are kept, at most the store's `max_ttl`; above the longest run time of tasks |
+| `entry_tasks` | integer | `2` | Tasks kept per key (1 to 8), and so the most `GET` requests to the gateway per lookup |
+| `max_outputs` | integer | `64` | Most outputs of a cached task (1 to 1024); tasks with more reset all lineage |
+| `max_inputs` | integer | `64` | Most inputs of a cached task (1 to 1024) |
+| `immutable_urls` | list of regular expressions | `[]` | Input URLs whose content never changes (whole match) |
+| `probe_etags` | boolean | `false` | Identify `https` inputs by a strong `ETag` (`HEAD` request) |
+| `lineage` | boolean | `true` | Identify inputs by the earlier tasks that wrote them, and check at hits that earlier outputs weren't rewritten |
+| `unique_output_urls` | boolean | `false` | Assert that every task writes output URLs of its own, which nothing rewrites: allows hits without `lineage` |
+| `max_lineage_checks` | integer | `4` | Most earlier tasks read from the gateway per phase to check lineage (0 to 64); beyond, inputs have no lineage identity and outputs' records are contested |
+| `mutable_image_tags` | list of strings | `["latest"]` | Image tags that are not cached |
+| `require_image_digest` | boolean | `false` | Cache only images pinned by digest |
+| `tag_prefix` | string | `cache.` | Prefix of the tags of copy tasks; empty for none |
+| `cache_unattributed_clients` | boolean | `false` | Cache service clients that name no user they act for, as one owner per client (see [Limits](#limits)) |
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `reuse` | boolean | `true` | Reuse earlier tasks; `false` records tasks only (e.g., to fill the cache, or to measure without it) |
+
+## Data transfers
+
+None by default. With `probe_etags`, the plugin sends `HEAD` requests to
+the URLs of `https` inputs that have no other identity, from the gateway,
+without credentials: the hosts of the inputs see the gateway's address and
+the URLs, as they do when backends download them.
+
+The lookups go to the gateway itself (`gateway_url`), with the caller's
+own token.
+
+## Data stored
+
+In FOCA's plugin store, for up to `cache_ttl`, keyed by hashes (HMACs if
+the operator set `plugins.defaults.store.key_secret`) of the owner's
+identity and of the cache key or URL:
+
+- per owner and cache key: identifiers of the owner's tasks at the
+  gateway and of the backends that accepted them, and for copy tasks the
+  identifier of the task they reuse, its backend and its core-seconds;
+- with `lineage`, per output URL of every accepted task (of all
+  callers), keyed by a hash of the URL: the identifier of the task that
+  wrote it last, its cache key, and hashes of its owner and output path,
+  or a marker that a directory or wildcard output wrote it; and one random
+  lineage generation.
+
+No task payloads, outputs, tokens or names are stored. The entries are
+personal data (they belong to an identifiable owner): set the key secret,
+and a `max_ttl` of the store that fits your retention.
+
+## Installation
+
+```bash
+pip install foca-plugin-tes-cache-tasks
+```
+
+See "Installing" in the docs for release trains and derived images.
+
+## Development
+
+From the repository root, with the development environment set up (see
+"Contributing" in the docs):
+
+```bash
+uv run ruff check plugins/tes/cache/tasks
+uv run python -m scripts.packages mypy plugins/tes/cache/tasks
+uv run coverage run --source plugins/tes/cache/tasks/src \
+  -m pytest plugins/tes/cache/tasks
+uv run coverage report
+```
+
+The tests use FOCA's plugin test kit (a fake HTTP client and an in-memory
+store) and need no network.
+
+## Changelog
+
+See [`CHANGELOG.md`](CHANGELOG.md).

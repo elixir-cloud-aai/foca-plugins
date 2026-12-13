@@ -1,0 +1,335 @@
+# Design of `tes.cache.tasks`
+
+A job cache at a TES gateway: a task that an owner already ran is not run
+again; its earlier outputs are copied to where the new task wants them.
+This note explains the choices behind the plugin; the README describes
+what it does and how to configure it.
+
+## Goal and scope
+
+Workflow engines cache within their own runs (Nextflow's `-resume`,
+Cromwell's call caching, Snakemake's between-workflow cache); Galaxy reuses
+equivalent jobs of one instance (its job cache: tool ID and version,
+parameters, inputs, output state). A TES gateway sees the tasks of all runs
+and all engines of an owner, so it can reuse outputs across runs and
+engines: re-runs of a workflow, a workflow started anew after a failure,
+the same step in two workflows.
+
+The plugin reuses outputs **of the same owner only**. Owners never see the
+outputs, run details or even the existence of other owners' tasks through
+the cache: a shared cache would leak them (whether someone ran a task with
+given inputs is itself information) and would make one owner's results
+depend on another's.
+
+## Cache key
+
+The key is a SHA-256 hash of the canonical JSON (sorted keys, compact) of
+what determines a task's outputs:
+
+| Part | In the key | Why |
+| --- | --- | --- |
+| executors | `image`, `command`, `workdir`, `env`, `stdin`, `stdout`, `stderr`, `ignore_error`, in order | what runs |
+| inputs | `path`, `type`, and a **content identity** (below), sorted by path | what it runs on |
+| outputs | `path`, `type`, `path_prefix`, sorted by path | what it produces, where |
+| volumes | sorted | part of the file system |
+| resources | no | they change speed, not results (as in Galaxy, Cromwell, Snakemake) |
+| name, description, tags, output URLs | no | they don't change results; output URLs are where the copies go |
+
+A version number in the key lets later versions change it without wrong
+hits.
+
+Images with mutable tags are not cached: by default `latest` (also images
+without tag); `require_image_digest` restricts the cache to images pinned
+by digest (`@sha256:…`). Tags such as `quay.io/biocontainers/x:1.2--h1` are
+immutable by convention, so they are accepted.
+
+### Content identity of inputs
+
+TES inputs have no checksum, and the same URL can point to new content
+tomorrow, so a URL alone is not an identity. An input has one if:
+
+1. it has inline `content`: its SHA-256;
+2. its URL matches a pattern of `immutable_urls` (e.g., content-addressed
+   or versioned stores, DRS URIs): the URL itself;
+3. `probe_etags` is on and an `https` URL answers a `HEAD` request with a
+   strong `ETag`: URL and ETag;
+4. `lineage` is on and the input is a file at a URL that is an output of
+   an earlier task of the same owner that went through the plugin: the key
+   of that task and the output's path (provenance-based identity, as in
+   Galaxy's job cache). This is what makes caches of whole workflows work:
+   the outputs of a cached step have the identity of the step that made
+   them, wherever they were copied to.
+
+A task with any other input is not cached. Cheap identities (content,
+lineage, immutable URLs) are taken for all inputs, after the cheap checks
+of the task (shape, outputs, images, volumes), before any `ETag` is
+probed, so that tasks that can't be cached cause no requests.
+
+### Lineage
+
+Lineage follows the writes of output URLs by tasks through the gateway,
+of **all** callers: one record per URL (keyed by a hash of the URL, with
+lowercase scheme and host; user information, path, query and trailing
+slashes keep their case, and `http` and `https` URLs lose their fragment,
+which servers never see), replaced whenever any
+accepted task writes the URL, also tasks that the plugin skips (callers
+without identity, unattributed service clients, tasks that can't be
+cached) and tasks whose `request` step failed (their outputs are read from
+the original request). A record holds the writer's task identifier, its
+cache key, and hashes of its owner and output path; owners see nothing of
+each other's records, which only ever tell them "no lineage".
+
+A record gives lineage only if it fails none of these checks:
+
+- **The writer completed.** A record is written when a backend accepts
+  the task, before it writes anything, so it only counts once its writer
+  is `COMPLETE`: at a hit, the record of each earlier output URL must name
+  the very task (or copy task) that the lookup just read as `COMPLETE`;
+  for an input's lineage identity, the plugin reads the writer from the
+  gateway, with the caller's token, at most `max_lineage_checks` tasks per
+  phase (default 4), each once. A canceled rewriter, or a copy task
+  whose copy failed, thus leaves no lineage. A hit reads the generation
+  again, so a reset since the request started revokes it.
+- **No earlier writer may have written after it.** A record is
+  *contested* if, when its writer was accepted, the URL's earlier writer
+  may still have been running: another owner's or an unidentified task,
+  one that wasn't finished (read from the gateway, within the same
+  bound; only `COMPLETE`, `EXECUTOR_ERROR`, `SYSTEM_ERROR`, `CANCELED`
+  and `PREEMPTED` are finished, `CANCELING` is not), one whose record
+  was contested itself, or one whose record was written after the new
+  writer was forwarded to its backend (the `response` step of an older
+  writer that ran late, after a newer writer had replaced its data; the
+  times are the gateway processes' clocks). A file record is contested,
+  too, if the URL or a prefix of it is marked as written by a directory
+  (see below), so that it doesn't give lineage once the mark expires.
+  Contested records
+  give no lineage; the URL gets lineage again once its record expires
+  (`cache_ttl` after its last write) or a later writer is accepted after
+  an uncontested, finished one.
+- **No directory write.** Directory and wildcard outputs write anything
+  below their URL. Their URL is marked as written (for all owners, for
+  `cache_ttl`), and a file URL has no lineage while it or one of its
+  prefixes is marked (one store read per prefix; URLs with more than 32
+  parts have none). Directory inputs never get a lineage identity. Marks
+  have no time, so files written below a marked prefix later have no
+  lineage either, until the mark expires, nor after it (their records
+  are contested).
+- **The current generation.** Records carry the lineage generation they
+  were written in. A task with more than `max_outputs` outputs starts a
+  new generation instead of one store call per output, and marks the
+  directories that hold its outputs (at most `max_outputs`, shortened
+  towards the root as needed, or up to 1024 top-level locations), so that
+  files that later writers write there are contested while it may still
+  write. Any failed write of lineage (e.g., a full store) starts a new
+  generation as well, which revokes all lineage at once. If the store
+  refuses that too, the generation is deleted (a new one is made at the
+  next read); if even that fails, lineage is suspended in that gateway
+  process (no lineage, no hits) until a reset succeeds. Records have one size, and replacements are written before new
+  records, so they never grow the store; the generation always exists, so
+  a reset replaces it with a value of the same size, which even a full
+  store accepts. Without a stored generation (a full store before the
+  first write), nothing has lineage.
+
+Writes from outside the gateway (uploads, tasks sent to backends directly)
+are not seen; operators whose users do that turn `lineage` off. Without
+lineage, earlier outputs can't be checked: there are no hits, unless the
+operator asserts `unique_output_urls` (every task writes URLs of its own,
+e.g., one prefix per run, and nothing rewrites them).
+
+Remaining gaps, all needing writes that the gateway doesn't see in time:
+
+- Between the check and the copy: an output URL that another task
+  rewrites after the lookup checked it, while the copy task runs, is
+  copied as it is then.
+- A writer whose record couldn't be stored (a full store), or whose
+  `response` step failed, and that finishes after a later writer of the
+  same URL: the generation reset revokes the lineage before, but not the
+  later writer's.
+- Two writers of one URL whose `response` steps record it at the same
+  moment: both read the earlier record before either writes, so neither
+  marks the other as contested (the store has no compare-and-set), and
+  the surviving record may not name the task that writes last.
+- A writer that runs longer than `cache_ttl`: its record expires, and a
+  later writer of the URL sees none, so `cache_ttl` must exceed the
+  longest run time of tasks (default 7 days).
+- A late `response` step whose gateway process's clock lags behind the
+  one that recorded the newer writer by more than the delay.
+- A failed write whose reset and delete fail as well, in other gateway
+  processes than the one that suspends lineage.
+- A writer with more than `max_outputs` outputs in more than 1024
+  top-level locations (annotation `lineage_unmarked`), or whose marks
+  can't be stored.
+
+Tasks without outputs, with wildcard output paths (TES 1.1) or with
+directory outputs are not cached: the first may exist for their side
+effects; the others can't be mapped to the earlier outputs, and checked,
+file by file yet.
+
+## Owner scoping
+
+The owner is the caller as FOCA identifies it: issuer, subject type,
+subject (namespaced by issuer) and the user a service client acts for
+(`Principal.acting_for`). All four go into the store keys
+(`ctx.store.key_for()`, hashed, HMACs if the operator sets a key secret),
+so that two owners never share an entry, also when a service client acts
+for several users (whatever ownership the gateway gives such tasks, the
+cache stays per user). Callers without subject or subject type are not
+cached; callers without token are recorded, but never get hits, as the
+lookup needs their token.
+
+That only holds if the gateway names the user in `Principal.acting_for`.
+proTES doesn't: it refuses FOCA's header for users acted for
+(`security.auth.on_behalf_of_header`), reads the user from a header of
+its own for identity tags, and keeps the service client as the owner of
+the task. A service client that names no user may thus serve many users
+(e.g., a WES gateway in front of proTES): the plugin skips such clients
+(`unattributed_client`), unless the operator sets
+`cache_unattributed_clients` for clients that act for one user, or whose
+users may share outputs.
+
+Each hit is checked a second time by the gateway itself: the plugin reads
+the earlier task from the gateway's own `GET /tasks/{id}` with the caller's
+token, which answers only for tasks the caller owns. A cache entry that
+named another owner's task (e.g., after a bug) would give `403` or `404`
+and be dropped, never reused.
+
+## Where entries live
+
+In FOCA's plugin store (`ctx.store`): the gateway's database when it has
+one (shared by processes and replicas), otherwise per process. Entries:
+
+- per owner and key, the identifiers of up to `entry_tasks` tasks at the
+  gateway and of the backends that accepted them, newest first, with a
+  TTL (`cache_ttl`, default 7 days);
+- per output URL, for all owners, the last writer (task identifier, key,
+  hashes of owner and output path), or a mark that a directory or
+  wildcard output wrote it, and one lineage generation, with the same
+  TTL.
+
+No task payloads, outputs or tokens are stored; the gateway keeps the
+tasks themselves. Entries are written in the `response` phase, when a
+backend has accepted the task (so the gateway's task identifier is known),
+and checked at the next lookup (below).
+
+Slim gateways, without database and workers, are in tension with this:
+the cache needs a shared store and the gateway's task endpoint. A slim
+gateway can keep a shared store (e.g., Redis behind FOCA's store API) and
+read tasks from the backends instead of its own endpoint, or the cache
+moves into a separate service; the cache key and owner scoping stay.
+
+## Learning outcomes: the task-finished event
+
+The plugin API has no phase after a task finished: `response` runs when a
+backend accepted it. Until gateways tell plugins about finished tasks (a
+"task finished" event, planned in proTES), the plugin checks the earlier
+tasks of an entry when it looks them up, from the gateway's own task
+endpoint (`GET <gateway_url>/tasks/{id}?view=BASIC`, through `ctx.http`
+with the caller's token):
+
+| Earlier task | Lookup |
+| --- | --- |
+| `COMPLETE`, all requested output paths among its outputs, their URLs still with the lineage of the key and path | hit |
+| `COMPLETE`, an output URL rewritten since | the task leaves the entry: miss |
+| `COMPLETE`, a requested output path missing | miss |
+| `QUEUED`, `INITIALIZING`, `RUNNING`, `PAUSED`, `UNKNOWN` | next task of the entry |
+| `EXECUTOR_ERROR`, `SYSTEM_ERROR`, `CANCELED`, `CANCELING`, `PREEMPTED`, or `401`, `403`, `404` | the task leaves the entry; next task of the entry |
+| other answers, network errors | miss; the entry stays |
+
+The first complete task decides, so a lookup reads at most `entry_tasks`
+tasks (2 by default). The reads are synchronous calls of the gateway to
+itself while it handles the request: the gateway needs spare request
+threads, or more than one replica, for them (cf. the README's "Limits").
+An in-process lookup, without HTTP, would need a gateway API for plugins
+and is left for later.
+
+With the event, the plugin will mark entries complete or remove them when
+tasks finish, and look up only complete ones; the check through the
+gateway's endpoint stays, as the second owner check.
+
+## The copy task
+
+On a hit, the plugin rewrites the new task into a copy task (variant (a)
+of the design; answering with a task "born complete" would need a gateway
+change and is left for later):
+
+- inputs: for each output of the new task, the earlier task's output with
+  the same path (its URL and type), at that path;
+- outputs: those of the new task, unchanged;
+- one executor, `copy_image` running `copy_command` (default `["true"]`):
+  the backend's filer downloads the inputs and uploads the outputs, so the
+  copy works with every storage the backend supports (S3, FTP, HTTP, file
+  systems), with the backend's credentials, which the gateway never has;
+- resources: `copy_resources` (small), with the disk of the new task;
+- name, description and other tags as the new task; plus tags
+  `<tag_prefix>source_task` (the task whose outputs are reused, through
+  copies), `<tag_prefix>source_backend` (the backend that ran it) and
+  `<tag_prefix>avoided_core_seconds`, which the owner sees.
+
+The routing steps after the cache then choose the backend of the copy task
+as for any task (e.g., the closest to the data). The copy task itself
+becomes the newest task of the entry: once complete, it is reused as well,
+with fresher outputs (cf. retention below).
+
+## Invalidation
+
+- Entries expire after `cache_ttl`, which operators set below the retention of
+  the storage that outputs live in (e.g., storage that deletes run data
+  after 30 days: a TTL of a few days).
+- Failed, canceled or vanished tasks, and tasks whose outputs were
+  rewritten, leave their entry (table above).
+- Outputs deleted before the TTL: the copy task fails at the backend
+  (`SYSTEM_ERROR`), its failure removes it from the entry at the next
+  lookup, and a retry runs the task anew. Clients see one failed task: engines that
+  retry failed tasks recover on their own.
+- Entries are lists updated by read, change and write: two tasks of one
+  owner with the same key accepted at the same time may lose one entry,
+  which costs a miss, not a wrong hit.
+
+## Evidence
+
+The plugin records per task, in the gateway's provenance records (counts
+and codes only, no personal data): `cache` (`hit`, `miss`, `skipped`),
+the reason of a miss or skip (e.g., `input_without_identity`), for hits
+`source_backend` (the backend that ran the reused task) and
+`avoided_core_seconds` (CPU cores requested by the earlier task times its
+run time), and `cache_stored` in the `response` phase. Hits are also
+visible to the owner in the copy task's tags (`source_task`,
+`source_backend`, `avoided_core_seconds`).
+
+The backend comes from FOCA's plugin API, so it works with any gateway:
+the `forward` phase notes the backend of each attempt (`Backend.id`), and
+the `response` phase, which runs for the attempt that the backend
+accepted, stores it with the task's item of the entry; copy tasks keep the
+backend of the task they reuse. FOCA doesn't tell hooks which attempt
+they serve, so if the plugin's `forward` hook failed for the accepted
+attempt (it can only time out), the backend of an earlier attempt that
+refused the task is recorded instead.
+
+What to show:
+
+1. A run of a workflow with inputs that have an identity (e.g., test data
+   at a versioned URL), then a re-run: hits for the tasks of the re-run,
+   per task in the provenance and tags.
+2. Avoided core-hours: the sum of `avoided_core_seconds` / 3600.
+3. Avoided energy and CO2e: avoided core-hours times the gateway's
+   footprint parameters (power per core, PUE, carbon intensity of the
+   backend that ran the earlier task, `source_backend`), as the gateway's
+   own footprint estimates compute them; allocation-based estimates,
+   labelled as such.
+
+Limits to state with the numbers: only tasks whose inputs have an identity
+are cached; engines that place each run's scripts at new URLs without
+content identity (e.g., a work directory per run) need `immutable_urls`,
+`probe_etags` or a client that sends scripts as inline content.
+
+## Not in this version
+
+- Answering hits without a copy task (a task created as `COMPLETE`).
+- Wildcard and directory outputs, directory inputs with lineage, and
+  inputs inside output directories of earlier tasks.
+- Lookups without HTTP calls of the gateway to itself (an in-process
+  task lookup for plugins).
+- Checksums of outputs (TES has none; a TES specification issue may add
+  them), which would make lineage independent of the gateway.
+- Sharing entries across owners in a group, which would need consent and
+  is out of scope.
