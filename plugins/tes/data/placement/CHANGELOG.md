@@ -12,4 +12,4 @@ and pull request numbers (see "Releasing" in the docs).
 
 - Add the plugin `tes.data.placement`: a logical work dir mapped to the
   storage of each Node, and a location index of task outputs that logical
-  inputs are resolved by (#114).
+  inputs are resolved by (#114, #121).
