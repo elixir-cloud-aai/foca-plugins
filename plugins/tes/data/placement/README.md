@@ -31,9 +31,9 @@ the index and an egress policy are open issues (see [Limits](#limits)).
 
 ## What it does
 
-The admin configures a **logical prefix** (e.g., `s3://work/`), which the
+The admin configures a **logical prefix** (for example `s3://work/`), which the
 workflow engine uses as its work dir, and the **physical prefix** of each
-Node's storage (e.g., `s3://node-a-work/` for the Node `node-a`). A
+Node's storage (for example `s3://node-a-work/` for the Node `node-a`). A
 logical URL maps to the same path below each Node's prefix:
 `s3://work/run/1/out.txt` is `s3://node-a-work/run/1/out.txt` at
 `node-a`.
@@ -52,8 +52,8 @@ logical URL maps to the same path below each Node's prefix:
    [foca-plugins#115](https://github.com/elixir-cloud-aai/foca-plugins/issues/115));
    if it has more than `max_urls` logical inputs, or more than `max_urls`
    outputs at Nodes; or if its outputs at Nodes exceed the caller's write
-   budget (`max_writes_per_owner` entries per `ttl` window, taken once per
-   task).
+   budget (`max_writes_per_owner` entries per `budget_window`, taken once
+   per task, and only from tasks that pass all other checks).
 3. Rewrites the URL of each **logical input** (`inputs[].url` below the
    logical prefix) to the physical URL at the Node that holds the object:
    the Node of the input's entry in the caller's index, else of the
@@ -107,7 +107,7 @@ plugins:
         - plugin: tes.data.placement
 ```
 
-Backends name their Node with a label (`node_label`, default `node`), e.g.,
+Backends name their Node with a label (`node_label`, default `node`), for example
 `labels: {node: node-a}` in proTES' backend list; it is used for the
 annotation `inputs_at_other_nodes` only.
 
@@ -119,26 +119,30 @@ sends its readers to the default Node.
 
 | Setting | Type | Default | Description |
 | --- | --- | --- | --- |
-| `prefix` | string | required | Logical prefix of the work dir (scheme and host or bucket; no user information, query, fragment, dot segments or percent-encoding). It may equal one Node's prefix, e.g., of the central storage where the engine stages inputs; that Node then maps it to itself |
+| `prefix` | string | required | Logical prefix of the work dir (scheme and host or bucket; no user information, query, fragment, dot segments or percent-encoding). It may equal one Node's prefix, for example of the central storage where the engine stages inputs; that Node then maps it to itself |
 | `nodes` | map of Node name to `{prefix}` | required (1-64) | Physical prefix of each Node's storage; prefixes must not overlap each other or the logical prefix (except equal to it). Names: lowercase letters, digits, `.`, `_`, `-` |
 | `node_label` | string | `node` | Label of backends that names their Node |
-| `default_node` | string | none | Node that holds the logical objects that the index doesn't know (e.g., staged inputs, expired entries); without, tasks reading such objects are rejected |
-| `ttl` | number (seconds, at least 1) | the store's `max_ttl` | How long index entries are kept, and the window of the write budgets; FOCA caps it at `plugins.available."tes.data.placement".store.max_ttl` |
+| `default_node` | string | none | Node that holds the logical objects that the index doesn't know (for example staged inputs, expired entries); without, tasks reading such objects are rejected. If a Node's prefix equals the logical prefix, it must be that Node (or none) |
+| `ttl` | number (seconds, at least 1) | the store's `max_ttl` | How long index entries are kept; FOCA caps it at `plugins.available."tes.data.placement".store.max_ttl` |
 | `max_urls` | integer | `100` | Most logical inputs, and most outputs at Nodes, per task |
 | `max_lookups` | integer | `1000` | Most index reads per task (per attempt) to locate its logical inputs |
-| `max_writes_per_owner` | integer | `10000` | Most index entries per owner and `ttl` window |
+| `max_writes_per_owner` | integer | `1000` | Most index entries per owner and `budget_window` (overwrites count too) |
+| `budget_window` | number (seconds, at least 1) | `86400` | Window of the write budgets, fixed from an owner's first write in it |
 | `index_unattributed_clients` | boolean | `false` | Whether service clients that name no user they act for get an index (all users behind such a client would share it) |
 
-The plugin has no parameters. Keep the step's `on_failure` at `fail` (the
-default): with `skip`, a failed step would forward logical URLs unchanged.
+The plugin has no parameters.
 
 **Sizing the store:** each entry takes about 150 bytes of the namespace
 (`max_namespace_size`, FOCA's default 16 MiB, about 100,000 entries).
-Each owner writes at most about twice `max_writes_per_owner` entries that
-are alive at once (a window's budget, plus entries of the previous window
-that haven't expired). Size `max_namespace_size` for the number of owners
-you expect; when the namespace is full, outputs aren't recorded
-(`store_error`), and their readers go to the default Node.
+Entries live for `ttl`, so one owner can keep up to `max_writes_per_owner`
+× (`ttl` / `budget_window` + 1) entries alive: at the defaults and a
+`ttl` of 30 days, about 31,000 entries (about 4.6 MB), so about 3 owners
+that use their full budget fill 16 MiB. Size `max_namespace_size`,
+`ttl` and the budget for the number of owners you expect. When the
+namespace is full, outputs of accepted tasks aren't recorded
+(`store_error`), and their readers go to the default Node; owners without
+a budget counter in the current window can't submit tasks with outputs at
+Nodes (the request fails with the store error) until entries expire.
 
 ## Data stored
 
@@ -147,8 +151,8 @@ caller's issuer, subject type and subject, and the user a service client
 acts for) and **logical path**, both hashed into the key
 (`ctx.store.key_for()`, keyed with the operator's
 `plugins.defaults.store.key_secret` if set): `{"node": "<name>"}`, for
-`ttl`; and per owner, the number of entries written in the current `ttl`
-window (the write budget). Nothing else: no physical URLs (they follow
+`ttl`; and per owner, the number of entries written in the current
+`budget_window` (the write budget). Nothing else: no physical URLs (they follow
 from the settings), no credentials, no task content. Callers without
 identity, and service clients that name no user they act for (unless
 `index_unattributed_clients`), get no entries: their logical inputs go to
@@ -158,7 +162,7 @@ Entries are per identity, so callers never learn where the objects of
 another identity are, and can't redirect its reads. With
 `index_unattributed_clients`, all users behind a service client are one
 identity: any of them can redirect the others' reads. Readers ignore
-other fields of entries, so later versions can add some (e.g., whether an
+other fields of entries, so later versions can add some (for example whether an
 object may leave its Node).
 
 ## Limits
@@ -193,7 +197,15 @@ object may leave its Node).
 - **Lookups:** each logical input takes up to 32 index reads (its path and
   enclosing directories, cached per request); paths deeper than 32 levels
   below the prefix are looked up by their 32 nearest levels.
-- **Same identity:** a work dir written by one identity (e.g., a WES
+- **Write budget lockout:** an owner that has used its budget can't
+  submit tasks with outputs at Nodes until its `budget_window` ends;
+  rejected tasks take none of it.
+- **Paths:** logical inputs and outputs whose paths hold `%` (also after
+  decoding), whitespace, `?`, `#`, backslashes or dot segments are
+  rejected (`400`), even if the storage would accept them.
+- **Fail closed:** keep the step's `on_failure` at `fail` (the default):
+  with `skip`, a failed step would forward logical URLs unchanged.
+- **Same identity:** a work dir written by one identity (for example a WES
   gateway's service client acting for a user) and read by another isn't
   shared.
 

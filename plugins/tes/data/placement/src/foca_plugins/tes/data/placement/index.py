@@ -113,16 +113,19 @@ class LocationIndexConfig(BaseModel):
             index doesn't know (e.g., inputs staged by the engine, objects
             whose entries expired); without, tasks that read such objects
             are rejected.
-        ttl: Seconds that index entries are kept, and the window of the
-            owners' write budgets; at most the operator's `max_ttl` of the
-            plugin store, which is also the default (FOCA caps it).
+        ttl: Seconds that index entries are kept; at most the operator's
+            `max_ttl` of the plugin store, which is also the default (FOCA
+            caps it).
         max_urls: Most logical inputs, and most outputs at Nodes, per
             request; requests with more are rejected.
         max_lookups: Most store reads per request (per attempt) for
             logical inputs; requests that need more are rejected.
         max_writes_per_owner: Most index entries that one owner writes per
-            `ttl` window; tasks beyond are rejected, so that no owner can
-            fill the store for all.
+            `budget_window` (overwrites count too); tasks beyond are
+            rejected until the window ends, so that no owner can fill the
+            store for all.
+        budget_window: Seconds of the windows of the write budgets, fixed
+            from an owner's first write in a window.
         index_unattributed_clients: Whether service clients that name no
             user they act for get an index; all users behind such a client
             would share it, and could redirect each other's reads.
@@ -137,7 +140,8 @@ class LocationIndexConfig(BaseModel):
     ttl: float | None = Field(default=None, ge=1, allow_inf_nan=False)
     max_urls: int = Field(default=100, ge=1, le=10_000)
     max_lookups: int = Field(default=1000, ge=1, le=100_000)
-    max_writes_per_owner: int = Field(default=10_000, ge=1, le=10_000_000)
+    max_writes_per_owner: int = Field(default=1000, ge=1, le=10_000_000)
+    budget_window: float = Field(default=86_400, ge=1, allow_inf_nan=False)
     index_unattributed_clients: bool = False
 
     @field_validator("prefix")
@@ -188,6 +192,13 @@ class LocationIndexConfig(BaseModel):
         """
         if self.default_node is not None and self.default_node not in self.nodes:
             raise ValueError(f"default_node {self.default_node!r} is not in nodes")
+        identity = [n for n, s in self.nodes.items() if s.prefix == self.prefix]
+        if identity and self.default_node not in (None, identity[0]):
+            raise ValueError(
+                f"default_node must be {identity[0]!r}, whose prefix is the"
+                " logical prefix: it holds the objects that the index doesn't"
+                " know, for example staged inputs"
+            )
         named = [(f"node {name!r}", n.prefix) for name, n in self.nodes.items()]
         for index, (first, one) in enumerate(named):
             for second, other in named[index + 1 :]:
@@ -449,12 +460,13 @@ class LocationIndex:
         self._cache: dict[str, str | None] = {}
         self.stale = 0
 
-    def reserve(self, writes: int, limit: int) -> bool:
-        """Take writes from the owner's budget of the `ttl` window.
+    def reserve(self, writes: int, limit: int, window: float) -> bool:
+        """Take writes from the owner's budget of the current window.
 
         Args:
             writes: Number of entries to be written.
             limit: Most entries per window.
+            window: Seconds of the window (fixed, from the first write).
 
         Returns:
             Whether the budget allows them (then they are taken).
@@ -463,7 +475,7 @@ class LocationIndex:
             StoreError: The store failed.
         """
         key = self.store.key_for(WRITES_KEY, *self.owner)
-        return self.store.increment(key, writes, ttl=self.ttl, limit=limit) is not None
+        return self.store.increment(key, writes, ttl=window, limit=limit) is not None
 
     def key(self, path: str) -> str:
         """Get the store key of a logical path.
@@ -563,7 +575,7 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
         " URL (hashed): the name of the Node whose storage holds the"
         " object; for up to 'ttl'",
         "Per owner (hashed): the number of index entries written in the"
-        " current 'ttl' window (the owner's write budget)",
+        " current 'budget_window' (the owner's write budget)",
     )
 
     settings: LocationIndexConfig
@@ -646,14 +658,6 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
                 status=422,
             )
         index = self._index(ctx)
-        if written and index is not None and not ctx.state.get("reserved"):
-            if not index.reserve(len(written), self.settings.max_writes_per_owner):
-                raise Rejected(
-                    "The caller's budget of location index entries is used up"
-                    f" ({self.settings.max_writes_per_owner} per window)",
-                    status=422,
-                )
-            ctx.state["reserved"] = True
         here = outbound.backend.labels.get(self.settings.node_label)
         counts = {"index": 0, "default": 0, "remote": 0}
         for item, path in logical:
@@ -685,6 +689,21 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
                 ctx.record("inputs_at_other_nodes", counts["remote"])
         if index is not None and index.stale:
             ctx.record("stale_entries", index.stale)
+        # last, so that no failure of this call follows the reservation
+        # (the engine keeps `ctx.state` only if the call succeeds)
+        if written and index is not None and not ctx.state.get("reserved"):
+            if not index.reserve(
+                len(written),
+                self.settings.max_writes_per_owner,
+                self.settings.budget_window,
+            ):
+                raise Rejected(
+                    "The caller's budget of location index entries is used up"
+                    f" ({self.settings.max_writes_per_owner} per"
+                    f" {self.settings.budget_window:g} seconds)",
+                    status=422,
+                )
+            ctx.state["reserved"] = True
         if written:
             ctx.state["written"] = [list(pair) for pair in written]
 

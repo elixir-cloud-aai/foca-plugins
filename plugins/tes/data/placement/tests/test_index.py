@@ -92,6 +92,7 @@ class DictStore:
         if value > limit:
             return None
         self.entries[key] = value
+        self.ttls.append(ttl)
         return int(value)
 
     def set(self, key: str, value: Any, *, ttl: float | None = None) -> None:
@@ -119,8 +120,9 @@ def test_config_normalizes_prefixes() -> None:
     assert config.ttl is None
     assert config.max_urls == 100
     assert config.max_lookups == 1000
-    assert config.max_writes_per_owner == 10_000
+    assert config.max_writes_per_owner == 1000
     assert config.index_unattributed_clients is False
+    assert config.budget_window == 86_400
 
 
 @pytest.mark.parametrize(
@@ -195,6 +197,14 @@ def test_config_refuses_invalid(changes: dict[str, Any], message: str) -> None:
     """
     with pytest.raises(ValidationError, match=message):
         make_config(**changes)
+
+
+def test_config_needs_identity_node_as_default() -> None:
+    """Unknown objects are at the Node whose prefix is the logical one."""
+    nodes = {"cz": {"prefix": "s3://work/"}, "fi": {"prefix": "s3://fi/"}}
+    with pytest.raises(ValidationError, match="default_node must be 'cz'"):
+        make_config(nodes=nodes, default_node="fi")
+    assert make_config(nodes=nodes).default_node is None
 
 
 def test_config_allows_node_equal_to_logical_prefix() -> None:
@@ -304,10 +314,11 @@ def test_index_reserves_writes() -> None:
     """Writes are taken from the owner's budget, up to its limit."""
     store = DictStore()
     index = LocationIndex(store, OWNER, ["fi"], ttl=60)  # type: ignore[arg-type]
-    assert index.reserve(2, 3)
-    assert not index.reserve(2, 3)
-    assert index.reserve(1, 3)
+    assert index.reserve(2, 3, 86_400)
+    assert not index.reserve(2, 3, 86_400)
+    assert index.reserve(1, 3, 86_400)
     assert store.entries["writes|iss|user|alice|"] == 3
+    assert store.ttls == [86_400, 86_400]  # the window, not the entries' ttl
 
 
 def test_index_records_and_finds_nodes() -> None:

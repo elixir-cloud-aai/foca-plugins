@@ -374,10 +374,9 @@ def test_returned_task_keeps_logical_urls(host: PluginHost) -> None:
     task = make_task(["s3://work/in.txt"])
     run = host.start(make_inbound(task), ALICE, request_id="r1")
     assert run.request().payload == task
-    for attempt in run.attempts([fi()]):
-        assert urls(attempt.outbound.payload) == ["https://cz.example.org/work/in.txt"]
-        attempt.succeeded(make_response(), remote_id="remote-1")
-        break
+    attempt = next(run.attempts([fi()]))
+    assert urls(attempt.outbound.payload) == ["https://cz.example.org/work/in.txt"]
+    attempt.succeeded(make_response(), remote_id="remote-1")
     assert urls(task) == ["s3://work/in.txt"]
     assert [(e.phase, e.outcome) for e in run.executions] == [
         ("forward", "ok"),
@@ -491,6 +490,57 @@ def test_write_budget_is_taken_once_per_request(host: PluginHost) -> None:
         "response",
         {"outputs_recorded": 1},
     )
+
+
+def test_rejected_tasks_take_no_budget() -> None:
+    """Tasks rejected for their inputs leave the budget as it was."""
+    h = harness(default_node=None, max_writes_per_owner=1)
+    task = make_task(["s3://work/unknown"], ["s3://fi-work/a"])
+    with pytest.raises(PipelineRejected, match="location is unknown"):
+        h.run_forward(fi(), make_inbound(task), ALICE)
+    submit(h, fi(), make_task(outputs=["s3://fi-work/a"]))
+    assert h.executions[-1].annotations == {"outputs_recorded": 1}
+
+
+def test_failed_attempts_take_no_budget(host: PluginHost) -> None:
+    """A store failure in one attempt takes no budget; the next takes it once.
+
+    Args:
+        host: Plugin host.
+    """
+    backend = host.store_settings(PLUGIN_ID).backend
+    original = backend.get
+    calls = {"n": 0}
+
+    def flaky(*args: Any, **kwargs: Any) -> Any:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise StoreError("blip")
+        return original(*args, **kwargs)
+
+    task = make_task(["s3://work/in"], ["s3://fi-work/a", "s3://fi-work/b"])
+    run = host.start(make_inbound(task), ALICE, request_id="r1")
+    run.request()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(backend, "get", flaky)
+        attempt = next(run.attempts([fi(), cz()]))
+        attempt.succeeded(make_response(), remote_id="remote-1")
+    store = host.store(PLUGIN_ID)
+    key = store.key_for("writes", "https://issuer.example.org", "user", "alice", "")
+    assert store.get(key) == 2
+    assert [(e.phase, e.outcome) for e in run.executions] == [
+        ("forward", "error"),
+        ("forward", "ok"),
+        ("response", "ok"),
+    ]
+
+
+def test_full_store_fails_forwarding() -> None:
+    """Without room for the budget counter, tasks with outputs fail."""
+    plugin = Placement(PLUGIN_ID, PlacementConfig.model_validate(CONFIG))
+    outbound = make_outbound(make_task(outputs=["s3://fi-work/y"]), backend=fi())
+    with pytest.raises(StoreError):
+        plugin.on_forward(outbound, make_context(store=FailingStore()))
 
 
 def test_lookup_budget_is_enforced() -> None:

@@ -35,19 +35,25 @@ from foca_plugins.tes.data.placement.index import (
     LocationIndex,
     LocationIndexConfig,
     LocationIndexPlugin,
+    LookupBudgetExceeded,
     NodeStorage,
     StorageMap,
+    unsafe_path,
 )
 
 __all__ = [
     "MAX_URL_DEPTH",
     "InvalidUrl",
     "LocationIndex",
+    "LocationIndexConfig",
+    "LocationIndexPlugin",
+    "LookupBudgetExceeded",
     "NodeStorage",
     "Placement",
     "PlacementConfig",
     "PlacementParams",
     "StorageMap",
+    "unsafe_path",
 ]
 
 
