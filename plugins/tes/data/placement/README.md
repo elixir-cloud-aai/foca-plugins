@@ -25,10 +25,9 @@ no request data.
 Part of federated data placement
 ([generic-issues#235](https://github.com/elixir-cloud-aai/generic-issues/issues/235)):
 outputs stay at the Node that computed them, and tasks go to their data.
-This plugin provides the first building block, the logical work dir and the
+This plugin is the first building block: the logical work dir and the
 location index. Writing outputs to the executing Node's storage, routing by
-the index, an egress policy and an aggregation Node follow (see
-[Limits](#limits)).
+the index and an egress policy are open issues (see [Limits](#limits)).
 
 ## What it does
 

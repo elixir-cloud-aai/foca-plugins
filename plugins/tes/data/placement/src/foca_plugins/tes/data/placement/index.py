@@ -1,6 +1,6 @@
 """Logical work dir and location index, for gateways of any API.
 
-The API-independent part of the plugin (D-263: an abstract plugin plus
+The API-independent part of the plugin (an abstract plugin plus
 service-specific ones): settings, the mapping of a logical storage prefix
 to the physical storage of each Node, the location index in FOCA's plugin
 store, and the abstract plugin `LocationIndexPlugin`, whose subclasses say

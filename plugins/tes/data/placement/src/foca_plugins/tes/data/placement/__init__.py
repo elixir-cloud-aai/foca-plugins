@@ -15,7 +15,7 @@ under their logical URL. The task as stored and returned by the gateway
 keeps its logical URLs, as `forward` changes only the copy for the backend.
 
 The TES variant of the API-independent part in `index.py` (settings,
-mapping, index, abstract plugin; D-263). Part of federated data placement
+mapping, index, abstract plugin). Part of federated data placement
 (elixir-cloud-aai/generic-issues#235): outputs stay at the Node that
 computed them, and tasks go to their data. The index holds no credentials:
 the backends' own storage access is unchanged.
