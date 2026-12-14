@@ -1,10 +1,10 @@
-"""Tests of the example plugin `tes.data.placement`.
+"""Tests of the plugin `tes.data.placement`.
 
 Unit tests call the hooks with a context of their own; the other tests use
 FOCA's plugin test kit (`foca.plugins.testing`): the contract checks, a
-harness that runs the plugin through the real engine, and a pipeline that
-loads the plugin through its installed entry point, as gateway apps do.
-Copies of the template keep all of them, the contract test in particular.
+harness that runs the plugin through the real engine (with an in-memory
+plugin store), and a pipeline that loads the plugin through its installed
+entry point, as gateway apps do.
 """
 
 from collections.abc import Iterator
@@ -12,59 +12,108 @@ from importlib.metadata import entry_points
 import time
 from typing import Any
 
-from foca.plugins import Backend, Context, Principal
+from foca.plugins import Backend, Context, Principal, Rejected, StoreError
 from foca.plugins.base import check_plugin_class
 from foca.plugins.config import PluginsConfig
 from foca.plugins.engine import PluginHost
+from foca.plugins.errors import PipelineRejected
 from foca.plugins.testing import (
     PluginHarness,
     check_plugin_contract,
     make_backend,
     make_inbound,
+    make_outbound,
+    make_response,
 )
 from pydantic import BaseModel, ValidationError
 import pytest
 
-from foca_plugins.tes.data.placement import Placement, PlacementConfig, PlacementParams
+from foca_plugins.tes.data.placement import (
+    Placement,
+    PlacementConfig,
+    PlacementParams,
+)
 
 PLUGIN_ID = "tes.data.placement"
-CONFIG = {"label": "gateway-1"}
+CONFIG: dict[str, Any] = {
+    "prefix": "s3://work/",
+    "nodes": {
+        "fi": {"prefix": "s3://fi-work/"},
+        "cz": {"prefix": "https://cz.example.org/work/"},
+    },
+    "default_node": "cz",
+}
+ALICE = Principal(subject="alice", issuer="https://issuer.example.org")
+BOB = Principal(subject="bob", issuer="https://issuer.example.org")
 
 
-def make_backends(*ids: str) -> list[Backend]:
-    """Build candidate backends, new for each use (cf. `make_task()`).
-
-    Args:
-        ids: Identifiers; default to `a` and `b`.
+def fi() -> Backend:
+    """Build a backend at the Node `fi`.
 
     Returns:
-        Backends.
+        Backend.
     """
-    return [make_backend(id_) for id_ in ids or ("a", "b")]
+    return make_backend("tesk-fi", labels={"node": "fi"})
 
 
-def make_task(name: str = "task") -> dict[str, Any]:
+def cz() -> Backend:
+    """Build a backend at the Node `cz`.
+
+    Returns:
+        Backend.
+    """
+    return make_backend("tesk-cz", labels={"node": "cz"})
+
+
+def make_task(
+    inputs: list[str] | None = None, outputs: list[str] | None = None
+) -> dict[str, Any]:
     """Build a task, new for each use, so that tests share no payload.
 
-    A hook that changed a shared payload in place would change the expected
-    value, too, and comparisons would pass however the hook behaved. Tests
-    that check that hooks keep their input pass values of their own, so
-    that hooks returning constants can't pass them either.
-
     Args:
-        name: Name of the task.
+        inputs: Input URLs.
+        outputs: Output URLs.
 
     Returns:
         Task.
     """
-    return {"name": name}
+    return {
+        "executors": [{"image": "alpine", "command": ["true"]}],
+        "inputs": [
+            {"url": url, "path": f"/in/{index}"}
+            for index, url in enumerate(inputs or [])
+        ],
+        "outputs": [
+            {"url": url, "path": f"/out/{index}"}
+            for index, url in enumerate(outputs or [])
+        ],
+    }
 
 
-def make_context(params: BaseModel | None = None) -> Context:
+def urls(payload: Any, name: str = "inputs") -> list[str]:
+    """Get the URLs of a task's inputs or outputs.
+
+    Args:
+        payload: Task.
+        name: `inputs` or `outputs`.
+
+    Returns:
+        URLs.
+    """
+    return [item["url"] for item in payload[name]]
+
+
+def make_context(
+    principal: Principal = ALICE,
+    store: Any = None,
+    state: dict[str, Any] | None = None,
+) -> Context:
     """Build the context of a hook call.
 
     Args:
-        params: Parameters; defaults to those of `PlacementParams()`.
+        principal: Caller.
+        store: Plugin store.
+        state: State of the plugin.
 
     Returns:
         Context.
@@ -72,23 +121,96 @@ def make_context(params: BaseModel | None = None) -> Context:
     return Context(
         api="tes",
         plugin_id=PLUGIN_ID,
-        principal=Principal(subject="alice"),
-        params=PlacementParams() if params is None else params,
-        original={"name": "task"},
+        principal=principal,
+        params=PlacementParams(),
+        original={},
         deadline=time.monotonic() + 10,
-        state={},
+        state={} if state is None else state,
         request_id="r1",
+        store=store,
     )
 
 
-@pytest.fixture
-def plugin() -> Placement:
-    """Create the plugin with a label.
+def harness(**changes: Any) -> PluginHarness:
+    """Create a harness of the plugin.
+
+    Args:
+        changes: Settings that differ from `CONFIG`.
 
     Returns:
-        Plugin.
+        Harness.
     """
-    return Placement(PLUGIN_ID, PlacementConfig(label="gateway-1"))
+    return PluginHarness(Placement, config=CONFIG | changes, plugin_id=PLUGIN_ID)
+
+
+def submit(
+    h: PluginHarness,
+    backend: Backend,
+    task: dict[str, Any],
+    principal: Principal = ALICE,
+) -> None:
+    """Submit a task that the backend accepts.
+
+    Args:
+        h: Harness.
+        backend: Backend.
+        task: Task.
+        principal: Caller.
+    """
+    h.run_response(make_response(), backend, make_inbound(task), principal)
+
+
+def forward(
+    h: PluginHarness,
+    backend: Backend,
+    task: dict[str, Any],
+    principal: Principal = ALICE,
+) -> dict[str, Any]:
+    """Get the task that a backend gets.
+
+    Args:
+        h: Harness.
+        backend: Backend.
+        task: Task.
+        principal: Caller.
+
+    Returns:
+        Task for the backend.
+    """
+    outbound = h.run_forward(backend, make_inbound(task), principal)
+    assert outbound is not None
+    payload: dict[str, Any] = outbound.payload
+    return payload
+
+
+class FailingStore:
+    """Plugin store whose operations fail."""
+
+    def key_for(self, *parts: str) -> str:
+        """Join the parts.
+
+        Args:
+            parts: Parts.
+
+        Returns:
+            Key.
+        """
+        return "|".join(parts)
+
+    def get(self, key: str, *args: Any, **kwargs: Any) -> Any:
+        """Fail.
+
+        Args:
+            key: Key.
+            args: Further arguments.
+            kwargs: Further keyword arguments.
+
+        Raises:
+            StoreError: Always.
+        """
+        raise StoreError("down")
+
+    set = get
 
 
 @pytest.fixture
@@ -96,13 +218,12 @@ def host() -> Iterator[PluginHost]:
     """Create a plugin host that loads the installed plugin.
 
     Yields:
-        Host whose default pipeline runs the plugin in its `request` and
-        `route` phases.
+        Host whose default pipeline runs the plugin.
     """
     conf = PluginsConfig.model_validate(
         {
             "available": {PLUGIN_ID: {"config": CONFIG}},
-            "pipeline": [{"id": "noop", "alternatives": [{"plugin": PLUGIN_ID}]}],
+            "pipeline": [{"id": "placement", "alternatives": [{"plugin": PLUGIN_ID}]}],
         }
     )
     host = PluginHost(conf, api="tes")
@@ -116,37 +237,29 @@ def test_entry_point_is_registered() -> None:
     assert entry_point.load() is Placement
 
 
-@pytest.mark.parametrize("api", ["tes", "wes"])
-def test_plugin_class_is_valid(api: str) -> None:
-    """FOCA accepts the class for every API.
-
-    Args:
-        api: API of a gateway app.
-    """
-    assert check_plugin_class(Placement, PLUGIN_ID, api) is Placement
-    assert Placement.phases() == ("request", "route")
+def test_plugin_class_is_valid() -> None:
+    """FOCA accepts the class for TES only."""
+    assert check_plugin_class(Placement, PLUGIN_ID, "tes") is Placement
+    with pytest.raises(ValueError, match="wes"):
+        check_plugin_class(Placement, PLUGIN_ID, "wes")
+    assert Placement.phases() == ("forward", "response")
     title, description = Placement.summary()
-    assert title == "Change nothing."
-    assert description.startswith("Leaves inbound requests")
-
-
-def test_settings_have_defaults() -> None:
-    """Admin settings and parameters are optional."""
-    assert Placement(PLUGIN_ID, PlacementConfig()).label == "noop"
-    assert PlacementParams().record is True
+    assert title.startswith("Map the logical work dir")
+    assert description.startswith("Maps a logical work dir")
+    assert Placement.data_transfers == ()
+    assert Placement.data_stored
 
 
 @pytest.mark.parametrize(
     ("model", "data"),
     [
-        (PlacementConfig, {"label": ""}),
-        (PlacementConfig, {"label": "x" * 65}),
-        (PlacementConfig, {"other": "value"}),
+        (PlacementConfig, {}),
+        (PlacementConfig, CONFIG | {"other": "value"}),
         (PlacementParams, {"other": "value"}),
     ],
 )
 def test_settings_are_validated(model: type[BaseModel], data: dict[str, Any]) -> None:
-    """Invalid or unknown settings are refused.
+    """Missing, invalid or unknown settings are refused.
 
     Args:
         model: Settings model.
@@ -156,88 +269,266 @@ def test_settings_are_validated(model: type[BaseModel], data: dict[str, Any]) ->
         model.model_validate(data)
 
 
-def test_on_request_keeps_request(plugin: Placement) -> None:
-    """The request is unchanged; its label is recorded.
-
-    Args:
-        plugin: Plugin.
-    """
-    request = make_inbound(make_task("kept"))
-    ctx = make_context()
-    plugin.on_request(request, ctx)
-    assert request == make_inbound(make_task("kept"))
-    assert ctx.annotations == {"label": "gateway-1"}
-
-
-def test_on_route_keeps_candidates(plugin: Placement) -> None:
-    """All candidates are kept, in order, in a new list.
-
-    Args:
-        plugin: Plugin.
-    """
-    ctx = make_context()
-    candidates = tuple(make_backends("x", "y", "z"))
-    result = plugin.on_route(candidates, ctx)
-    assert result == make_backends("x", "y", "z")
-    assert ctx.annotations == {"candidates": 3}
-
-
-def test_hooks_record_nothing_if_disabled(plugin: Placement) -> None:
-    """With `record: false`, no annotations are recorded.
-
-    Args:
-        plugin: Plugin.
-    """
-    ctx = make_context(PlacementParams(record=False))
-    plugin.on_request(make_inbound(make_task()), ctx)
-    assert plugin.on_route(make_backends(), ctx) == make_backends()
-    assert ctx.annotations == {}
-
-
-def test_hooks_refuse_other_params(plugin: Placement) -> None:
-    """Parameters of another model are a programming error.
-
-    Args:
-        plugin: Plugin.
-    """
-    with pytest.raises(TypeError, match="Unexpected parameters"):
-        plugin.on_request(make_inbound(make_task()), make_context(PlacementConfig()))
-
-
 def test_plugin_meets_contract() -> None:
     """The plugin passes FOCA's contract checks (class, metadata, hooks)."""
-    check_plugin_contract(Placement, config=CONFIG, plugin_id=PLUGIN_ID)
-
-
-def test_harness_runs_hooks() -> None:
-    """Through the engine, the hooks keep their inputs and record.
-
-    Shows FOCA's `PluginHarness`, which runs the plugin class directly (no
-    entry point); plugins that send requests pass it a `FakeHttp`.
-    """
-    harness = PluginHarness(
-        Placement, config=CONFIG, params={"record": True}, plugin_id=PLUGIN_ID
+    check_plugin_contract(
+        Placement,
+        config=CONFIG,
+        plugin_id=PLUGIN_ID,
+        inbound=make_inbound(make_task(["s3://work/a"], ["s3://fi-work/b"])),
     )
-    routed = harness.run_route(make_backends("x", "y"), make_inbound(make_task()))
-    assert routed == make_backends("x", "y")
-    assert [(e.phase, e.outcome, e.annotations) for e in harness.executions] == [
-        ("request", "ok", {"label": "gateway-1"}),
-        ("route", "ok", {"candidates": 2}),
+
+
+def test_outputs_are_indexed_and_inputs_follow() -> None:
+    """A later task reads an earlier output from the Node that wrote it."""
+    h = harness()
+    submit(h, fi(), make_task(outputs=["s3://fi-work/run/1/out.txt"]))
+    assert [(e.phase, e.annotations) for e in h.executions] == [
+        ("forward", {}),
+        ("response", {"outputs_recorded": 1}),
+    ]
+    payload = forward(h, cz(), make_task(["s3://work/run/1/out.txt"]))
+    assert urls(payload) == ["s3://fi-work/run/1/out.txt"]
+    assert h.executions[-1].annotations == {
+        "inputs_from_index": 1,
+        "inputs_at_default_node": 0,
+        "inputs_at_other_nodes": 1,
+    }
+
+
+def test_directory_outputs_cover_their_files() -> None:
+    """Files in a directory output are found at the directory's Node."""
+    h = harness()
+    submit(h, cz(), make_task(outputs=["https://cz.example.org/work/run/dir/"]))
+    payload = forward(h, cz(), make_task(["s3://work/run/dir/sub/a.txt"]))
+    assert urls(payload) == ["https://cz.example.org/work/run/dir/sub/a.txt"]
+    assert h.executions[-1].annotations["inputs_at_other_nodes"] == 0
+
+
+def test_latest_write_wins() -> None:
+    """An object written again at another Node is found there."""
+    h = harness()
+    submit(h, fi(), make_task(outputs=["s3://fi-work/x"]))
+    submit(h, cz(), make_task(outputs=["https://cz.example.org/work/x"]))
+    assert urls(forward(h, fi(), make_task(["s3://work/x"]))) == [
+        "https://cz.example.org/work/x"
     ]
 
 
-def test_pipeline_runs_plugin(host: PluginHost) -> None:
-    """The engine loads the installed plugin and runs both hooks.
+def test_unknown_inputs_go_to_default_node() -> None:
+    """Logical objects that the index doesn't know are at the default Node."""
+    h = harness()
+    payload = forward(h, fi(), make_task(["s3://work/staged/in.txt"]))
+    assert urls(payload) == ["https://cz.example.org/work/staged/in.txt"]
+    assert h.executions[-1].annotations == {
+        "inputs_from_index": 0,
+        "inputs_at_default_node": 1,
+        "inputs_at_other_nodes": 1,
+    }
+
+
+def test_unknown_inputs_are_rejected_without_default_node() -> None:
+    """Without default Node, logical inputs of unknown location fail."""
+    h = harness(default_node=None)
+    with pytest.raises(PipelineRejected, match="location is unknown") as info:
+        h.run_forward(fi(), make_inbound(make_task(["s3://work/x"])), ALICE)
+    assert info.value.code == 422
+
+
+def test_other_urls_are_left_alone() -> None:
+    """Inputs outside the logical work dir, and tasks without any, pass."""
+    h = harness()
+    task = make_task(["https://data.example.org/a", "s3://fi-work/b"], ["s3://out/c"])
+    task["inputs"].append({"path": "/in/content", "content": "hello"})
+    task["inputs"].append("invalid")
+    payload = forward(h, fi(), task)
+    assert payload == task
+    assert h.executions[-1].annotations == {}
+    submit(h, fi(), task)
+    assert h.executions[-1].annotations == {}
+
+
+@pytest.mark.parametrize("payload", [None, [], {"inputs": "x", "outputs": {}}])
+def test_other_payloads_are_left_alone(payload: Any) -> None:
+    """Payloads that aren't tasks, or have invalid lists, are left alone.
+
+    Args:
+        payload: Payload.
+    """
+    plugin = Placement(PLUGIN_ID, PlacementConfig.model_validate(CONFIG))
+    outbound = make_outbound(payload, backend=fi())
+    ctx = make_context(store=FailingStore())
+    plugin.on_forward(outbound, ctx)
+    assert outbound.payload == payload
+    assert ctx.annotations == {}
+    assert ctx.state == {}
+
+
+def test_returned_task_keeps_logical_urls(host: PluginHost) -> None:
+    """Only the backend's copy of the task is rewritten.
 
     Args:
         host: Plugin host.
     """
-    run = host.start(
-        make_inbound(make_task("kept")), Principal(subject="alice"), request_id="r1"
-    )
-    assert run.request().payload == make_task("kept")
-    assert run.route(make_backends("x", "y")) == make_backends("x", "y")
-    assert [(e.phase, e.outcome, e.annotations) for e in run.executions] == [
-        ("request", "ok", {"label": "gateway-1"}),
-        ("route", "ok", {"candidates": 2}),
+    task = make_task(["s3://work/in.txt"])
+    run = host.start(make_inbound(task), ALICE, request_id="r1")
+    assert run.request().payload == task
+    for attempt in run.attempts([fi()]):
+        assert urls(attempt.outbound.payload) == ["https://cz.example.org/work/in.txt"]
+        attempt.succeeded(make_response(), remote_id="remote-1")
+        break
+    assert urls(task) == ["s3://work/in.txt"]
+    assert [(e.phase, e.outcome) for e in run.executions] == [
+        ("forward", "ok"),
+        ("response", "ok"),
     ]
+
+
+def test_index_is_per_owner() -> None:
+    """Callers never see the locations of other callers' objects."""
+    h = harness()
+    submit(h, fi(), make_task(outputs=["s3://fi-work/x"]), ALICE)
+    assert urls(forward(h, cz(), make_task(["s3://work/x"]), BOB)) == [
+        "https://cz.example.org/work/x"
+    ]
+
+
+def test_unidentified_callers_use_default_node() -> None:
+    """Without identity, nothing is looked up or recorded."""
+    h = harness()
+    submit(h, fi(), make_task(outputs=["s3://fi-work/x"]), Principal())
+    assert h.executions[-1].annotations == {"outputs_unrecorded": 1}
+    assert urls(forward(h, fi(), make_task(["s3://work/x"]), ALICE)) == [
+        "https://cz.example.org/work/x"
+    ]
+
+
+@pytest.mark.parametrize(
+    "url", ["s3://work/../other/x", "s3://work/a/%2E%2E/b", "s3://work/a?x=1"]
+)
+def test_unsafe_logical_inputs_are_rejected(url: str) -> None:
+    """Logical inputs whose physical URL could leave the prefix fail.
+
+    Args:
+        url: Unsafe logical URL.
+    """
+    h = harness()
+    with pytest.raises(PipelineRejected, match="Input URL") as info:
+        h.run_forward(fi(), make_inbound(make_task([url])), ALICE)
+    assert info.value.code == 400
+
+
+def test_unsafe_physical_outputs_are_not_recorded() -> None:
+    """Outputs whose path has dot segments aren't recorded."""
+    h = harness()
+    submit(h, fi(), make_task(outputs=["s3://fi-work/a/../b"]))
+    assert h.executions[-1].annotations == {}
+
+
+def test_too_many_urls_are_rejected() -> None:
+    """Requests with more than `max_urls` logical inputs or outputs fail."""
+    h = harness(max_urls=2)
+    inputs = [f"s3://work/{index}" for index in range(3)]
+    with pytest.raises(PipelineRejected, match="At most 2") as info:
+        h.run_forward(fi(), make_inbound(make_task(inputs)), ALICE)
+    assert info.value.code == 422
+    outputs = [f"s3://fi-work/{index}" for index in range(3)]
+    with pytest.raises(PipelineRejected, match="At most 2"):
+        h.run_forward(fi(), make_inbound(make_task(outputs=outputs)), ALICE)
+
+
+def test_duplicate_outputs_are_recorded_once() -> None:
+    """Outputs of the same object count once."""
+    h = harness(max_urls=1)
+    submit(h, fi(), make_task(outputs=["s3://fi-work/x", "s3://fi-work/x/"]))
+    assert h.executions[-1].annotations == {"outputs_recorded": 1}
+
+
+def test_stale_entries_are_counted() -> None:
+    """Entries of Nodes no longer configured are ignored and counted."""
+    h = harness()
+    submit(h, fi(), make_task(outputs=["s3://fi-work/x"]))
+    nodes = {"cz": CONFIG["nodes"]["cz"], "de": {"prefix": "s3://de/"}}
+    h2 = PluginHarness(
+        Placement,
+        config=CONFIG | {"nodes": nodes},
+        plugin_id=PLUGIN_ID,
+        store_backend=h.host._store_backend,  # the same entries
+    )
+    payload = forward(h2, cz(), make_task(["s3://work/x"]))
+    assert urls(payload) == ["https://cz.example.org/work/x"]
+    assert h2.executions[-1].annotations["stale_entries"] == 1
+
+
+def test_backends_without_node_label_record_no_comparison() -> None:
+    """Without the backend's Node, inputs at other Nodes aren't counted."""
+    h = harness()
+    forward(h, make_backend("x"), make_task(["s3://work/x"]))
+    assert h.executions[-1].annotations == {
+        "inputs_from_index": 0,
+        "inputs_at_default_node": 1,
+    }
+
+
+def test_identity_node_maps_to_itself() -> None:
+    """A Node whose prefix is the logical one keeps logical URLs."""
+    nodes = {"cz": {"prefix": "s3://work/"}, "fi": {"prefix": "s3://fi-work/"}}
+    h = harness(nodes=nodes)
+    submit(h, cz(), make_task(outputs=["s3://work/run/x"]))
+    assert h.executions[-1].annotations == {"outputs_recorded": 1}
+    submit(h, fi(), make_task(outputs=["s3://fi-work/run/y"]))
+    payload = forward(h, cz(), make_task(["s3://work/run/x", "s3://work/run/y"]))
+    assert urls(payload) == ["s3://work/run/x", "s3://fi-work/run/y"]
+
+
+def test_store_errors_fail_forwarding() -> None:
+    """Without the index, logical URLs are never forwarded unresolved."""
+    plugin = Placement(PLUGIN_ID, PlacementConfig.model_validate(CONFIG))
+    outbound = make_outbound(make_task(["s3://work/x"]), backend=fi())
+    with pytest.raises(StoreError):
+        plugin.on_forward(outbound, make_context(store=FailingStore()))
+
+
+def test_store_errors_after_acceptance_are_recorded() -> None:
+    """Failed writes of an accepted task are annotated, not raised."""
+    plugin = Placement(PLUGIN_ID, PlacementConfig.model_validate(CONFIG))
+    ctx = make_context(store=FailingStore(), state={"written": [["fi", "a"]]})
+    plugin.on_response(make_response(), ctx)
+    assert ctx.annotations == {
+        "store_error": True,
+        "outputs_recorded": 0,
+        "outputs_unrecorded": 1,
+    }
+
+
+def test_contexts_without_store_record_nothing() -> None:
+    """Hand-built contexts without store use the default Node only."""
+    plugin = Placement(PLUGIN_ID, PlacementConfig.model_validate(CONFIG))
+    outbound = make_outbound(
+        make_task(["s3://work/x"], ["s3://fi-work/y"]), backend=fi()
+    )
+    ctx = make_context()
+    plugin.on_forward(outbound, ctx)
+    assert urls(outbound.payload) == ["https://cz.example.org/work/x"]
+    assert ctx.state == {"written": [["fi", "y"]]}
+    plugin.on_response(make_response(), ctx)
+    assert ctx.annotations["outputs_unrecorded"] == 1
+
+
+def test_failover_notes_outputs_per_attempt() -> None:
+    """Each attempt notes the outputs of its own payload."""
+    plugin = Placement(PLUGIN_ID, PlacementConfig.model_validate(CONFIG))
+    ctx = make_context(state={"written": [["fi", "old"]]})
+    plugin.on_forward(make_outbound(make_task(), backend=cz()), ctx)
+    assert ctx.state == {}
+
+
+def test_rejected_is_raised_by_hook() -> None:
+    """The hook itself raises `Rejected` (the engine turns it into a 4xx)."""
+    plugin = Placement(
+        PLUGIN_ID, PlacementConfig.model_validate(CONFIG | {"default_node": None})
+    )
+    with pytest.raises(Rejected):
+        plugin.on_forward(
+            make_outbound(make_task(["s3://work/x"]), backend=fi()), make_context()
+        )
