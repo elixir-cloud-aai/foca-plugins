@@ -99,7 +99,7 @@ class Placement(LocationIndexPlugin):
         Returns:
             Outputs (`outputs[]`) whose `url` is a string.
         """
-        return list(_items(payload, "outputs"))
+        return list(_items(payload, "outputs"))  # a list of the wider type
 
 
 def _items(payload: Any, name: str) -> list[MutableMapping[str, Any]]:

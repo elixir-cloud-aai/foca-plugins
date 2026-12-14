@@ -211,6 +211,7 @@ class FailingStore:
         raise StoreError("down")
 
     set = get
+    increment = get
 
 
 @pytest.fixture
@@ -418,11 +419,100 @@ def test_unsafe_logical_inputs_are_rejected(url: str) -> None:
     assert info.value.code == 400
 
 
-def test_unsafe_physical_outputs_are_not_recorded() -> None:
-    """Outputs whose path has dot segments aren't recorded."""
+@pytest.mark.parametrize(
+    "url", ["s3://fi-work/a/../b", "s3://work/a/..%2fb", "s3://fi-work/%252e"]
+)
+def test_unsafe_outputs_are_rejected(url: str) -> None:
+    """Outputs at Nodes or in the work dir with unsafe paths fail.
+
+    Args:
+        url: Unsafe output URL.
+    """
     h = harness()
-    submit(h, fi(), make_task(outputs=["s3://fi-work/a/../b"]))
-    assert h.executions[-1].annotations == {}
+    with pytest.raises(PipelineRejected, match="Output URL") as info:
+        h.run_forward(fi(), make_inbound(make_task(outputs=[url])), ALICE)
+    assert info.value.code == 400
+
+
+def test_logical_outputs_are_rejected() -> None:
+    """Outputs in the logical work dir would be written where nobody finds them."""
+    h = harness()
+    with pytest.raises(PipelineRejected, match="must be written") as info:
+        h.run_forward(fi(), make_inbound(make_task(outputs=["s3://work/x"])), ALICE)
+    assert info.value.code == 422
+
+
+def test_unattributed_clients_get_no_index() -> None:
+    """Users behind a service client that names none share no index."""
+    client = Principal(subject="wes", subject_type="client", issuer="iss")
+    h = harness()
+    submit(h, fi(), make_task(outputs=["s3://fi-work/x"]), client)
+    assert h.executions[-1].annotations == {"outputs_unrecorded": 1}
+    h = harness(index_unattributed_clients=True)
+    submit(h, fi(), make_task(outputs=["s3://fi-work/x"]), client)
+    assert urls(forward(h, cz(), make_task(["s3://work/x"]), client)) == [
+        "s3://fi-work/x"
+    ]
+
+
+def test_write_budget_is_enforced() -> None:
+    """Owners can't write more entries per window than their budget."""
+    h = harness(max_writes_per_owner=3)
+    submit(h, fi(), make_task(outputs=["s3://fi-work/a", "s3://fi-work/b"]))
+    with pytest.raises(PipelineRejected, match="budget") as info:
+        h.run_forward(
+            fi(),
+            make_inbound(make_task(outputs=["s3://fi-work/c", "s3://fi-work/d"])),
+            ALICE,
+        )
+    assert info.value.code == 422
+    submit(h, fi(), make_task(outputs=["s3://fi-work/c"]), BOB)  # own budget
+
+
+def test_write_budget_is_taken_once_per_request(host: PluginHost) -> None:
+    """Failover to another backend takes no more of the budget.
+
+    Args:
+        host: Plugin host.
+    """
+    task = make_task(outputs=["s3://fi-work/a"])
+    run = host.start(make_inbound(task), ALICE, request_id="r1")
+    run.request()
+    attempts = run.attempts([fi(), cz()])
+    first = next(attempts)
+    first.failed("refused")
+    second = next(attempts)
+    second.succeeded(make_response(), remote_id="remote-1")
+    key = host.store(PLUGIN_ID).key_for(
+        "writes", "https://issuer.example.org", "user", "alice", ""
+    )
+    assert host.store(PLUGIN_ID).get(key) == 1
+    assert [(e.phase, e.annotations) for e in run.executions][-1] == (
+        "response",
+        {"outputs_recorded": 1},
+    )
+
+
+def test_lookup_budget_is_enforced() -> None:
+    """Requests that need too many index reads fail."""
+    h = harness(max_lookups=2)
+    with pytest.raises(PipelineRejected, match="index reads") as info:
+        h.run_forward(fi(), make_inbound(make_task(["s3://work/a/b/c"])), ALICE)
+    assert info.value.code == 422
+
+
+def test_deep_paths_use_nearest_levels() -> None:
+    """Directory entries more than 32 levels up aren't found."""
+    h = harness()
+    submit(h, fi(), make_task(outputs=["s3://fi-work/top/"]))
+    deep = "/".join(f"d{i}" for i in range(40))
+    assert urls(forward(h, fi(), make_task([f"s3://work/top/{deep}"]))) == [
+        f"https://cz.example.org/work/top/{deep}"
+    ]
+    shallow = "/".join(f"d{i}" for i in range(10))
+    assert urls(forward(h, fi(), make_task([f"s3://work/top/{shallow}"]))) == [
+        f"s3://fi-work/top/{shallow}"
+    ]
 
 
 def test_too_many_urls_are_rejected() -> None:

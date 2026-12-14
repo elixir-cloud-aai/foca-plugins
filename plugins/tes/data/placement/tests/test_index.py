@@ -13,11 +13,13 @@ from foca_plugins.tes.data.placement.index import (
     LocationIndex,
     LocationIndexConfig,
     LocationIndexPlugin,
+    LookupBudgetExceeded,
     StorageMap,
     check_prefix,
     enclosing,
     normalize,
     owner,
+    unsafe_path,
 )
 
 NODES = {
@@ -72,6 +74,26 @@ class DictStore:
         self.reads.append(key)
         return self.entries.get(key)
 
+    def increment(
+        self, key: str, by: int = 1, *, ttl: float | None = None, limit: int = 0
+    ) -> int | None:
+        """Increment a counter up to a limit.
+
+        Args:
+            key: Key.
+            by: Increment.
+            ttl: Time to live.
+            limit: Most value.
+
+        Returns:
+            New value, or `None` above the limit.
+        """
+        value = self.entries.get(key, 0) + by
+        if value > limit:
+            return None
+        self.entries[key] = value
+        return int(value)
+
     def set(self, key: str, value: Any, *, ttl: float | None = None) -> None:
         """Set an entry.
 
@@ -95,7 +117,10 @@ def test_config_normalizes_prefixes() -> None:
     assert config.default_node is None
     assert config.node_label == "node"
     assert config.ttl is None
-    assert config.max_urls == 1000
+    assert config.max_urls == 100
+    assert config.max_lookups == 1000
+    assert config.max_writes_per_owner == 10_000
+    assert config.index_unattributed_clients is False
 
 
 @pytest.mark.parametrize(
@@ -121,6 +146,12 @@ def test_check_prefix_refuses_invalid(prefix: str) -> None:
     """
     with pytest.raises(ValueError, match="Prefixes"):
         check_prefix(prefix)
+
+
+def test_unsafe_path_allows_ordinary_names() -> None:
+    """Names with dots, semicolons or encoded characters are safe."""
+    for path in ("a..b/.c/d.txt", "a;b/c", "a%20b", "", "x/"):
+        assert unsafe_path(path) is (path == "a%20b")
 
 
 def test_check_prefix_allows_dots_in_names() -> None:
@@ -150,7 +181,8 @@ def test_check_prefix_allows_dots_in_names() -> None:
         ),
         ({"nodes": {"fi": {"prefix": "s3://a/", "other": 1}}}, "Extra inputs"),
         ({"other": 1}, "Extra inputs"),
-        ({"ttl": 0}, "greater than 0"),
+        ({"ttl": 0.5}, "greater than or equal to 1"),
+        ({"ttl": float("inf")}, "finite number"),
         ({"max_urls": 0}, "greater than or equal to 1"),
     ],
 )
@@ -204,6 +236,11 @@ def test_storage_map_maps_logical_urls() -> None:
         "s3://work/a#b",
         "s3://work/a\\..\\b",
         "s3://work/a b",
+        "s3://work/..%2f..%2fother/x",
+        "s3://work/a/..%5cx",
+        "s3://work/%252e%252e/x",
+        "s3://work/a/..;/b",
+        "s3://work/a/%3Fx",
     ],
 )
 def test_storage_map_refuses_unsafe_logical_urls(url: str) -> None:
@@ -225,8 +262,9 @@ def test_storage_map_locates_physical_urls() -> None:
     assert storage.locate("https://cz.example.org/w") == ("cz", "")
     assert storage.locate("https://cz.example.org/wx/a") is None
     assert storage.locate("s3://work/run/b") is None
-    assert storage.locate("s3://fi-work/run/../../x") is None
-    assert storage.locate("s3://fi-work/run?x=1") is None
+    for unsafe in ("s3://fi-work/run/../../x", "s3://fi-work/run?x=1"):
+        with pytest.raises(InvalidUrl):
+            storage.locate(unsafe)
 
 
 def test_enclosing_lists_directories() -> None:
@@ -246,6 +284,30 @@ def test_owner_needs_identified_caller() -> None:
     assert owner(
         Principal(subject="c", subject_type="client", issuer="i", acting_for="bob")
     ) == ("i", "client", "c", "bob")
+    client = Principal(subject="c", subject_type="client", issuer="i")
+    assert owner(client) is None
+    assert owner(client, unattributed_clients=True) == ("i", "client", "c", "")
+
+
+def test_index_limits_reads() -> None:
+    """Reads beyond `max_reads` raise; cached paths take none."""
+    store = DictStore()
+    index = LocationIndex(store, OWNER, ["fi"], max_reads=3)  # type: ignore[arg-type]
+    assert index.node("a/b") is None  # a/b, a, ""
+    assert index.reads == 3
+    assert index.node("a") is None  # cached
+    with pytest.raises(LookupBudgetExceeded):
+        index.node("c")
+
+
+def test_index_reserves_writes() -> None:
+    """Writes are taken from the owner's budget, up to its limit."""
+    store = DictStore()
+    index = LocationIndex(store, OWNER, ["fi"], ttl=60)  # type: ignore[arg-type]
+    assert index.reserve(2, 3)
+    assert not index.reserve(2, 3)
+    assert index.reserve(1, 3)
+    assert store.entries["writes|iss|user|alice|"] == 3
 
 
 def test_index_records_and_finds_nodes() -> None:

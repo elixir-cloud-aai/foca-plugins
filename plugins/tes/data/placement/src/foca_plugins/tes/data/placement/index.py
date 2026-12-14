@@ -16,6 +16,7 @@ from collections.abc import Iterable, Mapping, MutableMapping
 from dataclasses import dataclass, field
 import re
 from typing import Any, ClassVar
+from urllib.parse import unquote
 
 from foca.plugins import (
     BackendResponse,
@@ -32,6 +33,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 LOCATION_KEY = "location"
 """First part of the keys of index entries (cf. `Store.key_for()`)."""
 
+WRITES_KEY = "writes"
+"""First part of the keys of the owners' write budgets."""
+
 MAX_URL_DEPTH = 32
 """Most store reads per URL: the URL and its nearest enclosing directories,
 up to the logical prefix (directory outputs are recorded once, by their
@@ -43,8 +47,27 @@ NODE_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 _SCHEME = re.compile(r"[a-z][a-z0-9+.-]*")
 """Schemes of URLs (RFC 3986), lowercase."""
 
-_DOT_SEGMENT = re.compile(r"(^|/)(\.|%2e){1,2}(/|$)", re.IGNORECASE)
-"""Dot segments (`.`, `..`, also percent-encoded) of URL paths."""
+
+def unsafe_path(path: str) -> bool:
+    """Check whether a path below a prefix could leave it.
+
+    The path is decoded once; it is unsafe if it then still has a `%`
+    (double encoding), has a dot segment (`.` or `..`, also with path
+    parameters such as `..;`), a backslash, `?`, `#` or whitespace. So
+    encoded slashes, backslashes and dots count as what they encode.
+
+    Args:
+        path: Path below a prefix, as in the URL.
+
+    Returns:
+        Whether the path is unsafe.
+    """
+    decoded = unquote(path)
+    if "%" in decoded or any(char in decoded for char in "?#\\"):
+        return True
+    if any(char.isspace() for char in decoded):
+        return True
+    return any(part.split(";")[0] in (".", "..") for part in decoded.split("/"))
 
 
 class NodeStorage(BaseModel):
@@ -52,7 +75,7 @@ class NodeStorage(BaseModel):
 
     Attributes:
         prefix: Physical prefix that the logical prefix maps to at the
-            Node, e.g., `s3://fi-work/` or `https://storage.example.org/work/`;
+            Node, e.g., `s3://node-a-work/` or `https://storage.example.org/w/`;
             no user information, query or fragment (the index never holds
             or passes credentials).
     """
@@ -83,18 +106,26 @@ class LocationIndexConfig(BaseModel):
             `s3://work/`; URLs below it are logical. It may equal the
             prefix of one Node (e.g., the central storage, where engines
             stage inputs), which then maps to itself.
-        nodes: Storage of each Node, by Node name (e.g., `fi`, `cz`).
+        nodes: Storage of each Node, by Node name (e.g., `node-a`).
         node_label: Label of backends whose value names their Node (cf.
             the backends' `labels`); only for annotations.
         default_node: Node whose storage holds the logical objects that the
             index doesn't know (e.g., inputs staged by the engine, objects
             whose entries expired); without, tasks that read such objects
             are rejected.
-        ttl: Seconds that index entries are kept; at most the operator's
-            `max_ttl` of the plugin store, which is also the default.
+        ttl: Seconds that index entries are kept, and the window of the
+            owners' write budgets; at most the operator's `max_ttl` of the
+            plugin store, which is also the default (FOCA caps it).
         max_urls: Most logical inputs, and most outputs at Nodes, per
-            request; requests with more are rejected (each URL takes store
-            reads or a write).
+            request; requests with more are rejected.
+        max_lookups: Most store reads per request (per attempt) for
+            logical inputs; requests that need more are rejected.
+        max_writes_per_owner: Most index entries that one owner writes per
+            `ttl` window; tasks beyond are rejected, so that no owner can
+            fill the store for all.
+        index_unattributed_clients: Whether service clients that name no
+            user they act for get an index; all users behind such a client
+            would share it, and could redirect each other's reads.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -103,8 +134,11 @@ class LocationIndexConfig(BaseModel):
     nodes: dict[str, NodeStorage] = Field(min_length=1, max_length=64)
     node_label: str = Field(default="node", min_length=1, max_length=63)
     default_node: str | None = None
-    ttl: float | None = Field(default=None, gt=0)
-    max_urls: int = Field(default=1000, ge=1, le=100_000)
+    ttl: float | None = Field(default=None, ge=1, allow_inf_nan=False)
+    max_urls: int = Field(default=100, ge=1, le=10_000)
+    max_lookups: int = Field(default=1000, ge=1, le=100_000)
+    max_writes_per_owner: int = Field(default=10_000, ge=1, le=10_000_000)
+    index_unattributed_clients: bool = False
 
     @field_validator("prefix")
     @classmethod
@@ -191,8 +225,11 @@ def check_prefix(value: str) -> str:
         raise ValueError("Prefixes must not hold user information (credentials)")
     if any(char in value for char in "?#") or any(c.isspace() for c in value):
         raise ValueError("Prefixes must not have a query, fragment or whitespace")
-    if _DOT_SEGMENT.search(rest.partition("/")[2]):
-        raise ValueError("Prefixes must not have dot segments ('.', '..')")
+    if unsafe_path(rest.partition("/")[2]):
+        raise ValueError(
+            "Prefixes must not have dot segments ('.', '..'), backslashes or"
+            " percent-encoding"
+        )
     normal = normalize(value)
     return normal if normal.endswith("/") else f"{normal}/"
 
@@ -215,7 +252,18 @@ def normalize(url: str) -> str:
 
 
 class InvalidUrl(ValueError):
-    """A logical URL can't be mapped safely (e.g., it has dot segments)."""
+    """A URL can't be mapped safely (e.g., it has dot segments)."""
+
+
+UNSAFE_MESSAGE = (
+    "paths in the work dir must not have dot segments, backslashes, '?',"
+    " '#', whitespace or double percent-encoding"
+)
+"""Message of `InvalidUrl` for unsafe paths."""
+
+
+class LookupBudgetExceeded(Exception):
+    """A request needs more store reads than `max_lookups`."""
 
 
 @dataclass(frozen=True)
@@ -256,9 +304,9 @@ class StorageMap:
             without trailing `/`), or `None` if the URL isn't logical.
 
         Raises:
-            InvalidUrl: The URL is logical but has dot segments, a query, a
-                fragment or whitespace, so that its physical URL could
-                leave the Node's prefix.
+            InvalidUrl: The URL is logical, but its path is unsafe (cf.
+                `unsafe_path()`): its physical URL could leave the Node's
+                prefix.
         """
         normal = normalize(url)
         if normal == self.prefix.rstrip("/"):
@@ -266,12 +314,8 @@ class StorageMap:
         if not normal.startswith(self.prefix):
             return None
         path = normal[len(self.prefix) :]
-        if (
-            _DOT_SEGMENT.search(path)
-            or any(char in path for char in "?#\\")
-            or any(char.isspace() for char in path)
-        ):
-            raise InvalidUrl("Logical URLs must not have dot segments, '?', '#'")
+        if unsafe_path(path):
+            raise InvalidUrl(UNSAFE_MESSAGE)
         return path
 
     def physical(self, path: str, node: str) -> str:
@@ -294,8 +338,11 @@ class StorageMap:
 
         Returns:
             Node name and path below the prefixes, or `None` if the URL is
-            below no Node's prefix, or has dot segments, a query, a
-            fragment or whitespace.
+            below no Node's prefix.
+
+        Raises:
+            InvalidUrl: The URL is below a Node's prefix, but its path is
+                unsafe (cf. `unsafe_path()`).
         """
         normal = normalize(url)
         for name, prefix in self.nodes.items():
@@ -303,12 +350,8 @@ class StorageMap:
                 return name, ""
             if normal.startswith(prefix):
                 path = normal[len(prefix) :]
-                if (
-                    _DOT_SEGMENT.search(path)
-                    or any(char in path for char in "?#\\")
-                    or any(char.isspace() for char in path)
-                ):
-                    return None
+                if unsafe_path(path):
+                    raise InvalidUrl(UNSAFE_MESSAGE)
                 return name, path
         return None
 
@@ -331,17 +374,28 @@ def enclosing(path: str) -> list[str]:
     return paths[:MAX_URL_DEPTH]
 
 
-def owner(principal: Principal) -> tuple[str, ...] | None:
+def owner(
+    principal: Principal, *, unattributed_clients: bool = False
+) -> tuple[str, ...] | None:
     """Get the owner of a request, as parts of store keys.
 
     Args:
         principal: Caller.
+        unattributed_clients: Whether service clients that name no user
+            they act for are owners.
 
     Returns:
         Issuer, subject type, subject and the user acted for (empty strings
-        for none), or `None` for unidentified callers.
+        for none), or `None` for unidentified callers, and for service
+        clients without a user unless `unattributed_clients`.
     """
     if not principal.subject or principal.subject_type is None:
+        return None
+    if (
+        principal.subject_type == "client"
+        and not principal.acting_for
+        and not unattributed_clients
+    ):
         return None
     return (
         principal.issuer or "",
@@ -363,6 +417,10 @@ class LocationIndex:
         owner: Owner (cf. `owner()`).
         nodes: Names of the configured Nodes; entries of others are stale.
         ttl: Seconds that entries are kept, if not the store's maximum.
+        max_reads: Most store reads of this index object, if limited.
+        reads: Store reads so far.
+        stale: Entries read that were ignored: of a Node that isn't
+            configured, or of another shape.
     """
 
     def __init__(
@@ -371,6 +429,7 @@ class LocationIndex:
         owner: tuple[str, ...],
         nodes: Iterable[str],
         ttl: float | None = None,
+        max_reads: int | None = None,
     ) -> None:
         """Create the index of an owner.
 
@@ -379,13 +438,32 @@ class LocationIndex:
             owner: Owner.
             nodes: Names of the configured Nodes.
             ttl: Seconds that entries are kept.
+            max_reads: Most store reads, if limited.
         """
         self.store = store
         self.owner = owner
         self.nodes = frozenset(nodes)
         self.ttl = ttl
+        self.max_reads = max_reads
+        self.reads = 0
         self._cache: dict[str, str | None] = {}
         self.stale = 0
+
+    def reserve(self, writes: int, limit: int) -> bool:
+        """Take writes from the owner's budget of the `ttl` window.
+
+        Args:
+            writes: Number of entries to be written.
+            limit: Most entries per window.
+
+        Returns:
+            Whether the budget allows them (then they are taken).
+
+        Raises:
+            StoreError: The store failed.
+        """
+        key = self.store.key_for(WRITES_KEY, *self.owner)
+        return self.store.increment(key, writes, ttl=self.ttl, limit=limit) is not None
 
     def key(self, path: str) -> str:
         """Get the store key of a logical path.
@@ -413,9 +491,14 @@ class LocationIndex:
 
         Raises:
             StoreError: The store failed.
+            LookupBudgetExceeded: More than `max_reads` reads would be
+                needed.
         """
         for candidate in enclosing(path):
             if candidate not in self._cache:
+                if self.max_reads is not None and self.reads >= self.max_reads:
+                    raise LookupBudgetExceeded(self.max_reads)
+                self.reads += 1
                 self._cache[candidate] = self._read(candidate)
             found = self._cache[candidate]
             if found is not None:
@@ -479,6 +562,8 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
         "Per owner (a hash of the caller's identity) and logical output"
         " URL (hashed): the name of the Node whose storage holds the"
         " object; for up to 'ttl'",
+        "Per owner (hashed): the number of index entries written in the"
+        " current 'ttl' window (the owner's write budget)",
     )
 
     settings: LocationIndexConfig
@@ -530,9 +615,13 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
             ctx: Context of the call.
 
         Raises:
-            Rejected: An input is logical but invalid, the index doesn't
-                know it and there's no default Node, or the request has
-                more than `max_urls` logical inputs or outputs at Nodes.
+            Rejected: An input or output URL in the work dir or at a Node
+                is unsafe (400); an output is in the logical work dir, but
+                no Node's storage; an input's location is unknown and
+                there's no default Node; the request has more than
+                `max_urls` logical inputs or outputs at Nodes, needs more
+                than `max_lookups` store reads, or exceeds the owner's
+                `max_writes_per_owner` (422).
             StoreError: The store failed (the step fails: logical URLs are
                 never forwarded unresolved).
         """
@@ -557,10 +646,24 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
                 status=422,
             )
         index = self._index(ctx)
+        if written and index is not None and not ctx.state.get("reserved"):
+            if not index.reserve(len(written), self.settings.max_writes_per_owner):
+                raise Rejected(
+                    "The caller's budget of location index entries is used up"
+                    f" ({self.settings.max_writes_per_owner} per window)",
+                    status=422,
+                )
+            ctx.state["reserved"] = True
         here = outbound.backend.labels.get(self.settings.node_label)
         counts = {"index": 0, "default": 0, "remote": 0}
         for item, path in logical:
-            node = index.node(path) if index is not None else None
+            try:
+                node = index.node(path) if index is not None else None
+            except LookupBudgetExceeded as exc:
+                raise Rejected(
+                    f"Locating the inputs needs more than {exc} index reads",
+                    status=422,
+                ) from exc
             if node is None:
                 node = self.settings.default_node
                 if node is None:
@@ -621,10 +724,27 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
         Returns:
             Node name and logical path of each output below a Node's prefix,
             without duplicates, in order.
+
+        Raises:
+            Rejected: An output's path at a Node, or in the logical work
+                dir, is unsafe (400); an output is in the logical work dir,
+                but no Node's storage (422): it would be written where the
+                index can't find it.
         """
         found: dict[tuple[str, str], None] = {}
         for item in self.outputs(payload):
-            located = self.storage.locate(item["url"])
+            url = item["url"]
+            try:
+                located = self.storage.locate(url)
+                logical = self.storage.relative(url) if located is None else None
+            except InvalidUrl as exc:
+                raise Rejected(f"Output URL {url!r}: {exc}") from exc
+            if logical is not None:
+                raise Rejected(
+                    f"Output URL {url!r} is in the logical work dir; outputs"
+                    " must be written to a Node's storage",
+                    status=422,
+                )
             if located is not None:
                 node, path = located
                 found[(node, path.rstrip("/"))] = None
@@ -640,7 +760,16 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
             Index, or `None` without store or identified caller (then
             nothing is looked up or recorded).
         """
-        parts = owner(ctx.principal)
+        parts = owner(
+            ctx.principal,
+            unattributed_clients=self.settings.index_unattributed_clients,
+        )
         if ctx.store is None or parts is None:
             return None
-        return LocationIndex(ctx.store, parts, self.storage.nodes, self.settings.ttl)
+        return LocationIndex(
+            ctx.store,
+            parts,
+            self.storage.nodes,
+            self.settings.ttl,
+            max_reads=self.settings.max_lookups,
+        )
