@@ -152,8 +152,8 @@ def test_check_prefix_refuses_invalid(prefix: str) -> None:
 
 def test_unsafe_path_allows_ordinary_names() -> None:
     """Names with dots, semicolons or encoded characters are safe."""
-    for path in ("a..b/.c/d.txt", "a;b/c", "a%20b", "", "x/"):
-        assert unsafe_path(path) is (path == "a%20b")
+    for path in ("a..b/.c/d.txt", "a;b/c", "a%20b", "", "x/", "%61"):
+        assert unsafe_path(path) is ("%" in path)
 
 
 def test_check_prefix_allows_dots_in_names() -> None:
@@ -223,6 +223,16 @@ def test_normalize_keeps_paths() -> None:
     assert normalize("no-scheme/Path") == "no-scheme/Path"
 
 
+def test_normalize_drops_default_ports() -> None:
+    """URLs with the default port of HTTP(S) match those without."""
+    assert normalize("HTTPS://Host.Org:443/a") == "https://host.org/a"
+    assert normalize("http://host.org:80/a") == "http://host.org/a"
+    assert normalize("https://host.org:8443/a") == "https://host.org:8443/a"
+    assert normalize("s3://bucket:443/a") == "s3://bucket:443/a"
+    storage = StorageMap.from_config(make_config(prefix="https://work.org/w/"))
+    assert storage.relative("https://work.org:443/w/a") == "a"
+
+
 def test_storage_map_maps_logical_urls() -> None:
     """Logical URLs map to the same path below each Node's prefix."""
     storage = StorageMap.from_config(make_config())
@@ -251,6 +261,9 @@ def test_storage_map_maps_logical_urls() -> None:
         "s3://work/%252e%252e/x",
         "s3://work/a/..;/b",
         "s3://work/a/%3Fx",
+        "s3://work/%61",
+        "s3://work?x=1",
+        "s3://work#x",
     ],
 )
 def test_storage_map_refuses_unsafe_logical_urls(url: str) -> None:
@@ -272,7 +285,12 @@ def test_storage_map_locates_physical_urls() -> None:
     assert storage.locate("https://cz.example.org/w") == ("cz", "")
     assert storage.locate("https://cz.example.org/wx/a") is None
     assert storage.locate("s3://work/run/b") is None
-    for unsafe in ("s3://fi-work/run/../../x", "s3://fi-work/run?x=1"):
+    for unsafe in (
+        "s3://fi-work/run/../../x",
+        "s3://fi-work/run?x=1",
+        "s3://fi-work?x=1",
+        "s3://fi-work/%61",
+    ):
         with pytest.raises(InvalidUrl):
             storage.locate(unsafe)
 
@@ -328,7 +346,7 @@ def test_index_records_and_finds_nodes() -> None:
     index.record("run/dir/", "fi")
     index.record("run/dir/b.txt", "cz")
     assert store.entries == {
-        "location|iss|user|alice||run/dir": {"node": "fi"},
+        "location|iss|user|alice||run/dir": {"node": "fi", "directory": True},
         "location|iss|user|alice||run/dir/b.txt": {"node": "cz"},
     }
     assert store.ttls == [60, 60]
@@ -340,6 +358,17 @@ def test_index_records_and_finds_nodes() -> None:
     assert fresh.node("run/dir/sub/c.txt") == "fi"
     assert len(store.reads) == reads  # cached per index
     assert fresh.stale == 0
+
+
+def test_file_entries_cover_no_paths_below() -> None:
+    """Only directory entries cover the paths below them."""
+    store = DictStore()
+    index = LocationIndex(store, OWNER, ["fi", "cz"])  # type: ignore[arg-type]
+    index.record("run/a", "fi")
+    index.record("run", "cz", directory=True)
+    assert index.node("run/a") == "fi"
+    assert index.node("run/a/b") == "cz"
+    assert LocationIndex(store, OWNER, ["fi", "cz"]).node("run/a/b") == "cz"  # type: ignore[arg-type]
 
 
 def test_index_is_per_owner() -> None:
@@ -380,6 +409,7 @@ def test_abstract_plugin_needs_subclass() -> None:
         plugin.outputs({})
     with pytest.raises(NotImplementedError):
         plugin._written(make_outbound({}).payload)
+    assert plugin.is_directory({"type": "DIRECTORY"}) is False
 
 
 def test_store_errors_propagate_from_index() -> None:

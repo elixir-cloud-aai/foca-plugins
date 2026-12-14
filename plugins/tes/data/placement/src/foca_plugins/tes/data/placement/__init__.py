@@ -107,6 +107,17 @@ class Placement(LocationIndexPlugin):
         """
         return list(_items(payload, "outputs"))  # a list of the wider type
 
+    def is_directory(self, item: Mapping[str, Any]) -> bool:
+        """Check whether a TES output is a directory.
+
+        Args:
+            item: Output (`outputs[]`).
+
+        Returns:
+            Whether its `type` is `DIRECTORY`.
+        """
+        return item.get("type") == "DIRECTORY"
+
 
 def _items(payload: Any, name: str) -> list[MutableMapping[str, Any]]:
     """Get the items of a list of a task that have a string `url`.

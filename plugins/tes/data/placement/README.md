@@ -42,10 +42,10 @@ logical URL maps to the same path below each Node's prefix:
 
 1. Rejects the task (`400`) if the path of an input or output URL below
    the logical prefix or a Node's prefix is unsafe, as its physical URL
-   could leave the prefix: after decoding once, it has a dot segment (`.`,
-   `..`, also as `..;`), a backslash, `?`, `#`, whitespace or a `%`
-   (double encoding); so encoded slashes and dots count as what they
-   encode.
+   could leave the prefix: it has a dot segment (`.`, `..`, also as
+   `..;`), a backslash, `?`, `#`, whitespace or percent-encoding (`%`), or
+   it is a prefix's root with a query or fragment. Prefixes match with
+   lowercase scheme and host and without the default port of HTTP(S).
 2. Rejects the task (`422`) if an **output is in the logical work dir**
    but no Node's storage: it would be written where the index can't find
    it (writing outputs to the executing Node's storage is
@@ -57,7 +57,8 @@ logical URL maps to the same path below each Node's prefix:
 3. Rewrites the URL of each **logical input** (`inputs[].url` below the
    logical prefix) to the physical URL at the Node that holds the object:
    the Node of the input's entry in the caller's index, else of the
-   nearest enclosing directory with an entry (a directory output), else
+   nearest enclosing directory output (an output of type `DIRECTORY`, or
+   whose URL ends with `/`; file outputs cover no paths below them), else
    the `default_node`. Without `default_node`, a logical input of unknown
    location fails the task (`422`), as does a task whose inputs need more
    than `max_lookups` index reads. Inputs elsewhere, and inputs with
@@ -112,10 +113,11 @@ Backends name their Node with a label (`node_label`, default `node`), for exampl
 annotation `inputs_at_other_nodes` only.
 
 The index must be shared by all processes of the gateway: give FOCA a
-database for the plugin store (`plugins.available."tes.data.placement".store.enabled`
-on, the default). Without one, or with the store off for the plugin, each
-process keeps its own index, and a process that didn't record an output
-sends its readers to the default Node.
+database for the plugin store. Without one, each process keeps its own
+index, and a process that didn't record an output sends its readers to
+the default Node. With the store off for the plugin
+(`plugins.available."tes.data.placement".store.enabled: false`), there is
+no index at all: logical inputs go to the default Node.
 
 | Setting | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -127,7 +129,7 @@ sends its readers to the default Node.
 | `max_urls` | integer | `100` | Most logical inputs, and most outputs at Nodes, per task |
 | `max_lookups` | integer | `1000` | Most index reads per task (per attempt) to locate its logical inputs |
 | `max_writes_per_owner` | integer | `1000` | Most index entries per owner and `budget_window` (overwrites count too) |
-| `budget_window` | number (seconds, at least 1) | `86400` | Window of the write budgets, fixed from an owner's first write in it |
+| `budget_window` | number (seconds, at least 1) | `86400` | Window of the write budgets, fixed from an owner's first write in it; at most the store's `max_ttl`, which caps the counters' lifetime |
 | `index_unattributed_clients` | boolean | `false` | Whether service clients that name no user they act for get an index (all users behind such a client would share it) |
 
 The plugin has no parameters.
@@ -150,7 +152,8 @@ In FOCA's plugin store (namespace of the distribution), per **owner** (the
 caller's issuer, subject type and subject, and the user a service client
 acts for) and **logical path**, both hashed into the key
 (`ctx.store.key_for()`, keyed with the operator's
-`plugins.defaults.store.key_secret` if set): `{"node": "<name>"}`, for
+`plugins.defaults.store.key_secret` if set): `{"node": "<name>"}`, with
+`"directory": true` for directory outputs, for
 `ttl`; and per owner, the number of entries written in the current
 `budget_window` (the write budget). Nothing else: no physical URLs (they follow
 from the settings), no credentials, no task content. Callers without
@@ -188,9 +191,16 @@ object may leave its Node).
 - **Recorded at acceptance:** outputs are recorded when the backend accepts
   the task, not when it writes them; a task that fails leaves entries for
   objects that may not exist, which then fail the tasks that read them, as
-  they would without the plugin.
+  they would without the plugin. Two tasks that write the same path at
+  different Nodes at the same time are recorded in the order of
+  acceptance, which may differ from the order of their writes. If the
+  store fails while recording a task's outputs (`store_error`), the
+  outputs not recorded keep their older entries.
+- **Node names are stable:** entries name the Node, not its prefix.
+  Changing a Node's prefix sends the readers of its live entries to the
+  new prefix; give the new storage a new Node name instead.
 - **Nearest entry wins:** an input resolves by its own entry first, then by
-  the nearest enclosing directory. A file entry is not replaced when a
+  the nearest enclosing directory output. A file entry is not replaced when a
   later task writes its enclosing directory at another Node, so the file
   then resolves to its older copy. The files of a directory input written
   by several tasks at several Nodes resolve to one Node only.
@@ -199,9 +209,10 @@ object may leave its Node).
   below the prefix are looked up by their 32 nearest levels.
 - **Write budget lockout:** an owner that has used its budget can't
   submit tasks with outputs at Nodes until its `budget_window` ends;
-  rejected tasks take none of it.
-- **Paths:** logical inputs and outputs whose paths hold `%` (also after
-  decoding), whitespace, `?`, `#`, backslashes or dot segments are
+  tasks that this plugin rejects take none of it, but tasks that a later
+  step rejects, or that no backend accepts, do.
+- **Paths:** logical inputs and outputs whose paths hold `%`,
+  whitespace, `?`, `#`, backslashes or dot segments are
   rejected (`400`), even if the storage would accept them.
 - **Fail closed:** keep the step's `on_failure` at `fail` (the default):
   with `skip`, a failed step would forward logical URLs unchanged.

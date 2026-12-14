@@ -433,6 +433,29 @@ def test_unsafe_outputs_are_rejected(url: str) -> None:
     assert info.value.code == 400
 
 
+def test_unsafe_inputs_at_nodes_are_rejected() -> None:
+    """Inputs at a Node's storage with unsafe paths fail too."""
+    h = harness()
+    with pytest.raises(PipelineRejected, match="Input URL") as info:
+        h.run_forward(fi(), make_inbound(make_task(["s3://fi-work/../x"])), ALICE)
+    assert info.value.code == 400
+
+
+def test_typed_directory_outputs_cover_their_files() -> None:
+    """TES outputs of type DIRECTORY cover their files; file outputs don't."""
+    h = harness()
+    task = make_task(outputs=["s3://fi-work/run/dir", "s3://fi-work/run/file"])
+    task["outputs"][0]["type"] = "DIRECTORY"
+    submit(h, fi(), task)
+    payload = forward(
+        h, cz(), make_task(["s3://work/run/dir/a", "s3://work/run/file/a"])
+    )
+    assert urls(payload) == [
+        "s3://fi-work/run/dir/a",
+        "https://cz.example.org/work/run/file/a",
+    ]
+
+
 def test_logical_outputs_are_rejected() -> None:
     """Outputs in the logical work dir would be written where nobody finds them."""
     h = harness()
@@ -632,7 +655,7 @@ def test_store_errors_fail_forwarding() -> None:
 def test_store_errors_after_acceptance_are_recorded() -> None:
     """Failed writes of an accepted task are annotated, not raised."""
     plugin = Placement(PLUGIN_ID, PlacementConfig.model_validate(CONFIG))
-    ctx = make_context(store=FailingStore(), state={"written": [["fi", "a"]]})
+    ctx = make_context(store=FailingStore(), state={"written": [["fi", "a", False]]})
     plugin.on_response(make_response(), ctx)
     assert ctx.annotations == {
         "store_error": True,
@@ -650,7 +673,7 @@ def test_contexts_without_store_record_nothing() -> None:
     ctx = make_context()
     plugin.on_forward(outbound, ctx)
     assert urls(outbound.payload) == ["https://cz.example.org/work/x"]
-    assert ctx.state == {"written": [["fi", "y"]]}
+    assert ctx.state == {"written": [["fi", "y", False]]}
     plugin.on_response(make_response(), ctx)
     assert ctx.annotations["outputs_unrecorded"] == 1
 
@@ -658,7 +681,7 @@ def test_contexts_without_store_record_nothing() -> None:
 def test_failover_notes_outputs_per_attempt() -> None:
     """Each attempt notes the outputs of its own payload."""
     plugin = Placement(PLUGIN_ID, PlacementConfig.model_validate(CONFIG))
-    ctx = make_context(state={"written": [["fi", "old"]]})
+    ctx = make_context(state={"written": [["fi", "old", False]]})
     plugin.on_forward(make_outbound(make_task(), backend=cz()), ctx)
     assert ctx.state == {}
 

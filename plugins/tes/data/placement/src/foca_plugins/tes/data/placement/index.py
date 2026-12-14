@@ -16,7 +16,6 @@ from collections.abc import Iterable, Mapping, MutableMapping
 from dataclasses import dataclass, field
 import re
 from typing import Any, ClassVar
-from urllib.parse import unquote
 
 from foca.plugins import (
     BackendResponse,
@@ -34,6 +33,7 @@ LOCATION_KEY = "location"
 """First part of the keys of index entries (cf. `Store.key_for()`)."""
 
 WRITES_KEY = "writes"
+DIRECTORY_KEY = "directory"
 """First part of the keys of the owners' write budgets."""
 
 MAX_URL_DEPTH = 32
@@ -51,10 +51,11 @@ _SCHEME = re.compile(r"[a-z][a-z0-9+.-]*")
 def unsafe_path(path: str) -> bool:
     """Check whether a path below a prefix could leave it.
 
-    The path is decoded once; it is unsafe if it then still has a `%`
-    (double encoding), has a dot segment (`.` or `..`, also with path
-    parameters such as `..;`), a backslash, `?`, `#` or whitespace. So
-    encoded slashes, backslashes and dots count as what they encode.
+    A path is unsafe if it has percent-encoding (`%`: encoded and plain
+    spellings of one path would get different index entries, and encoded
+    dots or slashes could leave the prefix), a dot segment (`.` or `..`,
+    also with path parameters such as `..;`), a backslash, `?`, `#` or
+    whitespace.
 
     Args:
         path: Path below a prefix, as in the URL.
@@ -62,12 +63,11 @@ def unsafe_path(path: str) -> bool:
     Returns:
         Whether the path is unsafe.
     """
-    decoded = unquote(path)
-    if "%" in decoded or any(char in decoded for char in "?#\\"):
+    if any(char in path for char in "%?#\\"):
         return True
-    if any(char.isspace() for char in decoded):
+    if any(char.isspace() for char in path):
         return True
-    return any(part.split(";")[0] in (".", "..") for part in decoded.split("/"))
+    return any(part.split(";")[0] in (".", "..") for part in path.split("/"))
 
 
 class NodeStorage(BaseModel):
@@ -252,14 +252,49 @@ def normalize(url: str) -> str:
         url: URL.
 
     Returns:
-        The URL with lowercase scheme and host; path and other parts keep
-        their case.
+        The URL with lowercase scheme and host, and without the default
+        port of HTTP(S); path and other parts keep their case.
     """
     scheme, separator, rest = url.partition("://")
     if not separator:
         return url
     authority, slash, path = rest.partition("/")
-    return f"{scheme.lower()}://{authority.lower()}{slash}{path}"
+    scheme, authority = scheme.lower(), authority.lower()
+    default_port = _DEFAULT_PORTS.get(scheme)
+    if default_port and authority.endswith(default_port):
+        authority = authority.removesuffix(default_port)
+    return f"{scheme}://{authority}{slash}{path}"
+
+
+_DEFAULT_PORTS = {"http": ":80", "https": ":443"}
+
+
+def _below(normal: str, prefix: str) -> str | None:
+    """Get the path of a normalized URL below a prefix.
+
+    Args:
+        normal: Normalized URL.
+        prefix: Normalized prefix with trailing `/`.
+
+    Returns:
+        Path below the prefix (empty for the prefix itself, with or
+        without trailing `/`), or `None` if the URL isn't below it.
+
+    Raises:
+        InvalidUrl: The URL is below the prefix, but its path is unsafe,
+            or it is the prefix's root with a query or fragment.
+    """
+    root = prefix.rstrip("/")
+    if normal == root:
+        return ""
+    if normal.startswith(root) and normal[len(root)] in "?#":
+        raise InvalidUrl(UNSAFE_MESSAGE)
+    if not normal.startswith(prefix):
+        return None
+    path = normal[len(prefix) :]
+    if unsafe_path(path):
+        raise InvalidUrl(UNSAFE_MESSAGE)
+    return path
 
 
 class InvalidUrl(ValueError):
@@ -319,15 +354,7 @@ class StorageMap:
                 `unsafe_path()`): its physical URL could leave the Node's
                 prefix.
         """
-        normal = normalize(url)
-        if normal == self.prefix.rstrip("/"):
-            return ""
-        if not normal.startswith(self.prefix):
-            return None
-        path = normal[len(self.prefix) :]
-        if unsafe_path(path):
-            raise InvalidUrl(UNSAFE_MESSAGE)
-        return path
+        return _below(normalize(url), self.prefix)
 
     def physical(self, path: str, node: str) -> str:
         """Get the physical URL of a logical path at a Node.
@@ -357,12 +384,8 @@ class StorageMap:
         """
         normal = normalize(url)
         for name, prefix in self.nodes.items():
-            if normal == prefix.rstrip("/"):
-                return name, ""
-            if normal.startswith(prefix):
-                path = normal[len(prefix) :]
-                if unsafe_path(path):
-                    raise InvalidUrl(UNSAFE_MESSAGE)
+            path = _below(normal, prefix)
+            if path is not None:
                 return name, path
         return None
 
@@ -457,7 +480,7 @@ class LocationIndex:
         self.ttl = ttl
         self.max_reads = max_reads
         self.reads = 0
-        self._cache: dict[str, str | None] = {}
+        self._cache: dict[str, tuple[str, bool] | None] = {}
         self.stale = 0
 
     def reserve(self, writes: int, limit: int, window: float) -> bool:
@@ -492,7 +515,8 @@ class LocationIndex:
         """Get the Node of a logical object.
 
         The entry of the path itself, else of the nearest enclosing
-        directory with one (a directory output).
+        directory output (entries of file outputs don't cover paths below
+        them).
 
         Args:
             path: Path below the logical prefix.
@@ -506,26 +530,27 @@ class LocationIndex:
             LookupBudgetExceeded: More than `max_reads` reads would be
                 needed.
         """
-        for candidate in enclosing(path):
+        for level, candidate in enumerate(enclosing(path)):
             if candidate not in self._cache:
                 if self.max_reads is not None and self.reads >= self.max_reads:
                     raise LookupBudgetExceeded(self.max_reads)
                 self.reads += 1
                 self._cache[candidate] = self._read(candidate)
             found = self._cache[candidate]
-            if found is not None:
-                return found
+            if found is not None and (level == 0 or found[1]):
+                return found[0]
         return None
 
-    def _read(self, path: str) -> str | None:
+    def _read(self, path: str) -> tuple[str, bool] | None:
         """Read the entry of a path.
 
         Args:
             path: Path without trailing `/`.
 
         Returns:
-            Node name, or `None` if there's no valid entry of a configured
-            Node (counted in `stale` otherwise).
+            Node name and whether the entry is of a directory, or `None` if
+            there's no valid entry of a configured Node (counted in `stale`
+            otherwise).
         """
         value = self.store.get(self.key(path))
         if value is None:
@@ -534,21 +559,28 @@ class LocationIndex:
         if not isinstance(node, str) or node not in self.nodes:
             self.stale += 1
             return None
-        return node
+        return node, value.get(DIRECTORY_KEY) is True
 
-    def record(self, path: str, node: str) -> None:
+    def record(self, path: str, node: str, directory: bool = False) -> None:
         """Record the Node of a logical object (the latest write wins).
 
         Args:
-            path: Path below the logical prefix.
+            path: Path below the logical prefix; a trailing `/` marks a
+                directory.
             node: Node name.
+            directory: Whether the object is a directory, whose entry
+                covers the paths below it.
 
         Raises:
             StoreError: The store failed (e.g., its namespace is full).
         """
+        directory = directory or path.endswith("/")
         path = path.rstrip("/")
-        self.store.set(self.key(path), {"node": node}, ttl=self.ttl)
-        self._cache[path] = node
+        entry: dict[str, Any] = {"node": node}
+        if directory:
+            entry[DIRECTORY_KEY] = True
+        self.store.set(self.key(path), entry, ttl=self.ttl)
+        self._cache[path] = (node, directory)
 
 
 class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
@@ -643,6 +675,8 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
         for item in inputs:
             try:
                 path = self.storage.relative(item["url"])
+                if path is None:
+                    self.storage.locate(item["url"])  # unsafe paths at Nodes
             except InvalidUrl as exc:
                 raise Rejected(f"Input URL {item['url']!r}: {exc}") from exc
             if path is not None:
@@ -705,7 +739,7 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
                 )
             ctx.state["reserved"] = True
         if written:
-            ctx.state["written"] = [list(pair) for pair in written]
+            ctx.state["written"] = [list(entry) for entry in written]
 
     def on_response(self, response: BackendResponse, ctx: Context) -> None:
         """Record the outputs at Nodes of the accepted request.
@@ -725,8 +759,8 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
             return
         recorded = 0
         try:
-            for node, path in written:
-                index.record(path, node)
+            for node, path, directory in written:
+                index.record(path, node, directory)
                 recorded += 1
         except StoreError:
             ctx.record("store_error", True)
@@ -734,15 +768,28 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
         if recorded < len(written):
             ctx.record("outputs_unrecorded", len(written) - recorded)
 
-    def _written(self, payload: Any) -> list[tuple[str, str]]:
+    def is_directory(self, item: Mapping[str, Any]) -> bool:
+        """Check whether an output is a directory.
+
+        Outputs whose URL ends with `/` are directories anyway.
+
+        Args:
+            item: Output (cf. `outputs()`).
+
+        Returns:
+            `False`; subclasses whose API types outputs override it.
+        """
+        return False
+
+    def _written(self, payload: Any) -> list[tuple[str, str, bool]]:
         """Get the outputs that are written to a Node's storage.
 
         Args:
             payload: Payload of the outbound request.
 
         Returns:
-            Node name and logical path of each output below a Node's prefix,
-            without duplicates, in order.
+            Node name, logical path and whether it's a directory, of each
+            output below a Node's prefix, without duplicates, in order.
 
         Raises:
             Rejected: An output's path at a Node, or in the logical work
@@ -750,7 +797,7 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
                 but no Node's storage (422): it would be written where the
                 index can't find it.
         """
-        found: dict[tuple[str, str], None] = {}
+        found: dict[tuple[str, str], bool] = {}
         for item in self.outputs(payload):
             url = item["url"]
             try:
@@ -766,8 +813,10 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
                 )
             if located is not None:
                 node, path = located
-                found[(node, path.rstrip("/"))] = None
-        return list(found)
+                directory = path.endswith("/") or self.is_directory(item)
+                key = (node, path.rstrip("/"))
+                found[key] = found.get(key, False) or directory
+        return [(node, path, directory) for (node, path), directory in found.items()]
 
     def _index(self, ctx: Context) -> LocationIndex | None:
         """Get the index of the caller.
