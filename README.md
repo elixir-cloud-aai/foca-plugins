@@ -50,8 +50,9 @@ with the lowest estimated carbon emissions first) are not released yet.
 or from Git repositories) and `wes.routing.workflow-type` (route WES runs
 by their workflow type) are not released yet: they need FOCA's WES run
 requests, which are on FOCA's `dev` branch only. `tes.cache.tasks` (an
-owner-scoped job cache for TES gateways, experimental) is not released
-yet either. The latest release train is `foca-plugins` 0.4.0.
+owner-scoped job cache for TES gateways, experimental) and
+`tes.data.placement` (a logical work dir and location index for TES
+gateways, experimental) are not released yet either. The latest release train is `foca-plugins` 0.4.0.
 <!-- --8<-- [end:status] -->
 
 **Read the [documentation][docs]** for installing plugins, writing them,
