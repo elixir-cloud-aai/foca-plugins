@@ -1,13 +1,15 @@
 # generic.routing.carbon
 
 <!-- --8<-- [start:summary] -->
-Routes requests of any API to the backends with the lowest estimated carbon
-emissions first: ranks the candidate backends by the emissions of a
+Routes requests of any API to the backends with the lowest estimated
+carbon emissions first: ranks the candidate backends by the emissions of a
 reference workload (cores and memory, set in the pipeline step) at each of
-them, from the carbon intensity of the backend's electricity grid, its data
-centre's PUE and its power draw. Static values from the backend list and
-the settings; no data leaves the gateway. For TES, `tes.routing.carbon`
-takes the workload from each task's requested resources instead.
+them, from the carbon intensity of the backend's electricity grid, its
+data centre's PUE and its power draw. Static values from the backend list
+and the settings, or optionally live values per grid zone from
+[Wattnet](https://wattnet.eu); no data of requests leaves the gateway. For
+TES, `tes.routing.carbon` takes the workload from each task's requested
+resources instead.
 <!-- --8<-- [end:summary] -->
 
 | | |
@@ -19,7 +21,7 @@ takes the workload from each task's requested resources instead.
 | Phases | `route` |
 | Capabilities | `routing-by-carbon-emissions` |
 | Maturity | experimental |
-| Data transfers | none |
+| Data transfers | none by default; with `live`, grid zones to Wattnet (see [Data transfers](#data-transfers)) |
 | Data stored | none (no plugin store) |
 | FOCA | 0.19, 0.20, 0.21, 0.22, 0.23 (`>=0.19.0,<0.24`); WES gateways need 0.23 |
 
@@ -63,23 +65,29 @@ known carbon intensity. It never rejects a request.
 Annotations: `cores` and `memory_gb` (the workload compared),
 `from_request` (always 0: the workload comes from the parameters), `rated`
 and `unrated` (backends with and without known carbon intensity),
-`invalid_labels` (backends with an invalid label) and `rates` (the
+`invalid_labels` (backends with an invalid label), `rates` (the
 estimated emissions in gCO2e per hour of the first 16 rated backends, in
-the new order), and the estimates `chosen_rate_estimate` and
-`default_rate_estimate` (see [Savings against default
-routing](#savings-against-default-routing)); `rates` and the estimates are
-absent where the plugin raises `NotApplicable`. The order is in the
+the new order) and, for the same backends, `intensities` (the carbon
+intensity used, in gCO2e/kWh), `intensity_sources` (where it came from:
+the live provider, for example, `wattnet`, the label `carbon.intensity` as
+`label`, or `intensities` as `settings`) and `intensity_times` (the time a
+live value refers to, for example, `2026-12-15T10:00:00Z`; `null` for static
+values); the estimates `chosen_rate_estimate` and `default_rate_estimate`
+with `default_intensity_source` and `default_intensity_time` (see [Savings
+against default routing](#savings-against-default-routing)). All but the
+counts are absent where the plugin raises `NotApplicable`. The order is in the
 provenance of each request (`route.candidates_out`), so the plugin doesn't
 record it again.
 
-The numbers are **estimates for ranking**, based on a reference workload
-(not the request's own resources, nor measured ones) and static, average
-values: they say which backend is likely greener, not how much a request
-emitted. Grid carbon intensity varies by hour and season; yearly averages
-capture the large differences between countries (e.g., hydro and nuclear
-versus coal), not the daily ones. The ranking ignores data transfers and
-queues: combine it with other routing in a pipeline of your own, or keep
-`tolerance` above 0 and FOCA's failover to other backends.
+The numbers are **estimates for ranking**, also with live intensities,
+based on a reference workload (not the request's own resources, nor
+measured ones) and static, average values: they say which backend is
+likely greener, not how much a request emitted. Grid carbon intensity
+varies by hour and season; yearly averages capture the large differences
+between countries (e.g., hydro and nuclear versus coal), not the daily
+ones. The ranking ignores data transfers and queues: combine it with other
+routing in a pipeline of your own, or keep `tolerance` above 0 and FOCA's
+failover to other backends.
 
 ### Savings against default routing
 
@@ -137,8 +145,8 @@ to, times the hours it ran:
   `chosen_rate_estimate`.
 - Otherwise (failover), it is the element of `rates` at the backend's
   position in `route.candidates_out` (in the provenance, the backend of
-  the accepted attempt in `attempts`). It is unknown if the backend is not among the first 16
-  rated ones (unrated backends follow the rated ones).
+  the accepted attempt in `attempts`). It is unknown if the backend is not
+  among the first 16 rated ones (unrated backends follow the rated ones).
 - The savings of a request are unknown if `default_rate_estimate` is
   `null`, if a later routing step may have reordered the candidates (known
   from the pipeline configuration), or if the client chose backends
@@ -152,6 +160,90 @@ reference workload and static average values: they show the effect of the
 routing under those values, not measured emissions. The plugin records
 numbers only, no backend names.
 
+### Live carbon intensity (opt-in)
+
+With the setting `live`, the plugin takes the carbon intensity of the grid
+zones it lists from a live source, so that the ranking follows the hourly
+changes of the grid (for example, wind and solar), not only yearly averages. The
+first source is [Wattnet](https://wattnet.eu), an open-source service of
+the Spanish National Research Council (CSIC) that computes the carbon
+intensity of electricity per ENTSO-E zone (countries, and bidding zones
+of some countries) in 15-minute steps, with flow tracing of imports.
+
+- **Refresh:** each process of the gateway refreshes all zones of
+  `live.zones` in a background thread, at start and then every
+  `refresh_interval` (15 minutes); requests within a refresh are at least
+  `request_interval` apart (1 s). Routing reads the newest values from
+  memory and never waits on the network: until the first refresh ends
+  (and in a process that never reaches Wattnet), it uses the static
+  values.
+- **Which value:** for a backend whose `carbon.zone` has a live value at
+  most `max_age` (3 hours) old, counted from the time the value refers to,
+  the live value counts; otherwise the label `carbon.intensity`, then the
+  zone's entry in `intensities`; without any, the backend is unrated, as
+  without `live`. Wattnet's newest values are typically about an hour old,
+  as ENTSO-E publishes its data about an hour after real time. A backend
+  with `carbon.intensity` and no `carbon.zone` (for example, a data centre with
+  its own supply) always keeps its label. So keep static values for all
+  zones as the fallback (for example, yearly averages, see [Data](#data)).
+- **Which values of Wattnet:** the newest point of the answer to
+  `GET /v1/footprints?zone=<zone>&footprint_type=carbon&scope=<scope>`,
+  in gCO2/kWh (Wattnet's unit). Points of series with
+  `zone_status: missing` are left out, as their values are forecasts;
+  `preview` points (some inputs estimated) count. Values outside 0 to
+  5000 are refused. `scope` `life-cycle` (default, as in Wattnet) includes
+  the emissions of building the plants, which is closer to the life-cycle
+  yearly averages in [Data](#data); `operational` counts only those of
+  generation.
+- **Failures:** a failed request is logged as a warning (without
+  credentials) and the zone keeps its last value until it is older than
+  `max_age`. After a failed refresh, the next one comes sooner, 1 minute
+  at first, doubling up to `refresh_interval`; a `429` ends the refresh,
+  and the next starts after its `Retry-After` (at most 1 hour) at the
+  earliest.
+- **Credentials:** an account at Wattnet's [developer
+  portal](https://developers.wattnet.eu) and an API credential (OAuth 2.0
+  client credentials; the Free level allows 60 requests per minute and one
+  zone per query, enough for this plugin: one request per zone and
+  refresh in each process). The plugin reads the client ID and secret
+  from the environment variables `WATTNET_CLIENT_ID` and
+  `WATTNET_CLIENT_SECRET` (names in `live.wattnet.client_id_env` and
+  `live.wattnet.client_secret_env`), or from files, for example, keys of a
+  mounted Kubernetes Secret (`live.wattnet.client_id_file`,
+  `live.wattnet.client_secret_file`, which take precedence). Never put
+  them in the settings: these refuse fields for secrets. The token that
+  Wattnet issues is kept in memory and renewed before it expires (after
+  1 hour).
+- **Requests** go through FOCA's guarded HTTP client: `https` only, to
+  public addresses, without redirects, within `live.wattnet.timeout`
+  (10 s).
+
+```yaml
+plugins:
+  available:
+    generic.routing.carbon:
+      config:
+        intensities: {FI: 75.71, CZ: 480.57, DE: 333.77, FR: 33.44}  # fallback
+        live:
+          provider: wattnet
+          zones: [FI, CZ, DE, FR]
+          # refresh_interval: 900
+          # max_age: 10800
+          wattnet:
+            client_secret_file: /var/run/secrets/wattnet/client_secret
+            client_id_file: /var/run/secrets/wattnet/client_id
+```
+
+Each value in the annotations comes with its source and time
+(`intensity_sources`, `intensity_times`), so that every estimate can be
+traced to the data it used.
+
+The interface of the live values (`live.py`: `Provider`, `Reading`,
+`LiveIntensities`) doesn't depend on routing, so that other sources (for
+example, a self-hosted Wattnet or ENTSO-E data) can be added, and other
+components (for example, footprint reports of a gateway) can use the same
+values.
+
 ## Labels of backends
 
 Set the values of each backend as labels in the gateway's backend list
@@ -164,7 +256,7 @@ transparent.
 | Label | Unit | Description |
 | --- | --- | --- |
 | `carbon.zone` | | grid zone of the backend, a key of `intensities` (e.g., a country code); compared without regard to case |
-| `carbon.intensity` | gCO2e/kWh, 0 to 5000 | carbon intensity of the backend's electricity; takes precedence over `carbon.zone`, e.g., for a data centre with its own supply |
+| `carbon.intensity` | gCO2e/kWh, 0 to 5000 | carbon intensity of the backend's electricity; takes precedence over the zone's entry in `intensities`, for example, for a data centre with its own supply, but not over a live value of the zone (see [Live carbon intensity](#live-carbon-intensity-opt-in)) |
 | `energy.pue` | 1 to 10 | power usage effectiveness of the backend's data centre; default `config.pue` |
 | `energy.power_per_core` | W, above 0 to 1000 | power draw per core, e.g., the CPU's TDP divided by its cores; default `config.power_per_core` |
 | `energy.power_per_gb` | W/GB, 0 to 100 | power draw per GB of memory; default `config.power_per_gb` |
@@ -220,6 +312,19 @@ plugins:
 | `config.pue` | number, 1 to 10 | `1.56` | PUE of backends without `energy.pue` |
 | `config.power_per_core` | number, above 0 to 1000 | `12.0` | power draw per core, in W, of backends without `energy.power_per_core` |
 | `config.power_per_gb` | number, 0 to 100 | `0.3725` | power draw per GB of memory, in W/GB, of backends without `energy.power_per_gb` |
+| `config.live` | object or `null` | `null` | live carbon intensities (see [Live carbon intensity](#live-carbon-intensity-opt-in)); off if `null` |
+| `config.live.provider` | `wattnet` | `wattnet` | source of the values |
+| `config.live.zones` | list of 1 to 32 zones | (required) | zones to refresh, as in `carbon.zone`; compared without regard to case |
+| `config.live.refresh_interval` | number, 60 to 86400 | `900` | seconds between refreshes |
+| `config.live.max_age` | number, 900 to 604800 | `10800` | seconds after the time of a value up to which it is used |
+| `config.live.request_interval` | number, 0 to 60 | `1.0` | least seconds between two requests of a refresh |
+| `config.live.wattnet.scope` | `life-cycle` or `operational` | `life-cycle` | scope of Wattnet's carbon footprint |
+| `config.live.wattnet.client_id_env` | name of an environment variable | `WATTNET_CLIENT_ID` | variable with the client ID |
+| `config.live.wattnet.client_secret_env` | name of an environment variable | `WATTNET_CLIENT_SECRET` | variable with the client secret |
+| `config.live.wattnet.client_id_file` | path or `null` | `null` | file with the client ID; takes precedence over the variable |
+| `config.live.wattnet.client_secret_file` | path or `null` | `null` | file with the client secret; takes precedence over the variable |
+| `config.live.wattnet.timeout` | number, above 0 to 60 | `10.0` | seconds per request |
+| `config.live.wattnet.api_url`, `token_url` | `https` URL | Wattnet's | API (version 1) and token endpoint, for example, of a self-hosted Wattnet |
 | `params.cores` | number, above 0 to 100000 | `1.0` | cores of the reference workload |
 | `params.memory_gb` | number, 0 to 10000000 | `4.0` | memory of the reference workload, in GB |
 | `params.tolerance` | number, 0 to 1 | `0.0` | relative difference of emissions up to which backends count as equal and are tried in random order (e.g., `0.1` for 10%) |
@@ -274,7 +379,8 @@ configuration](https://foca.readthedocs.io/en/latest/configuration/plugins/)).
 ## Data
 
 The plugin contains no carbon data: operators set the values of their
-backends' grids. Use values that you may publish (labels are public) and
+backends' grids, and, with `live`, the plugin gets live values from
+Wattnet. Use values that you may publish (labels are public) and
 cite their source. Open sources of yearly averages per country or zone,
 for example:
 
@@ -293,10 +399,26 @@ Use one basis (direct or life-cycle, one year) for all zones, and the same
 values wherever the gateway reports footprints, so that ranking and
 reports agree.
 
+**Wattnet's live values** come under the [Wattnet
+terms](https://wattnet.eu/terms), not an open data licence: Wattnet asks
+for attribution and gives no guarantee of accuracy or availability (it is
+a research tool, not a certified measurement service). Attribute them
+where you show or report them, for example, "Carbon intensity: Wattnet
+(wattnet.eu), CSIC". Wattnet was built in the GreenDIGIT project (Horizon
+Europe, grant 101131207), which ends on 28 February 2027; its software is
+open source (Apache-2.0) and can be self-hosted with an ENTSO-E token
+(`live.wattnet.api_url` and `token_url`). If the service ends, the
+plugin falls back to the static values.
+
 ## Data transfers
 
-None: the plugin reads the backend list, its settings and its parameters
-only.
+- **Default:** none; the plugin reads the backend list, its settings and
+  its parameters only.
+- **With `live`:** **Wattnet** (`auth.wattnet.eu`, `api.wattnet.eu`, or
+  the URLs set) gets the operator's API credentials and the grid zones of
+  `live.zones`, from each process of the gateway; nothing about requests,
+  users or backends. Clients see this transfer in the plugin listing
+  (`data_transfers`), whatever the settings.
 
 ## Installation
 
@@ -319,13 +441,14 @@ uv run coverage run --source plugins/generic/routing/carbon/src \
 uv run coverage report
 ```
 
-`ranking.py` is shared with `tes.routing.carbon`: change both copies
-together (`tests/test_shared_modules.py` checks that they are the same),
-and their `tests/test_ranking.py` (checked too, apart from the import
-path). The plugin tests in `tests/test_carbon.py` of both plugins have
-similar helpers (contract checks, harness and pipeline tests), copied
-rather than shared, as each plugin is a distribution of its own and is
-tested alone: keep them in step.
+`ranking.py` and `live.py` are shared with `tes.routing.carbon`: change
+both copies of each together (`tests/test_shared_modules.py` checks that
+they are the same), and their `tests/test_ranking.py` and
+`tests/test_live.py` (checked too, apart from the import path). The plugin
+tests in `tests/test_carbon.py` of both plugins have similar helpers
+(contract checks, harness and pipeline tests), copied rather than shared,
+as each plugin is a distribution of its own and is tested alone: keep them
+in step.
 
 ## Changelog
 

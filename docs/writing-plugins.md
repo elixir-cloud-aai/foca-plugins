@@ -74,12 +74,12 @@ plugins/<group>/<subgroup>/<name>/
   dependency ends up in the gateway's image. Development tools are shared,
   in the root `pyproject.toml` (dependency group `dev`); the tool
   configuration (ruff, mypy, pytest, coverage) is shared there, too.
-- **Shared code:** plugins don't depend on each other. Helpers that several
-  plugins need are copied into each of them, identical (e.g., `attach.py`
-  of the `wes.workflow` plugins, `ranking.py` of the carbon routing
-  plugins); `tests/test_shared_modules.py` names the copies and checks
-  that they stay the same (and copies of their tests, apart from the
-  import path), so change all copies together.
+- **Shared code:** plugins don't depend on each other. Helpers that
+  several plugins need are copied into each of them, identical (e.g.,
+  `attach.py` of the `wes.workflow` plugins, `ranking.py` and `live.py` of
+  the carbon routing plugins); `tests/test_shared_modules.py` names the
+  copies and checks that they stay the same (and copies of their tests,
+  apart from the import path), so change all copies together.
 - **README:** keep the summary between the `summary` markers: the [plugin
   catalogue](catalogue.md) shows it. Document every setting (`Config`) and
   parameter (`Params`), the phases, what the plugin records (annotations),
