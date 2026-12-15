@@ -15,3 +15,8 @@ in the docs).
   with the lowest estimated carbon emissions of their requested cores and
   memory first, from grid carbon intensity, PUE and power draw
   (#111, #113).
+- Record estimates of the emissions per hour at the backend ranked first
+  and at the default backend (`chosen_rate_estimate`,
+  `default_rate_estimate`), so that the savings against the default
+  routing can be estimated from the tasks routed, without a second run
+  (#122, #126).
