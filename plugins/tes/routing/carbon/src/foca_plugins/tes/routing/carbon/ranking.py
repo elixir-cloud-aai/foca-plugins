@@ -43,7 +43,6 @@ from pydantic import (
 
 from .live import (
     MAX_INTENSITY,
-    ZONE_PATTERN,
     LiveConfig,
     LiveIntensities,
     Zone,
@@ -52,7 +51,6 @@ from .live import (
 
 __all__ = [
     "MAX_INTENSITY",
-    "ZONE_PATTERN",
     "CarbonConfig",
     "CarbonParams",
     "CarbonRouting",

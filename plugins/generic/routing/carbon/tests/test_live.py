@@ -9,7 +9,9 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 import json
 import logging
+import os
 from pathlib import Path
+import signal
 import threading
 from typing import Any
 
@@ -34,6 +36,9 @@ SECRET = "s3cr3t-value"  # noqa: S105 (a made-up value of the tests)
 
 T0 = datetime(2026, 12, 15, 10, 0, tzinfo=UTC)
 """Time of the newest test value."""
+
+NOW = datetime(2026, 12, 15, 11, 5, tzinfo=UTC)
+"""Wall clock of the tests of the Wattnet provider."""
 
 
 def footprints(
@@ -167,7 +172,14 @@ def provider(
         Provider and its client.
     """
     client = FakeClient(*answers)
-    return WattnetProvider(WattnetConfig(), client=client, clock=clock), client  # type: ignore[arg-type]
+    wattnet = WattnetProvider(
+        WattnetConfig(),
+        10800,
+        client=client,  # type: ignore[arg-type]
+        clock=clock,
+        wall_clock=NOW.timestamp,
+    )
+    return wattnet, client
 
 
 # Settings
@@ -175,8 +187,8 @@ def provider(
 
 def test_live_config_defaults_and_normalizes() -> None:
     """Zones are normalized; the defaults are documented values."""
-    config = LiveConfig(zones=[" fi", "se-se3"])
-    assert config.zones == ["FI", "SE-SE3"]
+    config = LiveConfig(zones=[" fi", "se3"])
+    assert config.zones == ["FI", "SE3"]
     assert (config.provider, config.refresh_interval, config.max_age) == (
         "wattnet",
         900.0,
@@ -196,7 +208,9 @@ def test_live_config_defaults_and_normalizes() -> None:
         {"zones": ["F I"]},
         {"zones": [f"Z{i}" for i in range(33)]},
         {"zones": ["FI"], "refresh_interval": 10},
-        {"zones": ["FI"], "max_age": 60},
+        {"zones": ["FI"], "max_age": 900},
+        {"zones": ["FI"], "max_age": 86401},
+        {"zones": ["FI"], "refresh_interval": 10801},
         {"zones": ["FI"], "provider": "other"},
         {"zones": ["FI"], "client_secret": SECRET},
         {"zones": ["FI"], "wattnet": {"api_url": "http://api.example.org"}},
@@ -269,7 +283,7 @@ def test_parse_footprints_takes_newest_point() -> None:
             "points": [{"timestamp": "2026-12-15T09:30:00+00:00", "value": 90}],
         }
     )
-    assert parse_footprints(body, "FI", "life-cycle") == Reading(
+    assert parse_footprints(body, "FI", "life-cycle", NOW) == Reading(
         intensity=75.5, time=T0, source="wattnet"
     )
 
@@ -295,6 +309,9 @@ def test_parse_footprints_skips_forecasts_and_malformed_entries() -> None:
                 ("2026-12-15T12:00:00", 10),
                 ("not a time", 10),
                 (12, 10),
+                ("0001-01-01T00:00:00+23:00", 10),
+                ("2026-12-15T10:00:00Z", 10**400),
+                ("2026-12-15T11:15:00Z", 10),  # later than asked for
                 ("2026-12-15T09:00:00Z", 60),
             ]
         ),
@@ -302,7 +319,8 @@ def test_parse_footprints_skips_forecasts_and_malformed_entries() -> None:
     body[-1]["series"].insert(0, "x")
     body[-1]["series"][1]["points"].insert(0, "x")
     body[-1]["series"].append({"zone_status": "complete", "points": "x"})
-    reading = parse_footprints(body, "FI", "life-cycle")
+    body[-1]["series"].append({"zone_status": ["complete"], "points": []})
+    reading = parse_footprints(body, "FI", "life-cycle", NOW)
     assert (reading.intensity, reading.time) == (
         60,
         datetime(2026, 12, 15, 9, tzinfo=UTC),
@@ -317,10 +335,19 @@ def test_parse_footprints_without_value(body: Any) -> None:
         body: Parsed answer.
     """
     with pytest.raises(ProviderError, match="No current carbon intensity"):
-        parse_footprints(body, "FI", "life-cycle")
+        parse_footprints(body, "FI", "life-cycle", NOW)
 
 
 # Wattnet provider
+
+
+@pytest.mark.usefixtures("credentials")
+def test_wattnet_uses_data_before_forecasts() -> None:
+    """If the newest intervals are forecasts, the newest data before count."""
+    body = footprints(points=[("2026-12-15T11:00:00Z", 10)], status="missing")
+    body[0]["series"].extend(footprints()[0]["series"])
+    wattnet, _ = provider(TOKEN, response(body=body))
+    assert wattnet.fetch("FI") == Reading(75.5, T0, "wattnet")
 
 
 @pytest.mark.usefixtures("credentials")
@@ -346,6 +373,8 @@ def test_wattnet_fetches_with_token() -> None:
         "zone": "FI",
         "footprint_type": "carbon",
         "scope": "life-cycle",
+        "start": "2026-12-15T08:04:00Z",
+        "end": "2026-12-15T11:04:00Z",
     }
     assert kwargs["headers"]["Authorization"] == "Bearer tok"
     wattnet.close()
@@ -392,39 +421,54 @@ def test_wattnet_needs_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.usefixtures("credentials")
 @pytest.mark.parametrize(
-    ("answers", "message", "retry_after"),
+    ("answers", "message", "retry_after", "stop"),
     [
-        ([response(401)], "token request failed: HTTP 401", None),
-        ([response(429, retry_after="30")], "HTTP 429", 30.0),
-        ([response(429, retry_after="99999")], "HTTP 429", 3600.0),
-        ([response(503, retry_after="Wed, 21 Oct 2026 07:28:00 GMT")], "503", None),
-        ([response(body=["x"])], "no access token", None),
-        ([response(body={"access_token": ""})], "no access token", None),
-        ([HttpResponse(status=200, content=b"<html>")], "not JSON", None),
-        ([TOKEN, response(429, retry_after="5")], "zone FI: HTTP 429", 5.0),
-        ([TOKEN, response(500)], "zone FI: HTTP 500", None),
-        ([TOKEN, DeadlineExceeded("late")], "request failed: deadline", None),
+        ([response(401)], "token request failed: HTTP 401", None, True),
+        ([response(429, retry_after="30")], "HTTP 429", 30.0, True),
+        ([response(429, retry_after="99999")], "HTTP 429", 3600.0, True),
+        ([response(503, retry_after="Wed, 21 Oct 2026")], "503", None, True),
+        ([response(body=["x"])], "no access token", None, True),
+        ([response(body={"access_token": ""})], "no access token", None, True),
+        ([HttpResponse(status=200, content=b"<html>")], "not JSON", None, True),
+        ([DeadlineExceeded("late")], "request failed: deadline", None, True),
+        ([TOKEN, response(429, retry_after="5")], "zone FI: HTTP 429", 5.0, True),
+        ([TOKEN, response(429, retry_after="\u00b2")], "HTTP 429", None, True),
+        ([TOKEN, response(429)], "zone FI: HTTP 429", None, True),
+        ([TOKEN, response(401)], "zone FI: HTTP 401", None, True),
+        ([TOKEN, response(503, retry_after="7")], "HTTP 503", 7.0, True),
+        ([TOKEN, response(500)], "zone FI: HTTP 500", None, False),
+        ([TOKEN, DeadlineExceeded("late")], "request failed: deadline", None, False),
     ],
 )
 def test_wattnet_errors(
     answers: list[HttpResponse | Exception],
     message: str,
     retry_after: float | None,
-    caplog: pytest.LogCaptureFixture,
+    stop: bool,
 ) -> None:
-    """Failures are provider errors, with the time to wait if given.
+    """Failures are provider errors; those of all zones stop the round.
 
     Args:
         answers: Answers of the client.
         message: Part of the error message.
         retry_after: Expected seconds to wait.
-        caplog: Pytest fixture.
+        stop: Whether the error ends the round.
     """
     wattnet, _ = provider(*answers)
     with pytest.raises(ProviderError, match=message) as info:
         wattnet.fetch("FI")
-    assert info.value.retry_after == retry_after
+    assert (info.value.retry_after, info.value.stop) == (retry_after, stop)
     assert SECRET not in str(info.value)
+
+
+@pytest.mark.usefixtures("credentials")
+def test_wattnet_accepts_any_token_lifetime() -> None:
+    """A lifetime beyond what a float can hold is capped, not an error."""
+    wattnet, _ = provider(
+        response(body={"access_token": "tok", "expires_in": 10**400}),
+        response(body=footprints()),
+    )
+    assert wattnet.fetch("FI").intensity == 75.5
 
 
 def test_wattnet_default_client_is_guarded(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -462,7 +506,7 @@ class FakeProvider:
 
     name = "fake"
 
-    def __init__(self, answers: dict[str, Reading | ProviderError]) -> None:
+    def __init__(self, answers: dict[str, Reading | Exception]) -> None:
         """Create the provider.
 
         Args:
@@ -482,11 +526,11 @@ class FakeProvider:
             Value.
 
         Raises:
-            ProviderError: The answer of the zone is an error.
+            Exception: The answer of the zone is an error.
         """
         self.fetched.append(zone)
         answer = self.answers[zone]
-        if isinstance(answer, ProviderError):
+        if isinstance(answer, Exception):
             raise answer
         return answer
 
@@ -552,6 +596,10 @@ def test_refresh_backs_off_and_respects_retry_after() -> None:
     fake.fetched.clear()
     assert intensities.refresh(fake, stop) == 1200
     assert fake.fetched == ["FI"]  # the round ended
+    fake.answers["FI"] = ProviderError("bad credentials", stop=True)
+    fake.fetched.clear()
+    assert intensities.refresh(fake, stop) == 900
+    assert fake.fetched == ["FI"]
     fake.answers["FI"] = Reading(2, T0, "fake")
     assert intensities.refresh(fake, stop) == 900
     fake.answers["FI"] = ProviderError("down")
@@ -579,8 +627,54 @@ def test_refresh_spaces_requests_and_stops() -> None:
     assert fake.fetched == []
 
 
+def test_refresh_resumes_at_the_zone_that_ended_a_round() -> None:
+    """With a rate limit below the number of zones, every zone has its turn."""
+    zones = [f"Z{i}" for i in range(5)]
+
+    class Limited(FakeProvider):
+        def fetch(self, zone: str) -> Reading:
+            if len(self.fetched) == 2:
+                raise ProviderError("slow down", stop=True)
+            return super().fetch(zone)
+
+    fake = Limited({zone: Reading(1, T0, "fake") for zone in zones})
+    intensities = cache(fake, zones)
+    seen = []
+    for _ in range(3):
+        fake.fetched.clear()
+        intensities.refresh(fake, threading.Event())
+        seen.append(list(fake.fetched))
+    assert seen == [["Z0", "Z1"], ["Z2", "Z3"], ["Z4", "Z0"]]
+
+
+def test_refresh_survives_unexpected_errors(caplog: pytest.LogCaptureFixture) -> None:
+    """An unexpected error fails its zone only; its text isn't logged.
+
+    Args:
+        caplog: Pytest fixture.
+    """
+    fake = FakeProvider({"FI": RuntimeError(SECRET), "CZ": Reading(1, T0, "fake")})
+    intensities = cache(fake, ["FI", "CZ"])
+    assert intensities.refresh(fake, threading.Event()) == 60
+    assert intensities.get("CZ") is not None
+    assert "RuntimeError" in caplog.text
+    assert SECRET not in caplog.text
+
+
+def test_value_from_the_future_is_replaced() -> None:
+    """A value dated after now doesn't keep out valid ones."""
+    later = datetime(2026, 12, 17, tzinfo=UTC)
+    fake = FakeProvider({"FI": Reading(1, later, "fake")})
+    intensities = cache(fake, ["FI"])
+    intensities.refresh(fake, threading.Event())
+    assert intensities.get("FI") is None
+    fake.answers["FI"] = Reading(70, T0, "fake")
+    intensities.refresh(fake, threading.Event())
+    assert intensities.get("FI") == Reading(70, T0, "fake")
+
+
 def test_thread_refreshes_until_closed() -> None:
-    """The thread refreshes repeatedly, keeps one per process, and stops."""
+    """The thread refreshes repeatedly, is the only one, and stops."""
     fetched = threading.Event()
 
     class Signalling(FakeProvider):
@@ -591,8 +685,7 @@ def test_thread_refreshes_until_closed() -> None:
             return reading
 
     fake = Signalling({"FI": Reading(70, T0, "fake")})
-    now = T0.timestamp()
-    intensities = LiveIntensities(lambda: fake, ["FI"], 0.01, 10800, clock=lambda: now)
+    intensities = LiveIntensities(lambda: fake, ["FI"], 0.01, 10800, clock=T0.timestamp)
     intensities.start()
     thread = intensities._thread
     intensities.start()
@@ -608,21 +701,80 @@ def test_thread_refreshes_until_closed() -> None:
     assert intensities._thread is thread
 
 
-def test_thread_restarts_after_fork(monkeypatch: pytest.MonkeyPatch) -> None:
-    """In a forked process (another PID), a new thread starts.
+def test_closed_cache_never_starts() -> None:
+    """A cache closed before its first start, or in a fork, stays closed."""
+    intensities = cache(FakeProvider({}), ["FI"])
+    intensities.close()
+    intensities.start()
+    assert intensities._thread is None
+    live._reset_after_fork()
+    intensities.start()
+    assert intensities._thread is None
+
+
+def test_thread_closed_during_start_delay_fetches_nothing() -> None:
+    """Closing before the first refresh sends no request."""
+    built: list[bool] = []
+
+    def factory() -> FakeProvider:
+        built.append(True)
+        return FakeProvider({})
+
+    intensities = LiveIntensities(factory, ["FI"], 900, 10800, start_delay=60)
+    intensities.start()
+    intensities.close()
+    thread = intensities._thread
+    assert thread is not None
+    thread.join(5)
+    assert not thread.is_alive()
+    assert built == []
+
+
+def test_failing_provider_factory_backs_off(caplog: pytest.LogCaptureFixture) -> None:
+    """A provider that can't be built is tried again after the backoff.
 
     Args:
-        monkeypatch: Pytest fixture.
+        caplog: Pytest fixture.
     """
+    waits: list[float] = []
+
+    class Stop(threading.Event):
+        def wait(self, timeout: float | None = None) -> bool:
+            waits.append(timeout or 0)
+            return len(waits) == 3
+
+    def factory() -> FakeProvider:
+        raise RuntimeError(SECRET)
+
+    LiveIntensities(factory, ["FI"], 900, 10800)._run(Stop())
+    assert waits[0] == 0
+    assert 60 <= waits[1] <= 66  # with jitter
+    assert 120 <= waits[2] <= 132
+    assert SECRET not in caplog.text
+
+
+@pytest.mark.filterwarnings("ignore:This process .* is multi-threaded")
+def test_thread_restarts_after_fork() -> None:
+    """In a forked process, a new thread starts, whatever locks were held."""
     fake = FakeProvider({"FI": Reading(70, T0, "fake")})
-    intensities = LiveIntensities(lambda: fake, ["FI"], 900, 10800)
+    intensities = LiveIntensities(
+        lambda: fake, ["FI"], 900, 10800, clock=T0.timestamp, start_delay=60
+    )
     intensities.start()
     first = intensities._thread
-    intensities.close()  # as if the parent stopped its own thread
-    monkeypatch.setattr(live.os, "getpid", lambda: -1)
-    intensities.start()
-    assert intensities._thread is not first
+    with intensities._lock:
+        pid = os.fork()
+        if pid == 0:  # pragma: no cover (coverage doesn't follow the child)
+            signal.alarm(5)  # ends a child that hangs
+            intensities.start()
+            second = intensities._thread
+            alive = second is not None and second is not first and second.is_alive()
+            os._exit(0 if alive and intensities.get("FI") is None else 1)
+    _, status = os.waitpid(pid, 0)
     intensities.close()
+    assert first is not None
+    first.join(5)
+    assert status == 0
 
 
 def test_from_config_uses_provider_factory(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -637,4 +789,5 @@ def test_from_config_uses_provider_factory(monkeypatch: pytest.MonkeyPatch) -> N
     intensities = LiveIntensities.from_config(config)
     assert (intensities.zones, intensities.refresh_interval) == (("FI",), 600)
     assert (intensities.max_age, intensities.request_interval) == (3600, 1.0)
+    assert 1 <= intensities.start_delay <= 5
     assert intensities._provider() is fake

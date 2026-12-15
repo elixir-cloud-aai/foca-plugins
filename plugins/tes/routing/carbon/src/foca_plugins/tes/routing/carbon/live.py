@@ -11,8 +11,8 @@ refreshes the configured zones in a daemon thread of each process and
 keeps the newest value of each zone in memory: routing reads that cache
 only and never waits on the network. The interface (`Provider`,
 `Reading`, `LiveIntensities`) knows nothing about routing, so that other
-components (e.g., footprint reports of a gateway) and other sources (e.g.,
-a self-hosted Wattnet, or ENTSO-E) can use it as well.
+components (e.g., footprint reports of a gateway) can use it, and other
+sources (e.g., ENTSO-E) can be added.
 
 Credentials come from environment variables or files (e.g., a mounted
 Kubernetes Secret), never from the settings, and are never logged.
@@ -20,15 +20,16 @@ Kubernetes Secret), never from the settings, and are never logged.
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import logging
-import math
 import os
 from pathlib import Path
+import random
 import threading
 import time
 from typing import Annotated, Any, Literal, Protocol
 from urllib.parse import urlencode
+import weakref
 
 from foca.utils.http import GuardedClient, HttpError, HttpResponse
 from pydantic import (
@@ -37,6 +38,7 @@ from pydantic import (
     Field,
     StringConstraints,
     field_validator,
+    model_validator,
 )
 
 logger = logging.getLogger(__name__)
@@ -45,7 +47,7 @@ MAX_INTENSITY = 5000.0
 """Largest carbon intensity accepted, in gCO2e/kWh."""
 
 ZONE_PATTERN = r"^[A-Z0-9][A-Z0-9_-]{0,31}$"
-"""Pattern of grid zones (after upper-casing), e.g., `FI` or `SE-SE3`."""
+"""Pattern of grid zones (after upper-casing), e.g., `FI` or `SE3`."""
 
 Zone = Annotated[str, StringConstraints(pattern=ZONE_PATTERN)]
 
@@ -61,6 +63,18 @@ each further failed round, up to the refresh interval."""
 
 TOKEN_MARGIN = 60.0
 """Seconds before its expiry that an access token is renewed."""
+
+CLOCK_MARGIN = 60.0
+"""Seconds before now that a query ends: Wattnet's Free level refuses times
+in the future, so this allows for a clock that is a little ahead."""
+
+START_DELAY = (1.0, 5.0)
+"""Range of the random wait before the first refresh of a process, in
+seconds: a process that only checks its plugins and closes them sends
+nothing, and processes that start together don't ask all at once."""
+
+JITTER = 0.1
+"""Largest random share added to the wait between refreshes."""
 
 ENV_NAME_PATTERN = r"^[A-Za-z_][A-Za-z0-9_]{0,127}$"
 """Pattern of the names of environment variables."""
@@ -104,17 +118,24 @@ class ProviderError(Exception):
     Attributes:
         retry_after: Seconds to wait before the next request, if the
             provider asked for it (e.g., `Retry-After` of a `429`).
+        stop: Whether the error concerns all zones (e.g., a rate limit or
+            bad credentials), so that asking for others now is pointless.
     """
 
-    def __init__(self, message: str, retry_after: float | None = None) -> None:
+    def __init__(
+        self, message: str, retry_after: float | None = None, *, stop: bool = False
+    ) -> None:
         """Create the error.
 
         Args:
             message: Description, without credentials.
-            retry_after: Seconds to wait before the next request, if known.
+            retry_after: Seconds to wait before the next request, if known;
+                implies `stop`.
+            stop: Whether the error concerns all zones.
         """
         super().__init__(message)
         self.retry_after = retry_after
+        self.stop = stop or retry_after is not None
 
 
 class Provider(Protocol):
@@ -185,9 +206,10 @@ class LiveConfig(BaseModel):
     Attributes:
         provider: Source of the values.
         zones: Grid zones to refresh, as named in the backends' label
-            `carbon.zone` (compared without regard to case).
+            `carbon.zone` (compared without regard to case), and as the
+            provider names them (Wattnet: e.g., `FI`, `SE3`).
         refresh_interval: Seconds between refreshes of all zones (Wattnet's
-            data come in 15-minute steps).
+            data come in 15-minute steps); at most `max_age`.
         max_age: Seconds after the time that a value refers to up to which
             it is used; older values give way to the static ones. Wattnet's
             newest values are typically about an hour old (ENTSO-E
@@ -202,7 +224,7 @@ class LiveConfig(BaseModel):
     provider: Literal["wattnet"] = "wattnet"
     zones: list[Zone] = Field(min_length=1, max_length=MAX_ZONES)
     refresh_interval: float = Field(default=900.0, ge=60, le=86400)
-    max_age: float = Field(default=10800.0, ge=900, le=604800)
+    max_age: float = Field(default=10800.0, ge=3600, le=86400)
     request_interval: float = Field(default=1.0, ge=0, le=60)
     wattnet: WattnetConfig = WattnetConfig()
 
@@ -229,6 +251,20 @@ class LiveConfig(BaseModel):
         if len(set(map(repr, normalized))) < len(normalized):
             raise ValueError("A zone is listed twice")
         return normalized
+
+    @model_validator(mode="after")
+    def _check_ages(self) -> "LiveConfig":
+        """Refuse values that expire before the next refresh.
+
+        Returns:
+            The settings.
+
+        Raises:
+            ValueError: `max_age` is below `refresh_interval`.
+        """
+        if self.max_age < self.refresh_interval:
+            raise ValueError("max_age must be at least refresh_interval")
+        return self
 
 
 def read_credential(env: str, file: str | None) -> str | None:
@@ -265,7 +301,7 @@ def _retry_after(response: HttpResponse) -> float | None:
         `MAX_RETRY_AFTER`, or `None`.
     """
     text = response.headers.get("retry-after", "").strip()
-    if not text.isdigit():
+    if not (text.isascii() and text.isdigit()):
         return None
     return min(float(text), MAX_RETRY_AFTER)
 
@@ -283,11 +319,9 @@ def _parse_time(text: object) -> datetime | None:
         return None
     try:
         parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except ValueError:
+        return None if parsed.tzinfo is None else parsed.astimezone(UTC)
+    except (ValueError, OverflowError):
         return None
-    if parsed.tzinfo is None:
-        return None
-    return parsed.astimezone(UTC)
 
 
 def _intensity(value: object) -> float | None:
@@ -302,23 +336,22 @@ def _intensity(value: object) -> float | None:
     """
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
-    number = float(value)
-    if not math.isfinite(number) or not 0 <= number <= MAX_INTENSITY:
-        return None
-    return number
+    # Compared before the conversion, which fails for huge integers
+    return float(value) if 0 <= value <= MAX_INTENSITY else None
 
 
-def parse_footprints(body: Any, zone: str, scope: str) -> Reading:
+def parse_footprints(body: Any, zone: str, scope: str, end: datetime) -> Reading:
     """Get the newest carbon intensity from an answer of `GET /footprints`.
 
     Points of series with `zone_status` `missing` are left out: their values
     are forecasts, not data. Points of `preview` series (some inputs
-    estimated) count. Malformed entries are skipped.
+    estimated) count. Malformed entries and points after `end` are skipped.
 
     Args:
         body: Parsed JSON of the answer.
         zone: Zone asked for.
         scope: Scope asked for.
+        end: End of the time range asked for.
 
     Returns:
         Newest value.
@@ -339,10 +372,11 @@ def parse_footprints(body: Any, zone: str, scope: str) -> Reading:
             continue
         series_list = footprint.get("series")
         for series in series_list if isinstance(series_list, list) else []:
-            if not isinstance(series, dict) or series.get("zone_status") not in {
+            # A tuple, as the status may be unhashable in a malformed answer
+            if not isinstance(series, dict) or series.get("zone_status") not in (
                 "complete",
                 "preview",
-            }:
+            ):
                 continue
             points = series.get("points")
             for point in points if isinstance(points, list) else []:
@@ -352,6 +386,7 @@ def parse_footprints(body: Any, zone: str, scope: str) -> Reading:
                 value = _intensity(point.get("value"))
                 if (
                     at is not None
+                    and at <= end
                     and value is not None
                     and (newest is None or at > newest[0])
                 ):
@@ -365,13 +400,17 @@ class WattnetProvider:
     """Carbon intensities from the Wattnet API.
 
     Gets an access token with the OAuth 2.0 client credentials grant and
-    reuses it until shortly before it expires; asks
-    `GET /footprints?zone=<zone>&footprint_type=carbon&scope=<scope>` for
-    the newest values of one zone at a time (as the Free level allows).
+    reuses it until shortly before it expires; asks `GET /footprints` for
+    the carbon footprint of one zone at a time (as the Free level allows).
+
+    It asks for a time range, not for the latest interval (the answer of
+    Wattnet without a range): that interval is a forecast as long as its
+    data haven't arrived, with older data before it.
 
     Attributes:
         name: Name of the source.
         config: Settings.
+        lookback: Seconds before now that a query starts.
     """
 
     name = "wattnet"
@@ -379,20 +418,27 @@ class WattnetProvider:
     def __init__(
         self,
         config: WattnetConfig,
+        lookback: float,
         client: GuardedClient | None = None,
         clock: Callable[[], float] = time.monotonic,
+        wall_clock: Callable[[], float] = time.time,
     ) -> None:
         """Create the provider.
 
         Args:
             config: Settings.
+            lookback: Seconds before now that a query starts (at most 7
+                days at the Free level).
             client: HTTP client; by default FOCA's guarded client (public
                 addresses and `https` only, no redirects).
             clock: Monotonic clock, for the expiry of tokens.
+            wall_clock: Wall clock (POSIX time), for the range of queries.
         """
         self.config = config
+        self.lookback = lookback
         self._client = client or GuardedClient(timeout=config.timeout)
         self._clock = clock
+        self._wall_clock = wall_clock
         self._token: str | None = None
         self._expires = 0.0
 
@@ -403,7 +449,8 @@ class WattnetProvider:
             Access token.
 
         Raises:
-            ProviderError: Credentials are missing or no token was issued.
+            ProviderError: Credentials are missing or no token was issued
+                (always with `stop`, as no zone can be asked without it).
         """
         if self._token is not None and self._clock() < self._expires:
             return self._token
@@ -411,7 +458,7 @@ class WattnetProvider:
         client_id = read_credential(config.client_id_env, config.client_id_file)
         secret = read_credential(config.client_secret_env, config.client_secret_file)
         if client_id is None or secret is None:
-            raise ProviderError("Wattnet client ID or secret is not set")
+            raise ProviderError("Wattnet client ID or secret is not set", stop=True)
         form = urlencode(
             {
                 "grant_type": "client_credentials",
@@ -422,6 +469,7 @@ class WattnetProvider:
         response = self._request(
             "POST",
             config.token_url,
+            stop=True,
             data=form,
             headers={
                 "Content-Type": "application/x-www-form-urlencoded",
@@ -432,15 +480,16 @@ class WattnetProvider:
             raise ProviderError(
                 f"Wattnet token request failed: HTTP {response.status}",
                 _retry_after(response),
+                stop=True,
             )
-        body = _json(response)
+        body = _json(response, stop=True)
         token = body.get("access_token") if isinstance(body, dict) else None
         lifetime = body.get("expires_in") if isinstance(body, dict) else None
         if not isinstance(token, str) or not token:
-            raise ProviderError("Wattnet token response has no access token")
+            raise ProviderError("Wattnet token response has no access token", stop=True)
         if isinstance(lifetime, bool) or not isinstance(lifetime, int | float):
             lifetime = 300.0
-        lifetime = min(max(float(lifetime), 0.0), 86400.0)
+        lifetime = float(min(max(lifetime, 0.0), 86400.0))
         self._token = token
         self._expires = self._clock() + max(lifetime - TOKEN_MARGIN, 0.0)
         return token
@@ -459,6 +508,8 @@ class WattnetProvider:
                 time to wait).
         """
         token = self._get_token()
+        end = datetime.fromtimestamp(int(self._wall_clock() - CLOCK_MARGIN), UTC)
+        start = end - timedelta(seconds=self.lookback)
         response = self._request(
             "GET",
             f"{self.config.api_url.rstrip('/')}/footprints",
@@ -466,6 +517,8 @@ class WattnetProvider:
                 "zone": zone,
                 "footprint_type": "carbon",
                 "scope": self.config.scope,
+                "start": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "end": end.strftime("%Y-%m-%dT%H:%M:%SZ"),
             },
             headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
         )
@@ -475,15 +528,19 @@ class WattnetProvider:
             raise ProviderError(
                 f"Wattnet footprints of zone {zone}: HTTP {response.status}",
                 _retry_after(response),
+                stop=response.status in (401, 429),
             )
-        return parse_footprints(_json(response), zone, self.config.scope)
+        return parse_footprints(_json(response), zone, self.config.scope, end)
 
-    def _request(self, method: str, url: str, **kwargs: Any) -> HttpResponse:
+    def _request(
+        self, method: str, url: str, *, stop: bool = False, **kwargs: Any
+    ) -> HttpResponse:
         """Send a request.
 
         Args:
             method: HTTP method.
             url: URL.
+            stop: Whether a failure concerns all zones.
             **kwargs: Other arguments of `GuardedClient.request()`.
 
         Returns:
@@ -495,18 +552,21 @@ class WattnetProvider:
         try:
             return self._client.request(method, url, **kwargs)
         except HttpError as error:
-            raise ProviderError(f"Wattnet request failed: {error.reason}") from None
+            raise ProviderError(
+                f"Wattnet request failed: {error.reason}", stop=stop
+            ) from None
 
     def close(self) -> None:
         """Close the HTTP client."""
         self._client.close()
 
 
-def _json(response: HttpResponse) -> Any:
+def _json(response: HttpResponse, *, stop: bool = False) -> Any:
     """Parse the body of a response as JSON.
 
     Args:
         response: Response.
+        stop: Whether a failure concerns all zones.
 
     Returns:
         Parsed body.
@@ -517,13 +577,26 @@ def _json(response: HttpResponse) -> Any:
     try:
         return response.json()
     except ValueError:
-        raise ProviderError("Wattnet response is not JSON") from None
+        raise ProviderError("Wattnet response is not JSON", stop=stop) from None
 
 
 PROVIDERS: dict[str, Callable[[LiveConfig], Provider]] = {
-    "wattnet": lambda config: WattnetProvider(config.wattnet),
+    "wattnet": lambda config: WattnetProvider(config.wattnet, config.max_age),
 }
 """Factories of the providers, by name (`LiveConfig.provider`)."""
+
+
+_INSTANCES: "weakref.WeakSet[LiveIntensities]" = weakref.WeakSet()
+"""Caches of this process, to reset after a fork."""
+
+
+def _reset_after_fork() -> None:
+    """Give the caches of a forked process locks and threads of their own."""
+    for instance in _INSTANCES:
+        instance._reset()
+
+
+os.register_at_fork(after_in_child=_reset_after_fork)
 
 
 class LiveIntensities:
@@ -540,6 +613,7 @@ class LiveIntensities:
         refresh_interval: Seconds between refreshes.
         max_age: Seconds after a value's time up to which it is used.
         request_interval: Least seconds between two requests.
+        start_delay: Seconds before the first refresh of a process.
     """
 
     def __init__(
@@ -550,6 +624,7 @@ class LiveIntensities:
         max_age: float,
         request_interval: float = 0.0,
         clock: Callable[[], float] = time.time,
+        start_delay: float = 0.0,
     ) -> None:
         """Create the cache; nothing is fetched before `start()`.
 
@@ -560,19 +635,31 @@ class LiveIntensities:
             max_age: Seconds after a value's time up to which it is used.
             request_interval: Least seconds between two requests.
             clock: Wall clock (POSIX time), for the age of values.
+            start_delay: Seconds before the first refresh of a process.
         """
         self.zones = tuple(zones)
         self.refresh_interval = refresh_interval
         self.max_age = max_age
         self.request_interval = request_interval
+        self.start_delay = start_delay
         self._provider = provider
         self._clock = clock
         self._readings: dict[str, Reading] = {}
+        self._closed = False
+        self._failed_rounds = 0
+        self._next = 0  # index of the zone that the next round starts with
+        self._reset()
+        _INSTANCES.add(self)
+
+    def _reset(self) -> None:
+        """Create the lock and the stop event, without a thread.
+
+        Also after a fork: threads don't survive it, and the lock may have
+        been held by one of them.
+        """
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
-        self._pid: int | None = None
-        self._failed_rounds = 0
 
     @classmethod
     def from_config(cls, config: LiveConfig) -> "LiveIntensities":
@@ -591,6 +678,7 @@ class LiveIntensities:
             config.refresh_interval,
             config.max_age,
             config.request_interval,
+            start_delay=random.uniform(*START_DELAY),  # noqa: S311 (no secret)
         )
 
     def get(self, zone: str) -> Reading | None:
@@ -611,18 +699,13 @@ class LiveIntensities:
         return reading if abs(age) <= self.max_age else None
 
     def start(self) -> None:
-        """Start the refreshing thread of this process, unless it runs."""
+        """Start the refreshing thread of this process, unless it runs.
+
+        Nothing happens after `close()`, also in processes forked later.
+        """
         with self._lock:
-            pid = os.getpid()
-            thread = self._thread
-            if thread is not None and thread.is_alive() and self._pid == pid:
+            if self._closed or (self._thread is not None and self._thread.is_alive()):
                 return
-            if self._pid != pid:
-                # after a fork: a fresh stop event, as the parent may set its own
-                self._stop = threading.Event()
-            if self._stop.is_set():
-                return  # closed
-            self._pid = pid
             self._thread = threading.Thread(
                 target=self._run,
                 args=(self._stop,),
@@ -633,6 +716,7 @@ class LiveIntensities:
 
     def close(self) -> None:
         """Stop the refreshing thread (it ends after its current request)."""
+        self._closed = True
         self._stop.set()
 
     def _run(self, stop: threading.Event) -> None:
@@ -641,20 +725,28 @@ class LiveIntensities:
         Args:
             stop: Event that stops the thread.
         """
-        provider = self._provider()
-        try:
-            while True:
+        provider: Provider | None = None
+        delay = self.start_delay
+        while not stop.wait(delay):
+            try:
+                provider = provider or self._provider()
+            except Exception as error:
+                # The type only: the text of unknown errors may hold secrets
+                logger.warning("Live carbon intensity: %s", type(error).__name__)
+                delay = self._backoff()
+            else:
                 delay = self.refresh(provider, stop)
-                if stop.wait(delay):
-                    break
-        finally:
+            delay *= 1 + random.uniform(0, JITTER)  # noqa: S311 (no secret)
+        if provider is not None:
             provider.close()
 
     def refresh(self, provider: Provider, stop: threading.Event) -> float:
         """Refresh all zones once.
 
-        A `Retry-After` of the provider ends the round (the next starts
-        after that time at the earliest); other errors skip their zone.
+        An error that concerns all zones (`ProviderError.stop`, e.g., a rate
+        limit) ends the round, and the next one starts with the zone that
+        was refused, so that every zone has its turn. Other errors skip
+        their zone.
 
         Args:
             provider: Provider.
@@ -665,30 +757,58 @@ class LiveIntensities:
         """
         failed = False
         retry_after = 0.0
-        for index, zone in enumerate(self.zones):
-            if index and self.request_interval and stop.wait(self.request_interval):
+        first = self._next
+        for count in range(len(self.zones)):
+            if count and self.request_interval and stop.wait(self.request_interval):
                 break
             if stop.is_set():
                 break
+            index = (first + count) % len(self.zones)
+            zone = self.zones[index]
             try:
-                reading = provider.fetch(zone)
+                self._store(zone, provider.fetch(zone))
             except ProviderError as error:
                 logger.warning("Live carbon intensity of zone %s: %s", zone, error)
                 failed = True
-                if error.retry_after is not None:
-                    retry_after = error.retry_after
+                if error.stop:
+                    self._next = index
+                    retry_after = error.retry_after or 0.0
                     break
-                continue
-            with self._lock:
-                known = self._readings.get(zone)
-                if known is None or reading.time >= known.time:
-                    self._readings[zone] = reading
-        if not failed:
-            self._failed_rounds = 0
-            return self.refresh_interval
+            except Exception as error:
+                # The type only: the text of unknown errors may hold secrets
+                logger.warning(
+                    "Live carbon intensity of zone %s: %s", zone, type(error).__name__
+                )
+                failed = True
+        if failed:
+            return max(self._backoff(), retry_after)
+        self._failed_rounds = 0
+        return self.refresh_interval
+
+    def _store(self, zone: str, reading: Reading) -> None:
+        """Keep a value, unless a newer one is known.
+
+        Args:
+            zone: Zone.
+            reading: Its value.
+        """
+        with self._lock:
+            known = self._readings.get(zone)
+            if (
+                known is None
+                or reading.time >= known.time
+                or known.time.timestamp() > self._clock()  # wrong: in the future
+            ):
+                self._readings[zone] = reading
+
+    def _backoff(self) -> float:
+        """Count a failed round.
+
+        Returns:
+            Seconds to wait before the next round.
+        """
         self._failed_rounds += 1
-        backoff = min(
+        return min(
             BACKOFF_BASE * 2 ** min(self._failed_rounds - 1, 16),
             self.refresh_interval,
         )
-        return max(backoff, retry_after)
