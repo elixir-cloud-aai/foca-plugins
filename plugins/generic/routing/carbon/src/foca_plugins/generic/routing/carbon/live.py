@@ -1,0 +1,695 @@
+"""Live carbon intensity of grid zones, shared by the carbon routing plugins.
+
+A copy of this module is in each carbon routing plugin
+(`generic.routing.carbon`, `tes.routing.carbon`); the copies are identical
+(`tests/test_shared_modules.py` of the repository checks it), so change
+all of them together.
+
+A provider fetches the current carbon intensity of a grid zone from a data
+source; the first is Wattnet (https://wattnet.eu). `LiveIntensities`
+refreshes the configured zones in a daemon thread of each process and
+keeps the newest value of each zone in memory: routing reads that cache
+only and never waits on the network. The interface (`Provider`,
+`Reading`, `LiveIntensities`) knows nothing about routing, so that other
+components (e.g., footprint reports of a gateway) and other sources (e.g.,
+a self-hosted Wattnet, or ENTSO-E) can use it as well.
+
+Credentials come from environment variables or files (e.g., a mounted
+Kubernetes Secret), never from the settings, and are never logged.
+"""
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+import logging
+import math
+import os
+from pathlib import Path
+import threading
+import time
+from typing import Annotated, Any, Literal, Protocol
+from urllib.parse import urlencode
+
+from foca.utils.http import GuardedClient, HttpError, HttpResponse
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+)
+
+logger = logging.getLogger(__name__)
+
+MAX_INTENSITY = 5000.0
+"""Largest carbon intensity accepted, in gCO2e/kWh."""
+
+ZONE_PATTERN = r"^[A-Z0-9][A-Z0-9_-]{0,31}$"
+"""Pattern of grid zones (after upper-casing), e.g., `FI` or `SE-SE3`."""
+
+Zone = Annotated[str, StringConstraints(pattern=ZONE_PATTERN)]
+
+MAX_ZONES = 32
+"""Most zones that a process refreshes."""
+
+MAX_RETRY_AFTER = 3600.0
+"""Longest wait that a provider's `Retry-After` may ask for, in seconds."""
+
+BACKOFF_BASE = 60.0
+"""Wait after the first failed refresh round, in seconds; it doubles with
+each further failed round, up to the refresh interval."""
+
+TOKEN_MARGIN = 60.0
+"""Seconds before its expiry that an access token is renewed."""
+
+ENV_NAME_PATTERN = r"^[A-Za-z_][A-Za-z0-9_]{0,127}$"
+"""Pattern of the names of environment variables."""
+
+EnvName = Annotated[str, StringConstraints(pattern=ENV_NAME_PATTERN)]
+
+HttpsUrl = Annotated[str, StringConstraints(pattern=r"^https://[^\s]+$")]
+
+
+def normalize_zone(zone: str) -> str:
+    """Normalize a grid zone for comparison.
+
+    Args:
+        zone: Grid zone, as written in the settings or a label.
+
+    Returns:
+        The zone, stripped and upper-cased.
+    """
+    return zone.strip().upper()
+
+
+@dataclass(frozen=True)
+class Reading:
+    """Carbon intensity of a grid zone at a time.
+
+    Attributes:
+        intensity: Carbon intensity, in gCO2e/kWh.
+        time: Time that the value refers to (UTC; for Wattnet, the start of
+            a 15-minute interval), not when it was fetched.
+        source: Name of the provider, e.g., `wattnet`.
+    """
+
+    intensity: float
+    time: datetime
+    source: str
+
+
+class ProviderError(Exception):
+    """A provider couldn't get a value.
+
+    Attributes:
+        retry_after: Seconds to wait before the next request, if the
+            provider asked for it (e.g., `Retry-After` of a `429`).
+    """
+
+    def __init__(self, message: str, retry_after: float | None = None) -> None:
+        """Create the error.
+
+        Args:
+            message: Description, without credentials.
+            retry_after: Seconds to wait before the next request, if known.
+        """
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+class Provider(Protocol):
+    """Source of live carbon intensities.
+
+    Attributes:
+        name: Name of the source, recorded with each value.
+    """
+
+    name: str
+
+    def fetch(self, zone: str) -> Reading:
+        """Get the newest carbon intensity of a zone; may block.
+
+        Args:
+            zone: Normalized grid zone.
+
+        Returns:
+            Newest value.
+
+        Raises:
+            ProviderError: No value could be got.
+        """
+        ...  # pragma: no cover
+
+    def close(self) -> None:
+        """Release resources."""
+        ...  # pragma: no cover
+
+
+class WattnetConfig(BaseModel):
+    """Settings of the Wattnet provider.
+
+    Attributes:
+        api_url: Base URL of the Wattnet API (version 1).
+        token_url: Token endpoint of Wattnet's OAuth 2.0 server (client
+            credentials grant).
+        scope: Scope of the carbon footprint: `life-cycle` (Wattnet's
+            default) or `operational` (direct emissions only).
+        client_id_env: Environment variable with the client ID.
+        client_secret_env: Environment variable with the client secret.
+        client_id_file: File with the client ID (e.g., of a mounted
+            Secret); takes precedence over `client_id_env`.
+        client_secret_file: File with the client secret; takes precedence
+            over `client_secret_env`.
+        timeout: Seconds per request.
+    """
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    api_url: HttpsUrl = "https://api.wattnet.eu/v1"
+    # A URL, not a password
+    token_url: HttpsUrl = (
+        "https://auth.wattnet.eu/realms/wattnet/protocol/openid-connect/token"  # noqa: S105
+    )
+    scope: Literal["life-cycle", "operational"] = "life-cycle"
+    client_id_env: EnvName = "WATTNET_CLIENT_ID"
+    # The name of the variable, not its value
+    client_secret_env: EnvName = "WATTNET_CLIENT_SECRET"  # noqa: S105
+    client_id_file: str | None = Field(default=None, min_length=1)
+    client_secret_file: str | None = Field(default=None, min_length=1)
+    timeout: float = Field(default=10.0, gt=0, le=60)
+
+
+class LiveConfig(BaseModel):
+    """Settings of live carbon intensities.
+
+    Attributes:
+        provider: Source of the values.
+        zones: Grid zones to refresh, as named in the backends' label
+            `carbon.zone` (compared without regard to case).
+        refresh_interval: Seconds between refreshes of all zones (Wattnet's
+            data come in 15-minute steps).
+        max_age: Seconds after the time that a value refers to up to which
+            it is used; older values give way to the static ones. Wattnet's
+            newest values are typically about an hour old (ENTSO-E
+            publishes about an hour after real time).
+        request_interval: Least seconds between two requests of a refresh,
+            to stay below the provider's rate limits.
+        wattnet: Settings of the Wattnet provider.
+    """
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    provider: Literal["wattnet"] = "wattnet"
+    zones: list[Zone] = Field(min_length=1, max_length=MAX_ZONES)
+    refresh_interval: float = Field(default=900.0, ge=60, le=86400)
+    max_age: float = Field(default=10800.0, ge=900, le=604800)
+    request_interval: float = Field(default=1.0, ge=0, le=60)
+    wattnet: WattnetConfig = WattnetConfig()
+
+    @field_validator("zones", mode="before")
+    @classmethod
+    def _normalize_zones(cls, value: object) -> object:
+        """Upper-case and strip the zones; refuse zones listed twice.
+
+        Args:
+            value: Zones, before validation.
+
+        Returns:
+            The normalized zones (values of other types are left to the
+            validation of the field).
+
+        Raises:
+            ValueError: Two zones are the same apart from case or spaces.
+        """
+        if not isinstance(value, list):
+            return value
+        normalized = [
+            normalize_zone(zone) if isinstance(zone, str) else zone for zone in value
+        ]
+        if len(set(map(repr, normalized))) < len(normalized):
+            raise ValueError("A zone is listed twice")
+        return normalized
+
+
+def read_credential(env: str, file: str | None) -> str | None:
+    """Read a credential from a file or an environment variable.
+
+    Args:
+        env: Name of the environment variable.
+        file: Path of the file, if any; takes precedence.
+
+    Returns:
+        The credential, stripped, or `None` if it is not set or empty, or
+        the file can't be read (logged without its content).
+    """
+    if file is not None:
+        try:
+            value = Path(file).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as error:
+            logger.warning(
+                "Credential file %r can't be read: %s", file, type(error).__name__
+            )
+            return None
+    else:
+        value = os.environ.get(env, "")
+    return value.strip() or None
+
+
+def _retry_after(response: HttpResponse) -> float | None:
+    """Get the seconds that a response asks to wait.
+
+    Args:
+        response: Response.
+
+    Returns:
+        Seconds of `Retry-After` (seconds only, not HTTP dates), at most
+        `MAX_RETRY_AFTER`, or `None`.
+    """
+    text = response.headers.get("retry-after", "").strip()
+    if not text.isdigit():
+        return None
+    return min(float(text), MAX_RETRY_AFTER)
+
+
+def _parse_time(text: object) -> datetime | None:
+    """Parse a timestamp of Wattnet.
+
+    Args:
+        text: Timestamp, e.g., `2026-07-13T00:15:00Z`.
+
+    Returns:
+        The time in UTC, or `None` if it is no timestamp with time zone.
+    """
+    if not isinstance(text, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(UTC)
+
+
+def _intensity(value: object) -> float | None:
+    """Check a carbon intensity of Wattnet.
+
+    Args:
+        value: Value, as in the response.
+
+    Returns:
+        The value, or `None` if it is no finite number from 0 to
+        `MAX_INTENSITY`.
+    """
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    number = float(value)
+    if not math.isfinite(number) or not 0 <= number <= MAX_INTENSITY:
+        return None
+    return number
+
+
+def parse_footprints(body: Any, zone: str, scope: str) -> Reading:
+    """Get the newest carbon intensity from an answer of `GET /footprints`.
+
+    Points of series with `zone_status` `missing` are left out: their values
+    are forecasts, not data. Points of `preview` series (some inputs
+    estimated) count. Malformed entries are skipped.
+
+    Args:
+        body: Parsed JSON of the answer.
+        zone: Zone asked for.
+        scope: Scope asked for.
+
+    Returns:
+        Newest value.
+
+    Raises:
+        ProviderError: The answer has no valid value for the zone.
+    """
+    newest: tuple[datetime, float] | None = None
+    footprints = body if isinstance(body, list) else []
+    for footprint in footprints:
+        if not isinstance(footprint, dict) or not (
+            footprint.get("footprint_type") == "carbon"
+            and footprint.get("unit") == "gCO2/kWh"
+            and footprint.get("scope") == scope
+            and isinstance(footprint.get("zone"), str)
+            and normalize_zone(footprint["zone"]) == zone
+        ):
+            continue
+        series_list = footprint.get("series")
+        for series in series_list if isinstance(series_list, list) else []:
+            if not isinstance(series, dict) or series.get("zone_status") not in {
+                "complete",
+                "preview",
+            }:
+                continue
+            points = series.get("points")
+            for point in points if isinstance(points, list) else []:
+                if not isinstance(point, dict):
+                    continue
+                at = _parse_time(point.get("timestamp"))
+                value = _intensity(point.get("value"))
+                if (
+                    at is not None
+                    and value is not None
+                    and (newest is None or at > newest[0])
+                ):
+                    newest = (at, value)
+    if newest is None:
+        raise ProviderError(f"No current carbon intensity of zone {zone}")
+    return Reading(intensity=newest[1], time=newest[0], source=WattnetProvider.name)
+
+
+class WattnetProvider:
+    """Carbon intensities from the Wattnet API.
+
+    Gets an access token with the OAuth 2.0 client credentials grant and
+    reuses it until shortly before it expires; asks
+    `GET /footprints?zone=<zone>&footprint_type=carbon&scope=<scope>` for
+    the newest values of one zone at a time (as the Free level allows).
+
+    Attributes:
+        name: Name of the source.
+        config: Settings.
+    """
+
+    name = "wattnet"
+
+    def __init__(
+        self,
+        config: WattnetConfig,
+        client: GuardedClient | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        """Create the provider.
+
+        Args:
+            config: Settings.
+            client: HTTP client; by default FOCA's guarded client (public
+                addresses and `https` only, no redirects).
+            clock: Monotonic clock, for the expiry of tokens.
+        """
+        self.config = config
+        self._client = client or GuardedClient(timeout=config.timeout)
+        self._clock = clock
+        self._token: str | None = None
+        self._expires = 0.0
+
+    def _get_token(self) -> str:
+        """Get a valid access token, from the cache or the token endpoint.
+
+        Returns:
+            Access token.
+
+        Raises:
+            ProviderError: Credentials are missing or no token was issued.
+        """
+        if self._token is not None and self._clock() < self._expires:
+            return self._token
+        config = self.config
+        client_id = read_credential(config.client_id_env, config.client_id_file)
+        secret = read_credential(config.client_secret_env, config.client_secret_file)
+        if client_id is None or secret is None:
+            raise ProviderError("Wattnet client ID or secret is not set")
+        form = urlencode(
+            {
+                "grant_type": "client_credentials",
+                "client_id": client_id,
+                "client_secret": secret,
+            }
+        )
+        response = self._request(
+            "POST",
+            config.token_url,
+            data=form,
+            headers={
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Accept": "application/json",
+            },
+        )
+        if response.status != 200:
+            raise ProviderError(
+                f"Wattnet token request failed: HTTP {response.status}",
+                _retry_after(response),
+            )
+        body = _json(response)
+        token = body.get("access_token") if isinstance(body, dict) else None
+        lifetime = body.get("expires_in") if isinstance(body, dict) else None
+        if not isinstance(token, str) or not token:
+            raise ProviderError("Wattnet token response has no access token")
+        if isinstance(lifetime, bool) or not isinstance(lifetime, int | float):
+            lifetime = 300.0
+        lifetime = min(max(float(lifetime), 0.0), 86400.0)
+        self._token = token
+        self._expires = self._clock() + max(lifetime - TOKEN_MARGIN, 0.0)
+        return token
+
+    def fetch(self, zone: str) -> Reading:
+        """Get the newest carbon intensity of a zone.
+
+        Args:
+            zone: Normalized grid zone.
+
+        Returns:
+            Newest value.
+
+        Raises:
+            ProviderError: No value could be got (also on `429`, with the
+                time to wait).
+        """
+        token = self._get_token()
+        response = self._request(
+            "GET",
+            f"{self.config.api_url.rstrip('/')}/footprints",
+            params={
+                "zone": zone,
+                "footprint_type": "carbon",
+                "scope": self.config.scope,
+            },
+            headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+        )
+        if response.status == 401:
+            self._token = None  # expired or revoked: a new one next time
+        if response.status != 200:
+            raise ProviderError(
+                f"Wattnet footprints of zone {zone}: HTTP {response.status}",
+                _retry_after(response),
+            )
+        return parse_footprints(_json(response), zone, self.config.scope)
+
+    def _request(self, method: str, url: str, **kwargs: Any) -> HttpResponse:
+        """Send a request.
+
+        Args:
+            method: HTTP method.
+            url: URL.
+            **kwargs: Other arguments of `GuardedClient.request()`.
+
+        Returns:
+            Response.
+
+        Raises:
+            ProviderError: The request failed (e.g., a timeout).
+        """
+        try:
+            return self._client.request(method, url, **kwargs)
+        except HttpError as error:
+            raise ProviderError(f"Wattnet request failed: {error.reason}") from None
+
+    def close(self) -> None:
+        """Close the HTTP client."""
+        self._client.close()
+
+
+def _json(response: HttpResponse) -> Any:
+    """Parse the body of a response as JSON.
+
+    Args:
+        response: Response.
+
+    Returns:
+        Parsed body.
+
+    Raises:
+        ProviderError: The body is no JSON.
+    """
+    try:
+        return response.json()
+    except ValueError:
+        raise ProviderError("Wattnet response is not JSON") from None
+
+
+PROVIDERS: dict[str, Callable[[LiveConfig], Provider]] = {
+    "wattnet": lambda config: WattnetProvider(config.wattnet),
+}
+"""Factories of the providers, by name (`LiveConfig.provider`)."""
+
+
+class LiveIntensities:
+    """Newest carbon intensities of zones, refreshed in the background.
+
+    A daemon thread of each process refreshes all zones every
+    `refresh_interval` (after failures sooner, with backoff, but never
+    before a provider's `Retry-After`); `get()` reads the cache only.
+    The thread starts with `start()`, and again after a fork (threads
+    don't survive it), so callers may call `start()` before each use.
+
+    Attributes:
+        zones: Zones refreshed.
+        refresh_interval: Seconds between refreshes.
+        max_age: Seconds after a value's time up to which it is used.
+        request_interval: Least seconds between two requests.
+    """
+
+    def __init__(
+        self,
+        provider: Callable[[], Provider],
+        zones: Sequence[str],
+        refresh_interval: float,
+        max_age: float,
+        request_interval: float = 0.0,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        """Create the cache; nothing is fetched before `start()`.
+
+        Args:
+            provider: Factory of the provider, called in the thread.
+            zones: Normalized zones to refresh.
+            refresh_interval: Seconds between refreshes.
+            max_age: Seconds after a value's time up to which it is used.
+            request_interval: Least seconds between two requests.
+            clock: Wall clock (POSIX time), for the age of values.
+        """
+        self.zones = tuple(zones)
+        self.refresh_interval = refresh_interval
+        self.max_age = max_age
+        self.request_interval = request_interval
+        self._provider = provider
+        self._clock = clock
+        self._readings: dict[str, Reading] = {}
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._pid: int | None = None
+        self._failed_rounds = 0
+
+    @classmethod
+    def from_config(cls, config: LiveConfig) -> "LiveIntensities":
+        """Create the cache from settings.
+
+        Args:
+            config: Settings.
+
+        Returns:
+            Cache, not started.
+        """
+        factory = PROVIDERS[config.provider]
+        return cls(
+            lambda: factory(config),
+            config.zones,
+            config.refresh_interval,
+            config.max_age,
+            config.request_interval,
+        )
+
+    def get(self, zone: str) -> Reading | None:
+        """Get the newest value of a zone, if it is recent enough.
+
+        Args:
+            zone: Normalized zone.
+
+        Returns:
+            Value, or `None` if there is none of at most `max_age` (also
+            for values dated in the future by more than `max_age`).
+        """
+        with self._lock:
+            reading = self._readings.get(zone)
+        if reading is None:
+            return None
+        age = self._clock() - reading.time.timestamp()
+        return reading if abs(age) <= self.max_age else None
+
+    def start(self) -> None:
+        """Start the refreshing thread of this process, unless it runs."""
+        with self._lock:
+            pid = os.getpid()
+            thread = self._thread
+            if thread is not None and thread.is_alive() and self._pid == pid:
+                return
+            if self._pid != pid:
+                # after a fork: a fresh stop event, as the parent may set its own
+                self._stop = threading.Event()
+            if self._stop.is_set():
+                return  # closed
+            self._pid = pid
+            self._thread = threading.Thread(
+                target=self._run,
+                args=(self._stop,),
+                name="carbon-live-intensities",
+                daemon=True,
+            )
+            self._thread.start()
+
+    def close(self) -> None:
+        """Stop the refreshing thread (it ends after its current request)."""
+        self._stop.set()
+
+    def _run(self, stop: threading.Event) -> None:
+        """Refresh the zones until stopped (in the thread).
+
+        Args:
+            stop: Event that stops the thread.
+        """
+        provider = self._provider()
+        try:
+            while True:
+                delay = self.refresh(provider, stop)
+                if stop.wait(delay):
+                    break
+        finally:
+            provider.close()
+
+    def refresh(self, provider: Provider, stop: threading.Event) -> float:
+        """Refresh all zones once.
+
+        A `Retry-After` of the provider ends the round (the next starts
+        after that time at the earliest); other errors skip their zone.
+
+        Args:
+            provider: Provider.
+            stop: Event that stops the refresh between requests.
+
+        Returns:
+            Seconds to wait before the next round.
+        """
+        failed = False
+        retry_after = 0.0
+        for index, zone in enumerate(self.zones):
+            if index and self.request_interval and stop.wait(self.request_interval):
+                break
+            if stop.is_set():
+                break
+            try:
+                reading = provider.fetch(zone)
+            except ProviderError as error:
+                logger.warning("Live carbon intensity of zone %s: %s", zone, error)
+                failed = True
+                if error.retry_after is not None:
+                    retry_after = error.retry_after
+                    break
+                continue
+            with self._lock:
+                known = self._readings.get(zone)
+                if known is None or reading.time >= known.time:
+                    self._readings[zone] = reading
+        if not failed:
+            self._failed_rounds = 0
+            return self.refresh_interval
+        self._failed_rounds += 1
+        backoff = min(
+            BACKOFF_BASE * 2 ** min(self._failed_rounds - 1, 16),
+            self.refresh_interval,
+        )
+        return max(backoff, retry_after)
