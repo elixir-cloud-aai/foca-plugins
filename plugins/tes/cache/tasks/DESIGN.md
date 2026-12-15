@@ -236,8 +236,8 @@ In FOCA's plugin store (`ctx.store`): the gateway's database when it has
 one (shared by processes and replicas), otherwise per process. Entries:
 
 - per owner and key, the identifiers of up to `entry_tasks` tasks at the
-  gateway and of the backends that accepted them, with the URLs that each
-  read by lineage and their writers (`reads`), newest first, with a TTL
+  gateway and of the backends that accepted them, with the number of
+  files that each read by lineage (`reads`), newest first, with a TTL
   (`cache_ttl`, default 7 days);
 - per file that a task read by lineage, hashes of its URL and the URL's
   prefixes, and its writer's identifier;
