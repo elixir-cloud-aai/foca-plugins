@@ -47,9 +47,10 @@ The design, its limits and how to show the savings are in
    Inputs are identified by:
    - inline `content`: its SHA-256;
    - a URL that matches a pattern of `immutable_urls`: the URL (never
-     URLs with dot segments in their path, user information, or,
-     anywhere, backslashes or percent-encoded dots, slashes, backslashes
-     or percent signs);
+     URLs with dot segments in their path (also with path parameters,
+     `..;x`), user information, or, anywhere, backslashes, control
+     characters, whitespace, or percent-encoded dots, slashes,
+     backslashes or percent signs);
    - **lineage** (files only; `lineage`, off by default): an output URL
      of an earlier task of the same owner through the plugin that is
      `COMPLETE` (read from the gateway, at most `max_lineage_checks`
@@ -191,7 +192,10 @@ trusted:
 - **`lineage`**: that nothing but tasks through the gateway writes the
   URLs that tasks write: no uploads, no tasks sent to backends directly,
   no other writers with access to the storage, no deletion and
-  recreation. The plugin sees only the writes of tasks through the
+  recreation. Also that the plugin's step runs for every task that the
+  gateway accepts: in every pipeline and preset that clients can choose
+  (for example, in `plugins.client_pipelines.prepend`), not skipped by
+  `on_failure: skip` or a timeout in its `response` phase. The plugin sees only the writes of tasks through the
   gateway. Writes in the gaps listed under "Lineage" below are not seen
   either.
 - **`unique_output_urls`**: the operator's word that every task writes
@@ -200,9 +204,11 @@ trusted:
   holds (executors, input identities, output paths, volumes); tasks that
   read the network, the clock or random sources, or whose outputs depend
   on resources, must not be cached (`reuse: false`).
-- **Copy time**: an earlier output rewritten after the lookup checked it,
-  while the copy task waits or runs, is copied as it is then; with
-  `lineage`, a later lookup no longer reuses that copy.
+- **Read time**: a URL read by lineage (an input with a lineage
+  identity, or an earlier output that a copy task copies) that is
+  rewritten after the check, while the task waits or runs, is read as it
+  is then; with `lineage`, later lookups no longer reuse that task, and
+  its outputs give no lineage.
 - **The gateway**: that its `GET /tasks/{id}` answers only for the
   caller's own tasks, with their true state and outputs.
 
@@ -326,7 +332,7 @@ fails. Pin `copy_image` by digest in production.
 | `max_inputs` | integer | `64` | Most inputs of a cached task (1 to 1024) |
 | `immutable_urls` | list of regular expressions | `[]` | Input URLs whose content never changes, as the operator vouches (whole match; never URLs with dot segments in their path, user information, backslashes, or percent-encoded dots, slashes, backslashes or percent signs) |
 | `probe_etags` | boolean | `false` | Identify `https` file inputs by a strong `ETag` (`HEAD` request) |
-| `lineage` | boolean | `false` | Identify inputs by the earlier tasks that wrote them, and check at hits that earlier outputs weren't rewritten; turn it on only if nothing but tasks through the gateway writes the URLs that tasks write (see [Trust assumptions](#trust-assumptions)) |
+| `lineage` | boolean | `false` | Identify inputs by the earlier tasks that wrote them, and check at hits that earlier outputs weren't rewritten; turn it on only if nothing but tasks through the gateway writes the URLs that tasks write (see [Trust assumptions](#trust-assumptions)); while it is off, writes revoke earlier lineage |
 | `unique_output_urls` | boolean | `false` | Assert that every task writes output URLs of its own, which nothing rewrites: allows hits without `lineage` |
 | `max_lineage_checks` | integer | `4` | Most earlier tasks read from the gateway per phase to check lineage (0 to 64); beyond, inputs have no lineage identity and outputs' records are contested |
 | `mutable_image_tags` | list of strings | `["latest"]` | Image tags that are not cached |
@@ -355,8 +361,10 @@ the operator set `plugins.defaults.store.key_secret`) of the owner's
 identity and of the cache key or URL:
 
 - per owner and cache key: identifiers of the owner's tasks at the
-  gateway and of the backends that accepted them, and for copy tasks the
-  identifier of the task they reuse, its backend and its core-seconds;
+  gateway and of the backends that accepted them, the URLs that each read
+  by lineage with the identifiers of their writers, and for copy tasks
+  the identifier of the task they reuse, its backend and its
+  core-seconds;
 - with `lineage`, per output URL of every accepted task (of all
   callers), keyed by a hash of the URL: the identifier of the task that
   wrote it last, its cache key, and hashes of its owner and output path,

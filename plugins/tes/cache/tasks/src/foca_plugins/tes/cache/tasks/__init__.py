@@ -258,8 +258,9 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
     )
     data_stored = (
         "Identifiers of the caller's tasks at the gateway and of the backends"
-        " that accepted them, by a hash of the caller's identity and of the"
-        " task's cache key, for up to 'cache_ttl'",
+        " that accepted them, with the URLs that each read by lineage and"
+        " their writers' identifiers, by a hash of the caller's identity and"
+        " of the task's cache key, for up to 'cache_ttl'",
         "Per output URL of every accepted task (of all callers), by a hash of"
         " the URL: the last writer's task identifier, cache key, and hashes"
         " of its owner and output path; markers of URLs that directory"
@@ -354,6 +355,7 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         task.update(copy)
         ctx.state["source"] = source
         ctx.state["copied"] = item["id"]
+        ctx.state["reads"] = [[source["url"], item["id"]] for source in copy["inputs"]]
         ctx.record("cache", "hit")
         if isinstance(backend, str):
             ctx.state["source_backend"] = backend
@@ -408,6 +410,12 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
                 outputs = _written(original) if isinstance(original, Mapping) else []
             writer = tuple(owner) if owner is not None else _owner(ctx.principal)
             self._record_writes(store, writer, key, task_id, outputs, ctx)
+        elif _written(ctx.original if isinstance(ctx.original, Mapping) else {}):
+            # unseen writes: lineage recorded before can't hold once it is on
+            try:
+                store.delete(store.key_for(GENERATION_KEY))
+            except StoreError:
+                ctx.record("store_error", True)
         if owner is None or key is None or not isinstance(task_id, str) or not task_id:
             return
         try:
@@ -468,10 +476,20 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         is_file = (item.get("type") or "FILE") == "FILE"
         if self.settings.lineage and store is not None and is_file:
             try:
-                record = self._lineage(store, self._owner_hash(store, owner), url, ctx)
+                own = self._owner_hash(store, owner)
+                record = self._lineage(store, own, url, ctx)
+                writer = (
+                    None if record is None else self._writer_item(store, owner, record)
+                )
+                holds = writer is not None and self._holds(store, own, writer, ctx)
             except StoreError:
-                record = None
-            if record is not None and self._task_state(record.task, ctx) == "complete":
+                record, holds = None, False
+            if (
+                record is not None
+                and holds
+                and self._task_state(record.task, ctx) == "complete"
+            ):
+                ctx.state.setdefault("reads", []).append([url, record.task])
                 return f"lineage:{record.key}:{record.path}"
         # the `ETag` of a directory URL says nothing about the files below
         if self.settings.probe_etags and is_file and url.startswith("https://"):
@@ -723,8 +741,8 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
                     ):
                         holds = False
                         break
-                if holds and "source" in item:
-                    holds = self._copied(store, own, key, earlier, item, ctx)
+                if holds:
+                    holds = self._holds(store, own, item, ctx)
             except StoreError:
                 ctx.record("reason", "store_error")
                 return None
@@ -734,48 +752,67 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
                 return None
         return earlier, item, copy
 
-    def _copied(
-        self,
-        store: Store,
-        own: str,
-        key: str,
-        earlier: Mapping[str, Any],
-        item: Mapping[str, Any],
-        ctx: Context,
+    def _holds(
+        self, store: Store, own: str, item: Mapping[str, Any], ctx: Context
     ) -> bool:
-        """Tell whether a copy task copied what the task it reused wrote.
+        """Tell whether what a task read by lineage is still unchanged.
 
-        The copy's inputs (the outputs of the task it reused, `copied`)
-        must still have that task's lineage: a rewrite since, also one
-        while the copy waited to run, makes the copy's outputs unknown.
+        A task's item keeps the URLs that it read by lineage, with their
+        writers (`reads`; for a copy task, the outputs it copied). Each
+        must still have the lineage of that writer: a rewrite since, also
+        one while the task waited to read, makes its outputs unknown.
 
         Args:
             store: Plugin store.
             own: Hash of the owner.
-            key: Cache key.
-            earlier: The complete copy task, as the gateway serves it.
-            item: Its item of the entry.
+            item: The task's item of its entry.
             ctx: Context of the call.
 
         Returns:
-            Whether every input of the copy still has the lineage of the
-            task it reused; `False` if that task isn't known.
+            Whether every URL still has the lineage of its writer; `False`
+            for copy tasks without `reads`, or invalid `reads`.
 
         Raises:
             StoreError: The store failed.
         """
-        copied = item.get("copied")
-        inputs = earlier.get("inputs")
-        if not isinstance(copied, str) or not isinstance(inputs, list) or not inputs:
+        reads = item.get("reads")
+        if reads is None and "source" not in item:
+            return True
+        if not isinstance(reads, list) or ("source" in item and not reads):
             return False
-        for source in inputs:
-            url = source.get("url") if isinstance(source, Mapping) else None
-            if not isinstance(url, str):
+        for read in reads:
+            if (
+                not isinstance(read, list)
+                or len(read) != 2
+                or not all(isinstance(part, str) for part in read)
+            ):
                 return False
-            record = self._lineage(store, own, url, ctx)
-            if record is None or record.key != key or record.task != copied:
+            record = self._lineage(store, own, read[0], ctx)
+            if record is None or record.task != read[1]:
                 return False
         return True
+
+    def _writer_item(
+        self, store: Store, owner: tuple[str, ...], record: "Lineage"
+    ) -> dict[str, Any] | None:
+        """Get the item of the writer of a lineage record in its entry.
+
+        Args:
+            store: Plugin store.
+            owner: Owner of the writer (the caller).
+            record: Lineage record.
+
+        Returns:
+            The writer's item; `None` if it is gone (e.g., expired).
+
+        Raises:
+            StoreError: The store failed.
+        """
+        entry = store.get(store.key_for(ENTRY_KEY, *owner, record.key))
+        for item in _items(entry):
+            if item["id"] == record.task:
+                return item
+        return None
 
     def _check(
         self, task_id: str, http: GuardedClient, token: str
@@ -859,7 +896,14 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         """
         entry_key = store.key_for(ENTRY_KEY, *owner, key)
         item: dict[str, Any] = {"id": task_id}
-        for name in ("backend", "source", "copied", "source_backend", "core_seconds"):
+        for name in (
+            "backend",
+            "source",
+            "copied",
+            "reads",
+            "source_backend",
+            "core_seconds",
+        ):
             if name in ctx.state:
                 item[name] = ctx.state[name]
         items = [item] + [
@@ -1243,7 +1287,7 @@ def _normal(url: str) -> str:
     return f"{scheme}://{userinfo}{at}{host.lower()}{slash}{path}"
 
 
-AMBIGUOUS = re.compile(r"%2e|%2f|%5c|%25|\\", re.IGNORECASE)
+AMBIGUOUS = re.compile(r"%2e|%2f|%5c|%25|\\|[\x00-\x20\x7f]", re.IGNORECASE)
 """Parts of URLs that clients may resolve to other paths than they read."""
 
 
@@ -1254,8 +1298,9 @@ def _ambiguous(url: str) -> bool:
         url: URL.
 
     Returns:
-        Whether it has user information or dot segments in its path, or,
-        anywhere (also in its query), backslashes or percent-encoded
+        Whether it has user information or dot segments (also with path
+        parameters) in its path, or, anywhere (also in its query),
+        backslashes, control characters, whitespace, or percent-encoded
         dots, slashes, backslashes or percent signs (double encoding).
     """
     if AMBIGUOUS.search(url):
@@ -1266,7 +1311,8 @@ def _ambiguous(url: str) -> bool:
         authority, _, path = path.partition("/")
         if "@" in authority:
             return True
-    return any(segment in (".", "..") for segment in path.split("/"))
+    # `..;x` is `..` to some servers (path parameters)
+    return any(segment.partition(";")[0] in (".", "..") for segment in path.split("/"))
 
 
 def _directory(url: str) -> str:

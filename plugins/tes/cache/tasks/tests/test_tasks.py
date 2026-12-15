@@ -252,6 +252,7 @@ def make_context(
     store: Any = None,
     http: Any = None,
     state: dict[str, Any] | None = None,
+    original: dict[str, Any] | None = None,
 ) -> Context:
     """Build the context of a hook call.
 
@@ -261,6 +262,7 @@ def make_context(
         store: Plugin store.
         http: HTTP client.
         state: State of the plugin.
+        original: Task as submitted.
 
     Returns:
         Context.
@@ -270,7 +272,7 @@ def make_context(
         plugin_id=PLUGIN_ID,
         principal=principal or alice(),
         params=TasksParams() if params is None else params,
-        original={},
+        original=original or {},
         deadline=time.monotonic() + 10,
         state={} if state is None else state,
         request_id="r1",
@@ -505,6 +507,7 @@ def test_copy_tasks_are_reused_with_their_source() -> None:
                 "backend": "b2",
                 "source": "t1",
                 "copied": "t1",
+                "reads": [["s3://bucket/run-1/b", "t1"]],
                 "source_backend": "b1",
                 "core_seconds": 2400.0,
             },
@@ -2099,6 +2102,10 @@ def test_ambiguous_urls_never_match_immutable_urls(url: str) -> None:
         ("https://h.example.org/a?x=%2f", True),
         ("https://h.example.org/a%252e%252e/b", True),
         ("https://h.example.org/a%2E", True),
+        ("https://h.example.org/a/.\t./b", True),
+        ("https://h.example.org/a b", True),
+        ("https://h.example.org/a/..;x/b", True),
+        ("https://h.example.org/a/b;x", False),
     ],
 )
 def test_ambiguous_urls(url: str, ambiguous: bool) -> None:
@@ -2146,29 +2153,163 @@ def test_copies_need_the_inputs_they_copied_unchanged() -> None:
 
 
 @pytest.mark.parametrize(
-    ("item", "inputs"),
+    "reads",
     [
-        ({"id": "t2", "source": "t1"}, [{"url": "s3://bucket/run-1/b"}]),
-        ({"id": "t2", "source": "t1", "copied": "t1"}, []),
-        ({"id": "t2", "source": "t1", "copied": "t1"}, ["no input"]),
-        ({"id": "t2", "source": "t1", "copied": "t1"}, [{"url": 1}]),
+        None,
+        [],
+        "s3://bucket/run-1/b",
+        ["s3://bucket/run-1/b"],
+        [["s3://bucket/run-1/b"]],
+        [[1, "t1"]],
+        [["s3://bucket/run-1/b", "t9"]],
     ],
 )
-def test_copies_without_known_inputs_are_not_reused(
-    item: dict[str, Any], inputs: list[Any]
-) -> None:
-    """Copies whose copied task or inputs aren't known are stale.
+def test_copies_without_known_reads_are_not_reused(reads: Any) -> None:
+    """Copies whose copied outputs aren't known, or rewritten, are stale.
 
     Args:
-        item: Item of the copy in the entry.
-        inputs: Inputs of the copy, as the gateway serves them.
+        reads: `reads` of the copy's item.
     """
     h = harness()
     submit(h, make_task("run-1"), "t1", alice())
     h.http.add("GET", task_url("t1"), json=earlier())
     submit(h, make_task("run-2"), "t2", alice())
+    item: dict[str, Any] = {"id": "t2", "backend": "a", "source": "t1"}
+    if reads is not None:
+        item["reads"] = reads
     h.store.set(entry_key(h, make_task()), {"tasks": [item]})
-    copy = earlier("t2", inputs=inputs, outputs=make_task("run-2")["outputs"])
+    copy = earlier("t2", outputs=make_task("run-2")["outputs"])
     h.http.add("GET", task_url("t2"), json=copy)
     _, annotations = outcome(h, make_task("run-3"), alice())
     assert annotations == {"reason": "stale_outputs", "cache": "miss"}
+
+
+MID = "s3://bucket/w/mid"
+
+
+def step(command: str = "tool") -> dict[str, Any]:
+    """Build a first workflow step that writes `MID`.
+
+    Args:
+        command: Command, to make other keys.
+
+    Returns:
+        Task.
+    """
+    task = make_task(output=MID)
+    task["executors"][0]["command"] = [command]
+    return task
+
+
+def reader(run: str) -> dict[str, Any]:
+    """Build a second workflow step that reads `MID`.
+
+    Args:
+        run: Part of the output URL.
+
+    Returns:
+        Task.
+    """
+    return make_task(run, input_url=MID, output="s3://bucket/{run}/c")
+
+
+def test_inputs_rewritten_while_waiting_are_not_reused() -> None:
+    """A reader whose lineage input was rewritten since isn't reused.
+
+    The rewrite may have come before the reader downloaded its input.
+    """
+    h = harness()
+    submit(h, step(), "t1", alice())
+    h.http.add("GET", task_url("t1"), json=earlier("t1", outputs=step()["outputs"]))
+    submit(h, reader("run-a"), "r1", alice())
+    # another step rewrites the input before r1 reads it
+    submit(h, step("other"), "t3", alice())
+    h.http.add("GET", task_url("t3"), json=earlier("t3"))
+    # the original step runs again: the input has the first identity again
+    submit(h, step(), "t4", alice())
+    h.http.add("GET", task_url("t4"), json=earlier("t4", outputs=step()["outputs"]))
+    done = earlier("r1", outputs=reader("run-a")["outputs"])
+    h.http.add("GET", task_url("r1"), json=done)
+    _, annotations = outcome(h, reader("run-b"), alice())
+    assert annotations == {"reason": "stale_outputs", "cache": "miss"}
+
+
+def test_outputs_of_stale_copies_give_no_lineage() -> None:
+    """Readers of a copy whose source was rewritten get no lineage identity."""
+    h = harness()
+    submit(h, make_task("run-1"), "t1", alice())
+    h.http.add("GET", task_url("t1"), json=earlier())
+    submit(h, make_task("run-2"), "t2", alice())
+    other = make_task("run-1")
+    other["executors"][0]["command"] = ["other"]
+    submit(h, other, "t3", alice())
+    h.http.add("GET", task_url("t2"), json=earlier("t2"))
+    task = make_task(input_url="s3://bucket/run-2/b", output="s3://bucket/{run}/c")
+    annotations = submit(h, task, "r1", alice())
+    assert annotations["request"] == {
+        "cache": "skipped",
+        "reason": "input_without_identity",
+    }
+
+
+def test_lineage_writers_need_their_entry() -> None:
+    """Without the writer's item (e.g., expired), an input has no lineage."""
+    h = harness()
+    submit(h, step(), "t1", alice())
+    h.store.delete(entry_key(h, step()))
+    h.http.add("GET", task_url("t1"), json=earlier("t1", outputs=step()["outputs"]))
+    annotations = submit(h, reader("run-a"), "r1", alice())
+    assert annotations["request"]["reason"] == "input_without_identity"
+
+
+def test_writes_without_lineage_revoke_earlier_lineage() -> None:
+    """Writes while lineage is off revoke what was recorded before."""
+    backend = MemoryStoreBackend()
+    on = PluginHarness(
+        Tasks,
+        config=CONFIG,
+        params={},
+        plugin_id=PLUGIN_ID,
+        http=FakeHttp(),
+        store_backend=backend,
+    )
+    off = PluginHarness(
+        Tasks,
+        config={**CONFIG, "lineage": False},
+        params={},
+        plugin_id=PLUGIN_ID,
+        http=FakeHttp(),
+        store_backend=backend,
+    )
+    fixed = "s3://bucket/fixed/b"
+    submit(on, make_task(output=fixed), "t1", alice())
+    other = make_task(output=fixed)
+    other["executors"][0]["command"] = ["other"]
+    annotations = submit(off, other, "t2", alice())
+    assert annotations["request"] == {"reason": "unverifiable", "cache": "miss"}
+    on.http.add("GET", task_url("t1"), json=earlier(outputs=other["outputs"]))
+    _, annotations = outcome(on, make_task(output=fixed), alice())
+    assert annotations == {"reason": "stale_outputs", "cache": "miss"}
+
+
+def test_failed_revocations_are_recorded(plugin: Tasks) -> None:
+    """A store that can't revoke lineage while it is off is recorded.
+
+    Args:
+        plugin: Plugin.
+    """
+    plugin.setup(TasksConfig.model_validate({**CONFIG, "lineage": False}))
+    ctx = make_context(store=FailingStore(), original=make_task())
+    plugin.on_response(make_response(client_payload={"id": "t1"}), ctx)
+    assert ctx.annotations == {"store_error": True}
+
+
+def test_writer_items_are_found_among_others() -> None:
+    """The writer's item is found behind newer items of its entry."""
+    h = harness()
+    submit(h, step(), "t1", alice())
+    key = entry_key(h, step())
+    h.store.set(key, {"tasks": [{"id": "t5"}, *h.store.get(key)["tasks"]]})
+    h.http.add("GET", task_url("t1"), json=earlier("t1", outputs=step()["outputs"]))
+    annotations = submit(h, reader("run-a"), "r1", alice())
+    assert annotations["request"] == {"cache": "miss"}

@@ -148,16 +148,26 @@ gateway writes the URLs that tasks write. Without lineage, earlier outputs
 can't be checked: there are no hits, unless the operator asserts
 `unique_output_urls` (every task writes URLs of its own, for example, one
 prefix per run, and nothing rewrites them). By default, the plugin thus
-only records tasks.
+only records tasks. While lineage is off, every task with outputs deletes
+the lineage generation, so that records from before can't give lineage
+once it is turned on again (also across replicas whose settings differ
+for a while).
+
+An input's lineage identity also needs the writer's item in its entry
+(it may have been evicted or have expired), and the writer's own `reads`
+must still hold, so that the outputs of a reader of rewritten data don't
+pass as the writer's.
 
 Remaining gaps, all needing writes that the gateway doesn't see in time:
 
-- Between the check and the copy: an output URL that another task
-  rewrites after the lookup checked it, while the copy task waits or
-  runs, is copied as it is then. Later lookups don't reuse such a copy:
-  a copy task is reused only while every output it copied still has the
-  lineage of the task it copied from (item `copied` of the entry), so its
-  outputs carry the rewrite no further than the copy itself.
+- Between the check and the read: a URL that a task reads by lineage
+  (an input with a lineage identity, or an earlier output that a copy
+  task copies) and that another task rewrites after the check, while the
+  reader waits or runs, is read as it is then. The reader's item keeps
+  what it read by lineage and from which writer (`reads`); the reader is
+  reused, and its outputs give lineage, only while each of these URLs
+  still has the lineage of that writer. A rewrite thus reaches the
+  reader's own outputs, but no later hit and no reader of them.
 - A writer whose record couldn't be stored (a full store), or whose
   `response` step failed, and that finishes after a later writer of the
   same URL: the generation reset revokes the lineage before, but not the
@@ -216,8 +226,9 @@ In FOCA's plugin store (`ctx.store`): the gateway's database when it has
 one (shared by processes and replicas), otherwise per process. Entries:
 
 - per owner and key, the identifiers of up to `entry_tasks` tasks at the
-  gateway and of the backends that accepted them, newest first, with a
-  TTL (`cache_ttl`, default 7 days);
+  gateway and of the backends that accepted them, with the URLs that each
+  read by lineage and their writers (`reads`), newest first, with a TTL
+  (`cache_ttl`, default 7 days);
 - per output URL, for all owners, the last writer (task identifier, key,
   hashes of owner and output path), or a mark that a directory or
   wildcard output wrote it, and one lineage generation, with the same
@@ -283,7 +294,8 @@ change and is left for later):
   `<tag_prefix>avoided_core_seconds`, which the owner sees.
 
 A complete copy task is reused only while the outputs it copied still
-have the lineage of the task it copied from (cf. "Remaining gaps").
+have the lineage of the task it copied from (its `reads`, cf. "Remaining
+gaps").
 
 The routing steps after the cache then choose the backend of the copy task
 as for any task (e.g., the closest to the data). The copy task itself
