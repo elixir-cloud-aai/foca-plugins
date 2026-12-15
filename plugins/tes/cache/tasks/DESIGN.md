@@ -170,6 +170,13 @@ across replicas whose settings differ for a while). Tasks accepted while
 it was off leave no other trace, so operators list the first location only
 once these have ended.
 
+The generation holds a hash of the list of locations, and one made with
+another list is replaced when it is next read. Changing the list thus
+revokes all lineage: in a location that wasn't listed, others may have
+written. That also ends reuse in the locations that stay listed, which
+costs hits once, but needs no history per location. A list that is changed
+and changed back with no task with outputs in between goes unnoticed.
+
 An input's lineage identity also needs the writer's item in its entry
 (it may have been evicted or have expired), and the writer's own `reads`
 must still hold, so that the outputs of a reader of rewritten data don't

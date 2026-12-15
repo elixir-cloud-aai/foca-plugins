@@ -48,9 +48,10 @@ The design, its limits and how to show the savings are in
    - inline `content`: its SHA-256;
    - a URL that matches a pattern of `immutable_urls`: the URL (never
      URLs with dot segments in their path (also with path parameters,
-     `..;x`), user information, or, anywhere, backslashes, control
-     characters, whitespace, or percent-encoded dots, slashes,
-     semicolons, backslashes or percent signs);
+     `..;x`), user information, a wrong number of slashes before the
+     host, or, anywhere, backslashes, control characters, whitespace, or
+     percent-encoded dots, slashes, semicolons, backslashes or percent
+     signs);
    - **lineage** (files in `lineage_locations` only; none by default):
      an output URL of an earlier task of the same owner through the
      plugin that is `COMPLETE` (read from the gateway, at most
@@ -424,6 +425,7 @@ into `plugins.client_pipelines.prepend`, which doesn't count.
 - A location covers the URLs below it by whole path segments:
   `s3://bucket/a` covers `s3://bucket/a/x`, but not `s3://bucket/ab`.
   Scheme, host and port must be the same, and case matters in the path.
+  One trailing slash is ignored.
 - A hit needs **every** output of the earlier task in a listed location,
   and an input has a lineage identity only there. A task that reads in one
   location and writes to another needs both listed.
@@ -437,12 +439,11 @@ into `plugins.client_pipelines.prepend`, which doesn't count.
   can't be read for certain (for example, `s3://{bucket}/a`, or with a
   space). One such task, also a mistyped one that no backend accepts, thus
   ends reuse for all callers, and only time brings it back.
-- If a location is removed, tasks that wrote or read there are no longer
-  reused. Copies made of them before, in other locations, still are. If
-  you remove a location because files there were changed from outside,
-  revoke all lineage: run the gateway (all its replicas) with an empty
-  list until a task with outputs was submitted and all tasks accepted in
-  that time have ended, then set the new list.
+- Changing the list ends the reuse of everything written before, in all
+  locations (`lineage_reset`): the plugin can't tell who wrote to a
+  location while it wasn't listed. The change is noticed when the next
+  task with outputs is accepted, so removing a location and adding it
+  again with no task in between changes nothing.
 
 ## Data transfers
 
@@ -472,7 +473,7 @@ identity and of the cache key or URL:
   callers), keyed by a hash of the URL: the identifier of the task that
   wrote it last, its cache key, and hashes of its owner and output path,
   or a marker that a directory or wildcard output wrote it; and one random
-  lineage generation.
+  lineage generation, with a hash of `lineage_locations`.
 
 No task payloads, URLs, outputs, tokens or names are stored. The entries are
 personal data (they belong to an identifiable owner): set the key secret,

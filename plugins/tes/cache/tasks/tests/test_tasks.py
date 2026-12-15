@@ -1795,9 +1795,11 @@ def test_full_stores_without_generation_give_no_lineage() -> None:
         ("file:///data/f", "file:///data/f", "file:///data/f"),
         ("http://10.0.0.5:9000/a", "http://10.0.0.5:9000/a", "http://10.0.0.5:9000/a"),
         ("http://[0:0::1]/a", "http://[::1]/a", "http://[::1]/a"),
-        ("http://[::ffff:10.0.0.5]/a", "http://10.0.0.5/a", "http://10.0.0.5/a"),
         ("s3://2024/a", "s3://2024/a", "s3://2024/a"),
         # other spellings of a file
+        ("http://[::ffff:10.0.0.5]/a", None, "http://10.0.0.5/a"),
+        ("https://h:0/a", None, "https://h/a"),
+        ("https://h:000/a", None, "https://h/a"),
         ("https://u:p@h/a/b", None, "https://h/a/b"),
         ("https://h/a/b?sig=%2F..", None, "https://h/a/b"),
         ("https://h/a/b#part", None, "https://h/a/b"),
@@ -1889,6 +1891,7 @@ def test_long_urls_take_little_time(url: str) -> None:
         "https://u@h/a",
         "https://h/a?x",
         "s3://bucket//a",
+        "s3://bucket/a//",
         "s3://bucket" + "/a" * 32,
     ],
 )
@@ -1932,7 +1935,7 @@ def test_reuse_needs_listed_locations(locations: list[str], covered: bool) -> No
     assert annotations["cache"] == ("hit" if covered else "miss")
     if not covered:
         assert annotations["reason"] == "unverifiable"
-        # nothing is wrong with the task: it stays for another setting
+        # nothing is wrong with the task: it stays
         assert entry(h, step())["tasks"][0]["id"] == "t1"
     _, annotations = outcome(h, reader("run-a"), alice())
     assert annotations.get("reason") != "input_without_identity" or not covered
@@ -1966,6 +1969,54 @@ def test_removed_locations_end_reuse() -> None:
     config = {**CONFIG, "lineage_locations": ["s3://bucket/r"]}
     plugin.setup(TasksConfig.model_validate(config))
     assert not plugin._holds(h.store, ALICE, item, ctx)
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_same_locations_keep_lineage(order: int) -> None:
+    """The order of the listed locations, and repeated ones, don't matter.
+
+    Args:
+        order: Step through the locations.
+    """
+    h = harness()
+    submit(h, make_task(), "t1", alice())
+    h.http.add("GET", task_url("t1"), json=earlier())
+    locations = [*CONFIG["lineage_locations"], "S3://bucket/"][::order]
+    plugin = h.plugin.instance
+    assert isinstance(plugin, Tasks)
+    plugin.setup(TasksConfig.model_validate({**CONFIG, "lineage_locations": locations}))
+    _, annotations = outcome(h, make_task("run-2"), alice())
+    assert annotations["cache"] == "hit"
+
+
+def test_changed_locations_revoke_lineage() -> None:
+    """What was written before a location was listed isn't reused.
+
+    While it wasn't, others may have written there, also if it had been
+    listed before.
+    """
+    h = harness()
+    plugin = h.plugin.instance
+    assert isinstance(plugin, Tasks)
+    both = TasksConfig.model_validate(CONFIG)
+    one = TasksConfig.model_validate(
+        {**CONFIG, "lineage_locations": ["https://store.example.org/out"]}
+    )
+    h.http.add("GET", task_url("t1"), json=earlier())
+    plugin.setup(one)
+    submit(h, make_task(), "t1", alice())
+    plugin.setup(both)
+    _, annotations = outcome(h, make_task("run-2"), alice())
+    assert annotations["reason"] == "stale_outputs"
+    submit(h, make_task(), "t1", alice())
+    _, annotations = outcome(h, make_task("run-2"), alice())
+    assert annotations["cache"] == "hit"
+    plugin.setup(one)
+    annotations = submit(h, other_params("s3://elsewhere/b"), "t2", alice())
+    assert annotations["response"]["lineage_reset"] is True
+    plugin.setup(both)
+    _, annotations = outcome(h, make_task("run-2"), alice())
+    assert annotations["reason"] == "stale_outputs"
 
 
 @pytest.mark.parametrize(
@@ -2640,6 +2691,11 @@ def test_ambiguous_urls_never_match_immutable_urls(url: str) -> None:
         ("//u@h.example.org/a", True),
         ("//h.example.org/a", False),
         ("a//b@c", False),
+        ("https:///h.example.org/a", True),
+        ("https:/h.example.org/a", True),
+        ("file:///a/b", False),
+        ("https://u%40h.example.org/a", True),
+        ("https://h.example.org/a%40b", False),
     ],
 )
 def test_ambiguous_urls(url: str, ambiguous: bool) -> None:

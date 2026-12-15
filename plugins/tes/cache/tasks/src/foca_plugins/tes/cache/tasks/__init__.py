@@ -131,8 +131,9 @@ class TasksConfig(BaseModel):
         immutable_urls: Regular expressions (whole match) of input URLs
             whose content never changes, as the operator vouches; the URL
             is their identity. URLs with dot segments in their path, user
-            information, backslashes, or percent-encoded dots, slashes,
-            backslashes or percent signs never match.
+            information, backslashes, percent-encoded dots, slashes,
+            backslashes or percent signs, or a wrong number of slashes
+            before the host never match.
         probe_etags: Whether to identify `https` file inputs by a strong
             `ETag` of a `HEAD` request (to the input's host).
         lineage_locations: URL prefixes (whole path segments) below which
@@ -141,6 +142,7 @@ class TasksConfig(BaseModel):
             as the plugin can't verify it. Only files there are reused, and
             identify the inputs that read them, unless they were rewritten
             since. None by default: the plugin then only records tasks.
+            Changing them revokes all lineage.
         max_lineage_checks: Most earlier tasks read from the gateway per
             phase to check lineage (that the writer of an input completed,
             or that the earlier writer of an output finished); beyond, an
@@ -244,7 +246,7 @@ class TasksConfig(BaseModel):
         """
         locations = []
         for position, prefix in enumerate(value):
-            location = _location(prefix.rstrip("/"))
+            location = _location(prefix.removesuffix("/"))
             if location is None or _prefixes(location) is None:
                 raise ValueError(
                     f"lineage_locations.{position} must be a plain URL (cf."
@@ -283,6 +285,10 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         settings: Validated admin settings.
         base_url: `gateway_url` without trailing slash.
         patterns: Compiled `immutable_urls`.
+        lineage: Whether `lineage_locations` lists any location.
+        scope: First half of lineage generations: a hash of
+            `lineage_locations`, so that changing them revokes all lineage.
+        suspended: Whether revoking lineage failed (cf. `_revoke()`).
     """
 
     Config = TasksConfig
@@ -310,12 +316,14 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         " the URL: the last writer's task identifier, cache key, and hashes"
         " of its owner and output path; markers of URLs that directory"
         " outputs wrote; a lineage generation; for up to 'cache_ttl'; only"
-        " with 'lineage'",
+        " with 'lineage_locations'",
     )
 
     settings: TasksConfig
     base_url: str
     patterns: tuple[re.Pattern[str], ...]
+    lineage: bool
+    scope: str
     suspended: bool
 
     def setup(self, config: TasksConfig) -> None:
@@ -328,7 +336,7 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         self.base_url = str(config.gateway_url).rstrip("/")
         self.patterns = tuple(re.compile(pattern) for pattern in config.immutable_urls)
         self.lineage = bool(config.lineage_locations)
-        # set when revoking lineage failed (cf. `_revoke()`)
+        self.scope = _sha("\n".join(sorted(set(config.lineage_locations))))[:16]
         self.suspended = False
 
     def on_request(self, request: InboundRequest, ctx: Context) -> None:
@@ -730,7 +738,9 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         """Get the lineage generation; create it if there is none.
 
         It always exists, so that a reset replaces it with a value of the
-        same size, which a full store doesn't refuse.
+        same size, which a full store doesn't refuse. One that was made with
+        other `lineage_locations` is replaced: in a location that wasn't
+        listed, others may have written.
 
         Args:
             store: Plugin store.
@@ -751,11 +761,24 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         if "generation" not in ctx.state:
             key = store.key_for(GENERATION_KEY)
             value = store.get(key)
-            if not isinstance(value, str) or len(value) != 32:
-                value = uuid.uuid4().hex
-                store.set(key, value)
-            ctx.state["generation"] = value
+            exists = isinstance(value, str) and len(value) == 32
+            if exists and value.startswith(self.scope):
+                ctx.state["generation"] = value
+            else:
+                fresh = self._new_generation()
+                store.set(key, fresh)
+                ctx.state["generation"] = fresh
+                if exists:
+                    ctx.record("lineage_reset", True)
         return str(ctx.state["generation"])
+
+    def _new_generation(self) -> str:
+        """Make a lineage generation.
+
+        Returns:
+            `scope` and 16 random hexadecimal digits.
+        """
+        return self.scope + uuid.uuid4().hex[16:]
 
     def _reset(self, store: Store, ctx: Context) -> None:
         """Start a new lineage generation, which revokes all lineage.
@@ -767,7 +790,7 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         Raises:
             StoreError: The store failed.
         """
-        value = uuid.uuid4().hex
+        value = self._new_generation()
         store.set(store.key_for(GENERATION_KEY), value)
         ctx.state["generation"] = value
         ctx.record("lineage_reset", True)
@@ -1708,7 +1731,9 @@ def _location(url: str) -> str | None:
 
     Returns:
         The URL with scheme and host normalized (cf. `_root()`); `None` if
-        it has no scheme or an unusual host, or has user information, a
+        it has no scheme, an unusual host, an IPv4 address written as an
+        IPv6 one, or port 0 (the default port to some clients), or has user
+        information, a
         query, a fragment, percent-encoded characters, path parameters,
         backslashes, characters other than printable ASCII, or empty or dot
         segments in its path (which a trailing slash makes, too).
@@ -1719,6 +1744,8 @@ def _location(url: str) -> str | None:
     scheme, authority, path = match.groups()
     root = _root(scheme, authority)
     if root is None or (root == "file://" and authority):
+        return None
+    if re.search(r":0+$", authority) or ("[" in authority and "[" not in root):
         return None
     if any(segment in ("", ".", "..") for segment in path.split("/")[1:]):
         return None
@@ -1788,13 +1815,14 @@ def _ambiguous(url: str) -> bool:
         url: URL.
 
     Returns:
-        Whether it has user information or dot segments (also with path
-        parameters) in its path, or, anywhere (also in its query),
+        Whether it has user information (also with a percent-encoded `@`), a
+        wrong number of slashes before the host, or dot segments (also with
+        path parameters) in its path, or, anywhere (also in its query),
         backslashes, control characters, whitespace, or percent-encoded
         dots, slashes, semicolons, backslashes or percent signs (double
         encoding).
     """
-    if AMBIGUOUS.search(url):
+    if AMBIGUOUS.search(url) or SLASHES.match(url):
         return True
     # `//host/path` (without scheme) has an authority, too
     scheme, separator, rest = url.partition("//")
@@ -1802,7 +1830,7 @@ def _ambiguous(url: str) -> bool:
     path = re.split(r"[?#]", rest if has_authority else url, maxsplit=1)[0]
     if has_authority:
         authority, _, path = path.partition("/")
-        if "@" in authority:
+        if "@" in unquote(authority):
             return True
     # `..;x` is `..` to some servers (path parameters)
     return any(segment.partition(";")[0] in (".", "..") for segment in path.split("/"))
