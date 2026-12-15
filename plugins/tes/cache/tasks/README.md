@@ -200,7 +200,7 @@ pinned to is no candidate.
 | `input_without_identity` | `skipped` | An input has no content identity |
 | `reuse_off` | `miss` | The step's parameter `reuse` is `false`: the task is only recorded |
 | `no_lookup` | `miss` | No token of the caller, or no store or HTTP client |
-| `unverifiable` | `miss` | An output of the earlier task lies outside `lineage_locations` (empty by default), or its URL isn't plain: it can't be checked |
+| `unverifiable` | `miss` or `hit` | An output of an earlier task lies outside `lineage_locations` (empty by default), or its URL isn't plain: it can't be checked, and the next task of the entry is read (`hit` if that one can be reused) |
 | `store_error` | `miss` | The store failed during the lookup |
 | `lookup_failed` | `miss` | The gateway's answer for an earlier task was unusable |
 | `outputs_mismatch` | `miss` | The complete earlier task lacks a requested output path |
@@ -239,14 +239,14 @@ trusted:
   under the listed scheme and host (`s3://bucket/f` and
   `https://s3.example.org/bucket/f` are two files for the plugin, as are
   `http` and `https` URLs): as callers choose the URLs, list a location
-  only if backends can't write it by another address. Also that the
-  plugin's step runs for every task that the gateway accepts: in every
-  pipeline and preset that clients can choose (for example, in
-  `plugins.client_pipelines.prepend`), without a timeout in its `response`
-  phase. And that all tasks accepted while no location was listed have
-  ended when the first one is: the plugin didn't record what they may
-  still write. Writes in the gaps listed under "Lineage" in
-  [`DESIGN.md`](DESIGN.md) are not seen either.
+  only if backends can't write it by another address (also not by an IP
+  address or another host name). Also that the plugin's step runs for
+  every task that the gateway accepts: in every pipeline and preset that
+  clients can choose (for example, in `plugins.client_pipelines.prepend`),
+  without a timeout in its `response` phase. And that all tasks accepted
+  while no location was listed have ended when the first one is: the
+  plugin didn't record what they may still write. Writes in the gaps
+  listed under "Lineage" in [`DESIGN.md`](DESIGN.md) are not seen either.
 - **Determinism**: that a task's outputs depend only on what the key
   holds (executors, input identities, output paths, volumes); tasks that
   read the network, the clock or random sources, or whose outputs depend
@@ -434,12 +434,15 @@ into `plugins.client_pipelines.prepend`, which doesn't count.
 - A task that writes to another URL ends the lineage of what it may name,
   for `cache_ttl` and for all callers: one file (for example, `/a%20b`),
   the whole host (dot segments, backslashes), or everything, if the host
-  is unusual (for example, with a space or letters outside ASCII).
+  can't be read for certain (for example, `s3://{bucket}/a`, or with a
+  space). One such task, also a mistyped one that no backend accepts, thus
+  ends reuse for all callers, and only time brings it back.
 - If a location is removed, tasks that wrote or read there are no longer
   reused. Copies made of them before, in other locations, still are. If
   you remove a location because files there were changed from outside,
-  revoke all lineage: run the gateway with an empty list until a task with
-  outputs was submitted, then set the new list.
+  revoke all lineage: run the gateway (all its replicas) with an empty
+  list until a task with outputs was submitted and all tasks accepted in
+  that time have ended, then set the new list.
 
 ## Data transfers
 

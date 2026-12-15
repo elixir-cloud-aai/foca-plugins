@@ -22,6 +22,7 @@ in FOCA's `docs/plugins.md` (https://foca.readthedocs.io/en/latest/plugins/).
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import hashlib
+from ipaddress import ip_address
 import re
 import time
 from typing import Annotated, Any
@@ -1643,6 +1644,10 @@ SCHEME = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*)://([^/?#\\]*)(.*)", re.DOTALL)
 """URL with a scheme: scheme, authority, and the rest."""
 
 
+SLASHES = re.compile(r"(?!file:)([A-Za-z][A-Za-z0-9+.-]*):(?:/|///+)(?=[^/])", re.I)
+"""Start of a URL with a wrong number of slashes, which some clients mend."""
+
+
 HOST = re.compile(r"([A-Za-z0-9._-]*[A-Za-z0-9_-]|\[[0-9A-Fa-f:.]+\])\.?(?::([0-9]*))?")
 """Authority without user information: host and port."""
 
@@ -1653,6 +1658,10 @@ MAX_DECODINGS = 8
 
 UNPLAIN = re.compile(r"[^!-~]|[?#%;\\]")
 """Characters of URLs that may have other spellings, or end their path."""
+
+
+NUMERIC = re.compile(r"(?:^|\.)(?:[0-9]+|0x[0-9a-f]*)$")
+"""End of hosts (in lowercase) that clients read as an IPv4 address."""
 
 
 def _root(scheme: str, authority: str) -> str | None:
@@ -1666,7 +1675,8 @@ def _root(scheme: str, authority: str) -> str | None:
         URL without path: scheme and host in lowercase, with the port unless
         it is the scheme's default, or `file://` for that scheme, whose host
         clients ignore; `None` if the host isn't one that all clients read
-        alike (e.g., with characters that some map to others).
+        alike (e.g., with characters that some map to others, or an IPv4
+        address in an unusual form).
     """
     scheme = scheme.lower()
     if scheme == "file":
@@ -1675,6 +1685,13 @@ def _root(scheme: str, authority: str) -> str | None:
     if match is None:
         return None
     host, port = match[1].lower(), (match[2] or "").lstrip("0")
+    if host.startswith("[") or (scheme in PORTS and NUMERIC.search(host)):
+        try:
+            address = ip_address(host.strip("[]"))
+        except ValueError:
+            return None
+        address = getattr(address, "ipv4_mapped", None) or address
+        host = f"[{address}]" if address.version == 6 else str(address)
     suffix = "" if port in ("", PORTS.get(scheme)) else f":{port}"
     return f"{scheme}://{host}{suffix}"
 
@@ -1722,10 +1739,14 @@ def _mark(url: str) -> str:
         surrounding whitespace, line breaks, query, fragment, path
         parameters and empty segments, and decoded; only the host if its
         path may lead elsewhere on it (dot segments, backslashes, control
-        characters); the empty string if it may name any file, as its
+        characters), or the URL has too few or many slashes before the host;
+        the empty string if it may name any file, as its
         scheme or host are unusual. Paths without scheme are files.
     """
     url = re.sub(r"[\t\r\n]", "", url).strip()
+    if SLASHES.match(url):
+        mended = _mark(SLASHES.sub(r"\1://", url, count=1))
+        return "/".join(mended.split("/")[:3])
     match = SCHEME.fullmatch(url)
     root: str | None
     if match is not None:
@@ -1736,7 +1757,7 @@ def _mark(url: str) -> str:
             root = None
     else:
         path = re.sub(r"^file:", "", url, flags=re.IGNORECASE)
-        local = path and not path.startswith(("//", "\\"))
+        local = not path.startswith(("//", "\\"))
         root = "file://" if local and ":" not in path.split("/")[0] else None
         if root is not None and not path.startswith("/"):
             # relative to an unknown directory
