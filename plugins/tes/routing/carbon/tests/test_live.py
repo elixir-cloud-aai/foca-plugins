@@ -208,9 +208,9 @@ def test_live_config_defaults_and_normalizes() -> None:
         {"zones": ["F I"]},
         {"zones": [f"Z{i}" for i in range(33)]},
         {"zones": ["FI"], "refresh_interval": 10},
-        {"zones": ["FI"], "max_age": 900},
+        {"zones": ["FI"], "max_age": 7199},
         {"zones": ["FI"], "max_age": 86401},
-        {"zones": ["FI"], "refresh_interval": 10801},
+        {"zones": ["FI"], "refresh_interval": 6600},
         {"zones": ["FI"], "provider": "other"},
         {"zones": ["FI"], "client_secret": SECRET},
         {"zones": ["FI"], "wattnet": {"api_url": "http://api.example.org"}},
@@ -597,9 +597,12 @@ def test_refresh_backs_off_and_respects_retry_after() -> None:
     assert intensities.refresh(fake, stop) == 1200
     assert fake.fetched == ["FI"]  # the round ended
     fake.answers["FI"] = ProviderError("bad credentials", stop=True)
+    intensities = cache(fake, ["FI", "CZ"])
     fake.fetched.clear()
-    assert intensities.refresh(fake, stop) == 900
+    assert intensities.refresh(fake, stop) == 60
     assert fake.fetched == ["FI"]
+    fake.answers["FI"] = Reading(2, T0, "fake")
+    assert intensities.refresh(fake, stop) == 900
     fake.answers["FI"] = Reading(2, T0, "fake")
     assert intensities.refresh(fake, stop) == 900
     fake.answers["FI"] = ProviderError("down")
@@ -645,6 +648,16 @@ def test_refresh_resumes_at_the_zone_that_ended_a_round() -> None:
         intensities.refresh(fake, threading.Event())
         seen.append(list(fake.fetched))
     assert seen == [["Z0", "Z1"], ["Z2", "Z3"], ["Z4", "Z0"]]
+
+
+def test_zone_that_always_ends_rounds_does_not_starve_others() -> None:
+    """A round that can't get past its first zone makes the next skip it."""
+    fake = FakeProvider({z: Reading(1, T0, "fake") for z in ("A", "B", "C")})
+    fake.answers["B"] = ProviderError("unavailable", retry_after=1)
+    intensities = cache(fake, ["A", "B", "C"])
+    for _ in range(3):
+        intensities.refresh(fake, threading.Event())
+    assert fake.fetched == ["A", "B", "B", "C", "A", "B"]
 
 
 def test_refresh_survives_unexpected_errors(caplog: pytest.LogCaptureFixture) -> None:
@@ -712,6 +725,32 @@ def test_closed_cache_never_starts() -> None:
     assert intensities._thread is None
 
 
+def test_start_without_free_threads_is_tried_again(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """If no thread can start, routing goes on without live values.
+
+    Args:
+        monkeypatch: Pytest fixture.
+        caplog: Pytest fixture.
+    """
+
+    def fail(self: threading.Thread) -> None:
+        raise RuntimeError("can't start new thread")
+
+    intensities = cache(FakeProvider({"FI": Reading(1, T0, "fake")}), ["FI"])
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", fail)
+        intensities.start()
+    assert intensities._thread is None
+    assert "can't start" in caplog.text
+    intensities.start()
+    thread = intensities._thread
+    assert thread is not None
+    intensities.close()
+    thread.join(5)
+
+
 def test_thread_closed_during_start_delay_fetches_nothing() -> None:
     """Closing before the first refresh sends no request."""
     built: list[bool] = []
@@ -768,7 +807,7 @@ def test_thread_restarts_after_fork() -> None:
             signal.alarm(5)  # ends a child that hangs
             intensities.start()
             second = intensities._thread
-            alive = second is not None and second is not first and second.is_alive()
+            alive = second is not None and second.is_alive()
             os._exit(0 if alive and intensities.get("FI") is None else 1)
     _, status = os.waitpid(pid, 0)
     intensities.close()
@@ -785,9 +824,9 @@ def test_from_config_uses_provider_factory(monkeypatch: pytest.MonkeyPatch) -> N
     """
     fake = FakeProvider({})
     monkeypatch.setitem(live.PROVIDERS, "wattnet", lambda config: fake)
-    config = LiveConfig(zones=["FI"], refresh_interval=600, max_age=3600)
+    config = LiveConfig(zones=["FI"], refresh_interval=600, max_age=7200)
     intensities = LiveIntensities.from_config(config)
     assert (intensities.zones, intensities.refresh_interval) == (("FI",), 600)
-    assert (intensities.max_age, intensities.request_interval) == (3600, 1.0)
+    assert (intensities.max_age, intensities.request_interval) == (7200, 1.0)
     assert 1 <= intensities.start_delay <= 5
     assert intensities._provider() is fake

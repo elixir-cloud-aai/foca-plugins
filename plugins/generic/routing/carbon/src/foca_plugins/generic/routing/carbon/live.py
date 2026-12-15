@@ -76,6 +76,10 @@ nothing, and processes that start together don't ask all at once."""
 JITTER = 0.1
 """Largest random share added to the wait between refreshes."""
 
+DATA_AGE = 3600.0
+"""Least age to expect of the newest data, in seconds: ENTSO-E's are due
+within an hour after each period."""
+
 ENV_NAME_PATTERN = r"^[A-Za-z_][A-Za-z0-9_]{0,127}$"
 """Pattern of the names of environment variables."""
 
@@ -209,11 +213,11 @@ class LiveConfig(BaseModel):
             `carbon.zone` (compared without regard to case), and as the
             provider names them (Wattnet: e.g., `FI`, `SE3`).
         refresh_interval: Seconds between refreshes of all zones (Wattnet's
-            data come in 15-minute steps); at most `max_age`.
+            data come in 15-minute steps).
         max_age: Seconds after the time that a value refers to up to which
-            it is used; older values give way to the static ones. Wattnet's
-            newest values are typically about an hour old (ENTSO-E
-            publishes about an hour after real time).
+            it is used; older values give way to the static ones. At
+            least 1.1 times `refresh_interval` plus 1 hour (`DATA_AGE`), so
+            that a value lasts until the next refresh.
         request_interval: Least seconds between two requests of a refresh,
             to stay below the provider's rate limits.
         wattnet: Settings of the Wattnet provider.
@@ -224,7 +228,7 @@ class LiveConfig(BaseModel):
     provider: Literal["wattnet"] = "wattnet"
     zones: list[Zone] = Field(min_length=1, max_length=MAX_ZONES)
     refresh_interval: float = Field(default=900.0, ge=60, le=86400)
-    max_age: float = Field(default=10800.0, ge=3600, le=86400)
+    max_age: float = Field(default=10800.0, ge=2 * DATA_AGE, le=86400)
     request_interval: float = Field(default=1.0, ge=0, le=60)
     wattnet: WattnetConfig = WattnetConfig()
 
@@ -260,10 +264,12 @@ class LiveConfig(BaseModel):
             The settings.
 
         Raises:
-            ValueError: `max_age` is below `refresh_interval`.
+            ValueError: `max_age` is too short for `refresh_interval`.
         """
-        if self.max_age < self.refresh_interval:
-            raise ValueError("max_age must be at least refresh_interval")
+        if self.max_age < self.refresh_interval * (1 + JITTER) + DATA_AGE:
+            raise ValueError(
+                "max_age must be at least 1.1 times refresh_interval plus 3600"
+            )
         return self
 
 
@@ -701,18 +707,24 @@ class LiveIntensities:
     def start(self) -> None:
         """Start the refreshing thread of this process, unless it runs.
 
-        Nothing happens after `close()`, also in processes forked later.
+        Nothing happens after `close()`, also in processes forked later. If
+        no thread can be started, this is logged; the next call tries again.
         """
         with self._lock:
             if self._closed or (self._thread is not None and self._thread.is_alive()):
                 return
-            self._thread = threading.Thread(
+            thread = threading.Thread(
                 target=self._run,
                 args=(self._stop,),
                 name="carbon-live-intensities",
                 daemon=True,
             )
-            self._thread.start()
+            try:
+                thread.start()
+            except RuntimeError as error:  # e.g., a limit on threads
+                logger.warning("Live carbon intensity: %s", error)
+                return
+            self._thread = thread
 
     def close(self) -> None:
         """Stop the refreshing thread (it ends after its current request)."""
@@ -745,8 +757,8 @@ class LiveIntensities:
 
         An error that concerns all zones (`ProviderError.stop`, e.g., a rate
         limit) ends the round, and the next one starts with the zone that
-        was refused, so that every zone has its turn. Other errors skip
-        their zone.
+        was refused, or after it if it was the first of its round, so that
+        every zone has its turn. Other errors skip their zone.
 
         Args:
             provider: Provider.
@@ -771,7 +783,7 @@ class LiveIntensities:
                 logger.warning("Live carbon intensity of zone %s: %s", zone, error)
                 failed = True
                 if error.stop:
-                    self._next = index
+                    self._next = index if count else (index + 1) % len(self.zones)
                     retry_after = error.retry_after or 0.0
                     break
             except Exception as error:

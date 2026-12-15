@@ -124,8 +124,8 @@ class CarbonConfig(BaseModel):
 
     Attributes:
         intensities: Carbon intensity of the electricity of each grid zone
-            (e.g., a country code such as `FI`, or a zone of Electricity
-            Maps such as `SE-SE3`), in gCO2e/kWh, e.g., yearly averages;
+            (e.g., a country code such as `FI`, or a bidding zone such as
+            `SE3`), in gCO2e/kWh, e.g., yearly averages;
             backends name their zone in the label `carbon.zone`. Zones are
             compared without regard to case.
         pue: Power usage effectiveness of backends without the label

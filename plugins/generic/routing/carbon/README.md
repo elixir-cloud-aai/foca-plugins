@@ -84,10 +84,11 @@ The numbers are **estimates for ranking**, based on a reference workload
 (with `live`, the carbon intensity follows the grid; PUE and power draw
 stay static): they say which backend is likely greener, not how much a
 request emitted. Grid carbon intensity varies by hour and season; yearly
-averages capture the large differences between countries (e.g., hydro and
-nuclear versus coal), not the daily ones. The ranking ignores data
-transfers and queues: combine it with other routing in a pipeline of your
-own, or keep `tolerance` above 0 and FOCA's failover to other backends.
+averages capture the large differences between countries (for example,
+hydro and nuclear versus coal), not the daily ones. The ranking ignores
+data transfers and queues: combine it with other routing in a pipeline of
+your own, or keep `tolerance` above 0 and FOCA's failover to other
+backends.
 
 ### Savings against default routing
 
@@ -183,11 +184,12 @@ of some countries) in 15-minute steps, with flow tracing of imports.
   most `max_age` (3 hours) old, counted from the time the value refers to,
   the live value counts; otherwise the label `carbon.intensity`, then the
   zone's entry in `intensities`; without any, the backend is unrated, as
-  without `live`. Wattnet's newest values are typically about an hour old,
-  as ENTSO-E publishes its data about an hour after real time. A backend
-  with `carbon.intensity` and no `carbon.zone` (for example, a data centre with
-  its own supply) always keeps its label. So keep static values for all
-  zones as the fallback (for example, yearly averages, see [Data](#data)).
+  without `live`. Expect Wattnet's newest values to be at least about an
+  hour old, as ENTSO-E's data are due within an hour after each period. A
+  backend with `carbon.intensity` and no `carbon.zone` (for example, a
+  data centre with its own supply) always keeps its label. So keep static
+  values for all zones as the fallback (for example, yearly averages, see
+  [Data](#data)).
 - **Zones:** use Wattnet's codes ([list](https://github.com/wattnet/wattnet-docs/blob/main/docs/methodology/zone-definition.md#current-zone-list)) in `live.zones`,
   `carbon.zone` and `intensities`. Most are country codes, but countries
   with several bidding zones have no code of their own: for example, use
@@ -208,7 +210,8 @@ of some countries) in 15-minute steps, with flow tracing of imports.
   minute at first, doubling up to `refresh_interval`. Errors that concern
   all zones (a `429`, a `Retry-After`, refused or missing credentials) end
   the refresh; the next one waits for the `Retry-After` (at most 1 hour)
-  and goes on with the zone that was refused.
+  and goes on with the zone that was refused, or after it if the refresh
+  got no further than that zone.
 - **Credentials:** an account at Wattnet's [developer
   portal](https://developers.wattnet.eu) and an API credential (OAuth 2.0
   client credentials; the Free level is enough for a few processes and
@@ -265,16 +268,17 @@ transparent.
 
 | Label | Unit | Description |
 | --- | --- | --- |
-| `carbon.zone` | | grid zone of the backend, a key of `intensities` (e.g., a country code); compared without regard to case |
+| `carbon.zone` | | grid zone of the backend, a key of `intensities` and, with `live`, one of `live.zones` (for example, a country code); compared without regard to case |
 | `carbon.intensity` | gCO2e/kWh, 0 to 5000 | carbon intensity of the backend's electricity; takes precedence over the zone's entry in `intensities`, for example, for a data centre with its own supply, but not over a live value of the zone (see [Live carbon intensity](#live-carbon-intensity-opt-in)) |
 | `energy.pue` | 1 to 10 | power usage effectiveness of the backend's data centre; default `config.pue` |
 | `energy.power_per_core` | W, above 0 to 1000 | power draw per core, e.g., the CPU's TDP divided by its cores; default `config.power_per_core` |
 | `energy.power_per_gb` | W/GB, 0 to 100 | power draw per GB of memory; default `config.power_per_gb` |
 
-A backend with neither `carbon.intensity` nor a `carbon.zone` listed in
-`intensities` has no known carbon intensity: it is not ranked, but kept,
-after the ranked ones. Leave out the labels of a backend whose location
-or electricity you don't know, rather than guess.
+A backend with neither `carbon.intensity` nor a `carbon.zone` that has a
+recent live value or an entry in `intensities` has no known carbon
+intensity: it is not ranked, but kept, after the ranked ones. Leave out
+the labels of a backend whose location or electricity you don't know,
+rather than guess.
 
 These labels can serve other components too, e.g., footprint reports of
 the gateway: they describe the backend, not this plugin.
@@ -318,15 +322,15 @@ plugins:
 
 | Setting | Type | Default | Description |
 | --- | --- | --- | --- |
-| `config.intensities` | map of zone to number, 0 to 5000 | `{}` | carbon intensity of each grid zone, in gCO2e/kWh; zones are 1 to 32 letters, digits, `_` and `-` (e.g., `FI`, `SE-SE3`), compared without regard to case |
+| `config.intensities` | map of zone to number, 0 to 5000 | `{}` | carbon intensity of each grid zone, in gCO2e/kWh; zones are 1 to 32 letters, digits, `_` and `-` (for example, `FI`, `SE3`), compared without regard to case |
 | `config.pue` | number, 1 to 10 | `1.56` | PUE of backends without `energy.pue` |
 | `config.power_per_core` | number, above 0 to 1000 | `12.0` | power draw per core, in W, of backends without `energy.power_per_core` |
 | `config.power_per_gb` | number, 0 to 100 | `0.3725` | power draw per GB of memory, in W/GB, of backends without `energy.power_per_gb` |
 | `config.live` | object or `null` | `null` | live carbon intensities (see [Live carbon intensity](#live-carbon-intensity-opt-in)); off if `null` |
 | `config.live.provider` | `wattnet` | `wattnet` | source of the values |
 | `config.live.zones` | list of 1 to 32 zones | (required) | zones to refresh, as in `carbon.zone` and with the provider's codes; compared without regard to case |
-| `config.live.refresh_interval` | number, 60 to 86400 | `900` | seconds between refreshes; at most `max_age` |
-| `config.live.max_age` | number, 3600 to 86400 | `10800` | seconds after the time of a value up to which it is used; keep it well above the age of the newest values (about 1 hour) |
+| `config.live.refresh_interval` | number, 60 to 86400 | `900` | seconds between refreshes |
+| `config.live.max_age` | number, 7200 to 86400 | `10800` | seconds after the time of a value up to which it is used; at least 1.1 times `refresh_interval` plus 3600, as the newest data are about 1 hour old or more |
 | `config.live.request_interval` | number, 0 to 60 | `1.0` | least seconds between two requests of a refresh |
 | `config.live.wattnet.scope` | `life-cycle` or `operational` | `life-cycle` | scope of Wattnet's carbon footprint |
 | `config.live.wattnet.client_id_env` | name of an environment variable | `WATTNET_CLIENT_ID` | variable with the client ID |
