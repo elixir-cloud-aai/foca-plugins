@@ -101,14 +101,17 @@ step been left out. With the plugin in the first (or only) routing step,
 as in the preset [below](#a-preset-that-clients-choose), that is the first
 backend of the gateway's list (the first of `route.candidates_in` in the
 provenance that isn't at the gateway's own URL, which FOCA removes before
-routing), the backend that FOCA's `foca.routing.ordered` tries first. If
-the gateway's default pipeline routes otherwise, for example at random,
-put that routing in a step of its own before the carbon step: the steps of
-a phase run in turn, each on the order of the one before, so the backend
-that the earlier step put first is the default backend. The provenance
-doesn't record the order between two steps (`route.candidates_in` is the
-order before the whole phase), so read the estimate from
-`default_rate_estimate`, not from `rates`:
+routing). For configured backends, that is the backend that FOCA's
+`foca.routing.ordered` tries first; backends discovered in a service
+registry, though, come in the registry's order, which
+`foca.routing.ordered` shuffles. If the gateway's default pipeline routes
+otherwise (for example at random), or the list holds discovered backends,
+put the default routing in a step of its own before the carbon step: the
+steps of a phase run in turn, each on the order of the one before, so the
+backend that the earlier step put first is the default backend. The
+provenance doesn't record the order between two steps
+(`route.candidates_in` is the order before the whole phase), so read the
+estimate from `default_rate_estimate`, not from `rates`:
 
 ```yaml
 plugins:
@@ -133,13 +136,14 @@ to, times the hours it ran:
 - If it went to the backend ranked first, that estimate is
   `chosen_rate_estimate`.
 - Otherwise (failover), it is the element of `rates` at the backend's
-  position in `route.candidates_out` (in the provenance, `forward` names
-  the backend). It is unknown if the backend is not among the first 16
+  position in `route.candidates_out` (in the provenance, the backend of
+  the accepted attempt in `attempts`). It is unknown if the backend is not among the first 16
   rated ones (unrated backends follow the rated ones).
-- The savings of a request are unknown if `default_rate_estimate` is `null`,
-  if a later routing step may have reordered the candidates, or if the
-  client chose backends (`selection`), which may filter or reorder them.
-  Count such requests rather than adding them as 0.
+- The savings of a request are unknown if `default_rate_estimate` is
+  `null`, if a later routing step may have reordered the candidates (known
+  from the pipeline configuration), or if the client chose backends
+  (`selection`), which may filter or reorder them. Count such requests
+  rather than adding them as 0.
 
 Summed over all requests routed with the plugin (for example, those with
 the `green` preset), these differences give an estimate of the emissions
