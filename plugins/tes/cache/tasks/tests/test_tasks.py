@@ -1318,7 +1318,7 @@ def test_prefixes(url: str, expected: list[str]) -> None:
         url: URL.
         expected: Prefixes.
     """
-    assert _prefixes(url) == expected
+    assert _prefixes(url) == [*expected, ""]
 
 
 class LaterBackend(MemoryStoreBackend):
@@ -1802,14 +1802,38 @@ def test_full_stores_without_generation_give_no_lineage() -> None:
         ("https://h/a;v=1/b", None, "https://h/a/b"),
         ("https://%68/a", None, "https://h/a"),
         ("https://h?x", None, "https://h"),
+        ("https://h/a/QC report.html", None, "https://h/a/QC report.html"),
+        ("https://h/a/100%25.txt", None, "https://h/a/100%.txt"),
+        ("https://h/a/%2562", None, "https://h/a/b"),
+        ("https://h/a%2Fb", None, "https://h/a/b"),
+        ("https://h/a/b%3Fx", None, "https://h/a/b"),
+        (" ht\ttps://h/a\n", None, "https://h/a"),
+        ("\u2003https://h/a", None, "https://h/a"),
+        ("https://h/\u00e9", None, "https://h/\u00e9"),
+        ("file://localhost/data/f", None, "file:///data/f"),
+        ("file:/data/f", None, "file:///data/f"),
+        ("/data/f", None, "file:///data/f"),
         # may name any file of the host
+        ("data/f", None, "file://"),
+        ("https://h/x%252F..%252Fa", None, "https://h"),
+        ("https://h/a\x00b", None, "https://h"),
+        # may name any file
+        ("https://h .example/a", None, ""),
+        ("https://\uff53tore.example.org/a", None, ""),
+        ("https://st\u00adore.example.org/a", None, ""),
+        ("https://h%40x/a", None, ""),
+        ("https:///h/a", None, ""),
+        ("https:/h/a", None, ""),
+        ("//h/a", None, ""),
+        ("https://h\\a", None, ""),
+        ("https:\\\\h\\a", None, ""),
+        ("https://h?@x/a", None, ""),
+        ("\u00e9://h/a", None, ""),
+        ("", None, ""),
         ("https://h/x/../a/b", None, "https://h"),
         ("https://h/x/%2e%2e/a", None, "https://h"),
         ("https://h/x/..;v/a", None, "https://h"),
-        ("https://h/x%2Fa", None, "https://h"),
         ("https://h/x\\a", None, "https://h"),
-        ("https://h/a b", None, "https://h"),
-        ("/data/f", None, "/data/f"),
     ],
 )
 def test_locations(url: str, location: str | None, mark: str) -> None:
@@ -1822,6 +1846,27 @@ def test_locations(url: str, location: str | None, mark: str) -> None:
     """
     assert _location(url) == location
     assert _mark(url) == mark
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://h/%" + "25" * 100_000,
+        "https://h:" + "0" * 100_000 + "x/a",
+        "https://" + "a." * 100_000 + "!/a",
+        "https://h/" + "%61;/" * 50_000,
+    ],
+)
+def test_long_urls_take_little_time(url: str) -> None:
+    """The time to read a URL doesn't grow with the square of its length.
+
+    Args:
+        url: URL.
+    """
+    start = time.monotonic()
+    _location(url)
+    _mark(url)
+    assert time.monotonic() - start < 2
 
 
 @pytest.mark.parametrize(
@@ -1925,6 +1970,14 @@ def test_removed_locations_end_reuse() -> None:
         "https://store.example.org/out//f",
         "https://store.example.org/x/../out/f",
         "https://store.example.org/x/%2e%2e/out/f",
+        " https://store.example.org/out/f",
+        "ht\ttps://store.example.org/out/f",
+        "https://store.exam\nple.org/out/f",
+        "\u2003https://store.example.org/out/f",
+        "https://\uff53tore.example.org/out/f",
+        "https://store\u3002example.org/out/f",
+        "https:///store.example.org/out/f",
+        "https://store.example.org\\out\\f",
     ],
 )
 def test_writes_by_other_spellings_revoke_lineage(alias: str) -> None:
@@ -1943,6 +1996,31 @@ def test_writes_by_other_spellings_revoke_lineage(alias: str) -> None:
     submit(h, other_params(alias), "t2", make_principal("bob", token=fake_token("b")))
     _, annotations = outcome(h, new, alice())
     assert annotations == {"reason": "stale_outputs", "cache": "miss"}
+
+
+def test_odd_file_names_spare_the_rest() -> None:
+    """Spaces and percent signs in a file name end no other file's lineage."""
+    h = harness()
+    submit(h, make_task(), "t1", alice())
+    h.http.add("GET", task_url("t1"), json=earlier())
+    for name in ("QC report.html", "QC%20report.html", "100%25.txt"):
+        submit(h, other_params(f"s3://bucket/bob/{name}"), "t2", client("bob"))
+    _, annotations = outcome(h, make_task("run-2"), alice())
+    assert annotations["cache"] == "hit"
+
+
+def test_runs_outside_the_locations_hide_no_others() -> None:
+    """A newer task that can't be checked leaves the older ones usable."""
+    h = harness()
+    submit(h, make_task(), "t1", alice())
+    h.http.add("GET", task_url("t1"), json=earlier())
+    other = make_task(output="s3://elsewhere/b")
+    assert submit(h, other, "t2", alice())["request"]["cache"] == "hit"
+    h.http.add("GET", task_url("t2"), json=earlier("t2", outputs=other["outputs"]))
+    payload, annotations = outcome(h, make_task("run-3"), alice())
+    assert annotations["cache"] == "hit"
+    assert payload["inputs"][0]["url"] == make_task()["outputs"][0]["url"]
+    assert [item["id"] for item in entry(h, make_task())["tasks"]] == ["t2", "t1"]
 
 
 @pytest.mark.parametrize("extra", ["?sig=1", "#a", "/../f", "/%66"])

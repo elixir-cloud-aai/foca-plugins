@@ -246,9 +246,9 @@ class TasksConfig(BaseModel):
             location = _location(prefix.rstrip("/"))
             if location is None or _prefixes(location) is None:
                 raise ValueError(
-                    f"lineage_locations.{position} must be a URL with scheme, and"
-                    " without user information, query, fragment, `%`, `;`, or"
-                    " empty or dot segments"
+                    f"lineage_locations.{position} must be a plain URL (cf."
+                    " README, 'Lineage locations') with at most"
+                    f" {MAX_URL_DEPTH} parts"
                 )
             locations.append(location)
         return locations
@@ -265,6 +265,10 @@ class TasksParams(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     reuse: bool = True
+
+
+class Uncovered(Exception):
+    """An earlier output lies outside `lineage_locations`."""
 
 
 class MisroutedCopy(Exception):
@@ -809,7 +813,8 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         """Find a complete earlier task with the key, whose outputs hold.
 
         The tasks of the entry are read from the gateway, newest first,
-        until the first that is complete: that one decides. Failed or
+        until the first that is complete, with all outputs in
+        `lineage_locations`: that one decides. Failed or
         vanished tasks, and complete ones whose outputs were rewritten
         since (cf. `_verify()`), are removed from the entry.
 
@@ -842,9 +847,13 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
                 ctx.record("reason", "lookup_failed")
                 return None
             if isinstance(verdict, dict):
-                return self._reuse(
-                    task, key, owner, verdict, item, store, entry_key, ctx
-                )
+                try:
+                    return self._reuse(
+                        task, key, owner, verdict, item, store, entry_key, ctx
+                    )
+                except Uncovered:
+                    ctx.record("reason", "unverifiable")
+                    continue
             # `gone` or `ended`
             ctx.record("reason", "invalidated")
             dropped.add(item["id"])
@@ -907,8 +916,11 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
 
         Returns:
             The earlier task, its item and the copy task; `None` if the
-            earlier task lacks an output, or its outputs were rewritten, or
-            one of them is outside the locations that the operator listed.
+            earlier task lacks an output, or its outputs were rewritten.
+
+        Raises:
+            Uncovered: One of its outputs is outside the locations that the
+                operator listed; an older task's may not be.
         """
         try:
             copy = copy_task(
@@ -927,8 +939,7 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
             for source in copy["inputs"]
         ]
         if not all(self._covered(store, keys) for keys, _ in sources):
-            ctx.record("reason", "unverifiable")
-            return None
+            raise Uncovered
         # a reset since the request read the generation revokes the hit
         ctx.state.pop("generation", None)
         try:
@@ -1628,29 +1639,44 @@ PORTS = {"ftp": "21", "http": "80", "https": "443"}
 """Default ports of URL schemes."""
 
 
-UNPLAIN = re.compile(r"[?#%;\\\x00-\x20\x7f]")
+SCHEME = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*)://([^/?#\\]*)(.*)", re.DOTALL)
+"""URL with a scheme: scheme, authority, and the rest."""
+
+
+HOST = re.compile(r"([A-Za-z0-9._-]*[A-Za-z0-9_-]|\[[0-9A-Fa-f:.]+\])\.?(?::([0-9]*))?")
+"""Authority without user information: host and port."""
+
+
+MAX_DECODINGS = 8
+"""Most times that a path is decoded to see what it may name."""
+
+
+UNPLAIN = re.compile(r"[^!-~]|[?#%;\\]")
 """Characters of URLs that may have other spellings, or end their path."""
 
 
-def _host(scheme: str, authority: str) -> str:
-    """Normalize the host of a URL.
+def _root(scheme: str, authority: str) -> str | None:
+    """Normalize scheme and host of a URL.
 
     Args:
-        scheme: Scheme, in lowercase.
-        authority: Authority of the URL.
+        scheme: Scheme.
+        authority: Authority of the URL, without user information.
 
     Returns:
-        Host in lowercase, without user information, with the port unless it
-        is the scheme's default.
+        URL without path: scheme and host in lowercase, with the port unless
+        it is the scheme's default, or `file://` for that scheme, whose host
+        clients ignore; `None` if the host isn't one that all clients read
+        alike (e.g., with characters that some map to others).
     """
-    host = unquote(authority).rpartition("@")[2].lower()
-    name, _, port = host.rpartition(":")
-    # not the colons of IPv6 addresses
-    if not name or not (port.isdigit() or port == ""):
-        name, port = host, ""
-    port = port.lstrip("0")
-    name = name.rstrip(".")
-    return name if port in ("", PORTS.get(scheme)) else f"{name}:{port}"
+    scheme = scheme.lower()
+    if scheme == "file":
+        return "file://"
+    match = HOST.fullmatch(authority)
+    if match is None:
+        return None
+    host, port = match[1].lower(), (match[2] or "").lstrip("0")
+    suffix = "" if port in ("", PORTS.get(scheme)) else f":{port}"
+    return f"{scheme}://{host}{suffix}"
 
 
 def _location(url: str) -> str | None:
@@ -1664,22 +1690,22 @@ def _location(url: str) -> str | None:
         url: URL.
 
     Returns:
-        The URL with scheme and host normalized (cf. `_host()`); `None` if
-        it has no scheme, or has user information, a query, a fragment,
-        percent-encoded characters, path parameters, backslashes,
-        whitespace, control characters, or empty or dot segments in its
-        path (which a trailing slash makes, too).
+        The URL with scheme and host normalized (cf. `_root()`); `None` if
+        it has no scheme or an unusual host, or has user information, a
+        query, a fragment, percent-encoded characters, path parameters,
+        backslashes, characters other than printable ASCII, or empty or dot
+        segments in its path (which a trailing slash makes, too).
     """
-    scheme, separator, rest = url.partition("://")
-    if not separator or UNPLAIN.search(url):
+    match = None if UNPLAIN.search(url) else SCHEME.fullmatch(url)
+    if match is None:
         return None
-    authority, slash, path = rest.partition("/")
-    if "@" in authority:
+    scheme, authority, path = match.groups()
+    root = _root(scheme, authority)
+    if root is None or (root == "file://" and authority):
         return None
-    if slash and any(segment in ("", ".", "..") for segment in path.split("/")):
+    if any(segment in ("", ".", "..") for segment in path.split("/")[1:]):
         return None
-    scheme = scheme.lower()
-    return f"{scheme}://{_host(scheme, authority)}{slash}{path}"
+    return root + path
 
 
 def _mark(url: str) -> str:
@@ -1692,21 +1718,42 @@ def _mark(url: str) -> str:
         url: URL.
 
     Returns:
-        The location it names, without query, fragment, path parameters and
-        empty segments, and decoded; only the host if its path may lead
-        elsewhere (cf. `_ambiguous()`). URLs without scheme stay as they
-        are.
+        The location it names, as lenient clients read it: without
+        surrounding whitespace, line breaks, query, fragment, path
+        parameters and empty segments, and decoded; only the host if its
+        path may lead elsewhere on it (dot segments, backslashes, control
+        characters); the empty string if it may name any file, as its
+        scheme or host are unusual. Paths without scheme are files.
     """
-    scheme, separator, rest = url.partition("://")
-    if not separator:
-        return url
-    authority, _, path = re.split(r"[?#]", rest, maxsplit=1)[0].partition("/")
-    scheme = scheme.lower()
-    root = f"{scheme}://{_host(scheme, authority)}"
-    if _ambiguous(f"{scheme}://h/{path}"):
-        return root
-    segments = [unquote(part.partition(";")[0]) for part in path.split("/")]
-    return "/".join([root, *(segment for segment in segments if segment)])
+    url = re.sub(r"[\t\r\n]", "", url).strip()
+    match = SCHEME.fullmatch(url)
+    root: str | None
+    if match is not None:
+        scheme, authority, path = match.groups()
+        root = _root(scheme, unquote(authority.rpartition("@")[2]))
+        if path.startswith("\\") or (path[:1] in ("?", "#") and "@" in path):
+            # clients disagree on where the host ends
+            root = None
+    else:
+        path = re.sub(r"^file:", "", url, flags=re.IGNORECASE)
+        local = path and not path.startswith(("//", "\\"))
+        root = "file://" if local and ":" not in path.split("/")[0] else None
+        if root is not None and not path.startswith("/"):
+            # relative to an unknown directory
+            return root
+    if root is None:
+        return ""
+    # clients may decode more than once
+    for _ in range(MAX_DECODINGS):
+        path = re.split(r"[?#]", path, maxsplit=1)[0]
+        segments = [part.partition(";")[0] for part in path.split("/")]
+        if re.search(r"[\\\x00-\x1f\x7f]", path) or {".", ".."} & set(segments):
+            return root
+        decoded = unquote(path)
+        if decoded == path:
+            return "/".join([root, *(segment for segment in segments if segment)])
+        path = decoded
+    return root
 
 
 AMBIGUOUS = re.compile(r"%2e|%2f|%3b|%5c|%25|\\|[\x00-\x20\x7f]", re.IGNORECASE)
@@ -1782,8 +1829,9 @@ def _prefixes(url: str) -> list[str] | None:
         url: URL.
 
     Returns:
-        The URL and its prefixes, longest first; `None` if it has more than
-        `MAX_URL_DEPTH` parts.
+        The URL and its prefixes, longest first, and the empty string (for
+        writes that may go anywhere, cf. `_mark()`); `None` if it has more
+        than `MAX_URL_DEPTH` parts.
     """
     scheme, separator, rest = url.partition("://")
     if not separator:
@@ -1792,8 +1840,11 @@ def _prefixes(url: str) -> list[str] | None:
     if len(parts) > MAX_URL_DEPTH:
         return None
     return [
-        f"{scheme}{separator}{'/'.join(parts[:end])}"
-        for end in range(len(parts), 0, -1)
+        *(
+            f"{scheme}{separator}{'/'.join(parts[:end])}"
+            for end in range(len(parts), 0, -1)
+        ),
+        "",
     ]
 
 

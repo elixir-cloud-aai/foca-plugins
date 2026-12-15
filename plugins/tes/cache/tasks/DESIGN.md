@@ -92,7 +92,9 @@ Only **plain** URLs get records: those with one spelling, which the README
 lists. A write to any other URL (for example, `/x/../a`, `/%61` or
 `/a?versionId=1`) may change a file that has a record under its plain URL.
 So it marks the file that it may name as written, like a directory output
-(see below), or the whole host if its path may lead elsewhere.
+(see below), the whole host if its path may lead elsewhere, or everything
+if clients may not agree on its host. Scheme and host are checked against
+what is allowed, not against known tricks.
 
 A record gives lineage only if it fails none of these checks:
 
@@ -293,6 +295,7 @@ with the caller's token):
 | Earlier task | Lookup |
 | --- | --- |
 | `COMPLETE`, all requested output paths among its outputs, their URLs still with the lineage of the key and path | hit |
+| `COMPLETE`, an output URL outside `lineage_locations` | next task of the entry |
 | `COMPLETE`, an output URL rewritten since | the task leaves the entry: miss |
 | `COMPLETE`, a requested output path missing | miss |
 | `QUEUED`, `INITIALIZING`, `RUNNING`, `PAUSED`, `CANCELING`, `UNKNOWN` | next task of the entry |
@@ -300,12 +303,12 @@ with the caller's token):
 | `401`, `403`, `404` | the task leaves the entry; next task of the entry |
 | other answers, network errors | miss; the entry stays |
 
-The first complete task decides, so a lookup reads at most `entry_tasks`
-tasks (2 by default). The reads are synchronous calls of the gateway to
-itself while it handles the request: the gateway needs spare request
-threads, or more than one replica, for them (cf. the README's "Limits").
-An in-process lookup, without HTTP, would need a gateway API for plugins
-and is left for later.
+The first complete task in `lineage_locations` decides, so a lookup reads
+at most `entry_tasks` tasks (2 by default). The reads are synchronous
+calls of the gateway to itself while it handles the request: the gateway
+needs spare request threads, or more than one replica, for them (cf. the
+README's "Limits"). An in-process lookup, without HTTP, would need a
+gateway API for plugins and is left for later.
 
 With the event, the plugin will mark entries complete or remove them when
 tasks finish, and look up only complete ones; the check through the

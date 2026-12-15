@@ -77,7 +77,8 @@ The design, its limits and how to show the savings are in
    identifiers at the gateway, newest first. Each is read from the
    gateway's own task endpoint (`GET <gateway_url>/tasks/{id}?view=BASIC`,
    through `ctx.http`, with the caller's token, so that the gateway checks
-   ownership again), until the first that is `COMPLETE`, which decides:
+   ownership again), until the first that is `COMPLETE` with all outputs in
+   `lineage_locations`, which decides:
    - `COMPLETE`, with all requested output paths among its outputs, and
      each of its output URLs still recorded as written last by this very
      task, uncontested (no other task, of any caller, rewrote it since, or
@@ -93,8 +94,8 @@ The design, its limits and how to show the savings are in
      read;
    - other answers or errors: the task runs, the entry stays.
 
-   Outputs outside `lineage_locations` can't be checked: if one of the
-   earlier task's outputs lies outside, there is no hit (`unverifiable`).
+   Outputs outside `lineage_locations` can't be checked: a task with one
+   stays in the entry, but is passed over (`unverifiable`).
    Without any location, the plugin only records tasks.
 4. On a hit, rewrites the task into a **copy task**: the earlier outputs
    become its inputs, at the paths of the outputs; the outputs stay; one
@@ -155,8 +156,7 @@ lineage, `backend_mismatch`):
      files at or below it have no lineage any more;
    - outputs whose URL isn't plain (see [Lineage
      locations](#lineage-locations)): the file that the URL may also name
-     is marked likewise, or the whole host if its path may lead elsewhere
-     (for example, `..`);
+     is marked likewise, or the whole host, or everything;
    - a task with more than `max_outputs` outputs: marks on the
      directories that hold its outputs, instead of one record per
      output; if they lie in too many locations to mark
@@ -237,9 +237,11 @@ trusted:
   deletion and recreation. The plugin can't check this, and reuses wrong
   files if it isn't true. Also that the files there are always written
   under the listed scheme and host (`s3://bucket/f` and
-  `https://s3.example.org/bucket/f` are two files for the plugin). Also
-  that the plugin's step runs for every task that the gateway accepts: in
-  every pipeline and preset that clients can choose (for example, in
+  `https://s3.example.org/bucket/f` are two files for the plugin, as are
+  `http` and `https` URLs): as callers choose the URLs, list a location
+  only if backends can't write it by another address. Also that the
+  plugin's step runs for every task that the gateway accepts: in every
+  pipeline and preset that clients can choose (for example, in
   `plugins.client_pipelines.prepend`), without a timeout in its `response`
   phase. And that all tasks accepted while no location was listed have
   ended when the first one is: the plugin didn't record what they may
@@ -314,8 +316,10 @@ trusted:
 - **Signed or expiring output URLs:** don't use the plugin for tasks that
   write to them. Such a URL often only allows writing, and can't be read
   once it has expired. Those with a query string (as S3 presigned URLs
-  have) are never reused; others make each copy fail once before the task
-  runs anew. How to pass credentials safely is an open question
+  have) are never reused. Others (for example, if a workflow engine gives
+  each task URLs with a signature in the path) make each copy fail once
+  before the task runs anew: don't list such locations. How to pass
+  credentials safely is an open question
   ([generic-issues#247](https://github.com/elixir-cloud-aai/generic-issues/issues/247)).
 - **Gateway endpoint:** `gateway_url` must be the gateway's public `https`
   URL, as `ctx.http` connects to public addresses only (unless the
@@ -413,16 +417,6 @@ into `plugins.client_pipelines.prepend`, which doesn't count.
 | --- | --- | --- | --- |
 | `reuse` | boolean | `true` | Reuse earlier tasks; `false` records tasks only (for example, to fill the cache, or to measure without it) |
 
-## Data transfers
-
-None by default. With `probe_etags`, the plugin sends `HEAD` requests to
-the URLs of `https` inputs that have no other identity, from the gateway,
-without credentials: the hosts of the inputs see the gateway's address and
-the URLs, as they do when backends download them.
-
-The lookups go to the gateway itself (`gateway_url`), with the caller's
-own token.
-
 ### Lineage locations
 
 `lineage_locations` switches reuse on, per storage location:
@@ -433,13 +427,29 @@ own token.
 - A hit needs **every** output of the earlier task in a listed location,
   and an input has a lineage identity only there. A task that reads in one
   location and writes to another needs both listed.
-- Only plain URLs count: with a scheme, and without user information,
-  query string, fragment, `%`, `;`, backslashes, whitespace, or empty or
+- Only plain URLs count: printable ASCII with a scheme, and without user
+  information, query string, fragment, `%`, `;`, backslashes, or empty or
   dot segments in the path. Other URLs may be another spelling of a listed
-  file, so they are never reused, and a task that writes to one ends the
-  lineage of what it may name.
+  file, so they are never reused.
+- A task that writes to another URL ends the lineage of what it may name,
+  for `cache_ttl` and for all callers: one file (for example, `/a%20b`),
+  the whole host (dot segments, backslashes), or everything, if the host
+  is unusual (for example, with a space or letters outside ASCII).
 - If a location is removed, tasks that wrote or read there are no longer
-  reused.
+  reused. Copies made of them before, in other locations, still are. If
+  you remove a location because files there were changed from outside,
+  revoke all lineage: run the gateway with an empty list until a task with
+  outputs was submitted, then set the new list.
+
+## Data transfers
+
+None by default. With `probe_etags`, the plugin sends `HEAD` requests to
+the URLs of `https` inputs that have no other identity, from the gateway,
+without credentials: the hosts of the inputs see the gateway's address and
+the URLs, as they do when backends download them.
+
+The lookups go to the gateway itself (`gateway_url`), with the caller's
+own token.
 
 ## Data stored
 
