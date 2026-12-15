@@ -38,27 +38,38 @@ what determines a task's outputs:
 A version number in the key lets later versions change it without wrong
 hits.
 
-Images with mutable tags are not cached: by default `latest` (also images
-without tag); `require_image_digest` restricts the cache to images pinned
-by digest (`@sha256:…`). Tags such as `quay.io/biocontainers/x:1.2--h1` are
-immutable by convention, so they are accepted.
+Images are inputs too, and tags move (`:dev`, `:main`, `:3`, and also
+tags that are immutable only by convention), so by default only images
+pinned by a well-formed digest (`@sha256:` and 64, or `@sha512:` and 128
+lowercase hexadecimal digits) are cached; a malformed digest is never
+accepted. Operators whose registries never move tags may turn
+`require_image_digest` off: then only images of `mutable_image_tags`
+(default `latest`, also images without tag) are refused, and every other
+tag is trusted not to move.
 
 ### Content identity of inputs
 
 TES inputs have no checksum, and the same URL can point to new content
-tomorrow, so a URL alone is not an identity. An input has one if:
+tomorrow, so a URL alone is not an identity. Identity comes from content
+the plugin can check, or from an operator's explicit trust; when neither
+gives one, the task is not cached (fail closed). An input has one if:
 
 1. it has inline `content`: its SHA-256;
 2. its URL matches a pattern of `immutable_urls` (e.g., content-addressed
-   or versioned stores, DRS URIs): the URL itself;
-3. `probe_etags` is on and an `https` URL answers a `HEAD` request with a
-   strong `ETag`: URL and ETag;
-4. `lineage` is on and the input is a file at a URL that is an output of
-   an earlier task of the same owner that went through the plugin: the key
-   of that task and the output's path (provenance-based identity, as in
-   Galaxy's job cache). This is what makes caches of whole workflows work:
-   the outputs of a cached step have the identity of the step that made
-   them, wherever they were copied to.
+   or versioned stores, DRS URIs), which the operator vouches for: the URL
+   itself; URLs that clients may resolve to another location than they
+   read as (for example, with dot segments; listed in the README) never
+   match;
+3. `probe_etags` is on and an `https` URL of a file answers a `HEAD`
+   request with a strong `ETag`: URL and ETag (the `ETag` of a directory
+   URL says nothing about the files below it);
+4. `lineage` is on (off by default) and the input is a file at a URL
+   that is an output of an earlier task of the same owner that went
+   through the plugin: the key of that task and the output's path
+   (provenance-based identity, as in Galaxy's job cache). This is what
+   makes caches of whole workflows work: the outputs of a cached step
+   have the identity of the step that made them, wherever they were
+   copied to.
 
 A task with any other input is not cached. Cheap identities (content,
 lineage, immutable URLs) are taken for all inputs, after the cheap checks
@@ -131,16 +142,37 @@ A record gives lineage only if it fails none of these checks:
   first write), nothing has lineage.
 
 Writes from outside the gateway (uploads, tasks sent to backends directly)
-are not seen; operators whose users do that turn `lineage` off. Without
-lineage, earlier outputs can't be checked: there are no hits, unless the
-operator asserts `unique_output_urls` (every task writes URLs of its own,
-e.g., one prefix per run, and nothing rewrites them).
+are not seen, so lineage is a trust assumption of the operator and off by
+default: operators turn it on only if nothing but tasks through the
+gateway writes the URLs that tasks write. Without lineage, earlier outputs
+can't be checked: there are no hits, unless the operator asserts
+`unique_output_urls` (every task writes URLs of its own, for example, one
+prefix per run, and nothing rewrites them). By default, the plugin thus
+only records tasks. While lineage is off, every task with outputs deletes
+the lineage generation, so that records from before can't give lineage
+once it is turned on again (also across replicas whose settings differ
+for a while). Tasks accepted while it was off leave no other trace, so
+operators turn it on only once these have ended.
+
+An input's lineage identity also needs the writer's item in its entry
+(it may have been evicted or have expired), and the writer's own `reads`
+must still hold, so that the outputs of a reader of rewritten data don't
+pass as the writer's.
 
 Remaining gaps, all needing writes that the gateway doesn't see in time:
 
-- Between the check and the copy: an output URL that another task
-  rewrites after the lookup checked it, while the copy task runs, is
-  copied as it is then.
+- Between the check and the read: a URL that a task reads by lineage
+  (an input with a lineage identity, or an earlier output that a copy
+  task copies) and that another task rewrites after the check, while the
+  reader waits or runs, is read as it is then. The store keeps what the
+  reader read by lineage and from which writer (`reads`: one small entry
+  per file, with hashes instead of URLs, as these may hold credentials);
+  the reader is reused, and its outputs give lineage, only while each of
+  these URLs still has the lineage of that writer. A rewrite thus reaches
+  the reader's own outputs, but no later hit and no reader of them. A
+  task that rewrites a URL that it read itself (such as a copy onto the
+  same URL) stays valid if its record replaced that very writer's; if
+  another task wrote in between, its record is contested.
 - A writer whose record couldn't be stored (a full store), or whose
   `response` step failed, and that finishes after a later writer of the
   same URL: the generation reset revokes the lineage before, but not the
@@ -156,6 +188,9 @@ Remaining gaps, all needing writes that the gateway doesn't see in time:
   one that recorded the newer writer by more than the delay.
 - A failed write whose reset and delete fail as well, in other gateway
   processes than the one that suspends lineage.
+- Tasks accepted while `lineage` was off that still run when it is turned
+  on (see above), or a generation that couldn't be deleted then
+  (annotation `store_error`).
 - A writer with more than `max_outputs` outputs in more than 1024
   top-level locations (annotation `lineage_unmarked`), or whose marks
   can't be stored.
@@ -199,14 +234,17 @@ In FOCA's plugin store (`ctx.store`): the gateway's database when it has
 one (shared by processes and replicas), otherwise per process. Entries:
 
 - per owner and key, the identifiers of up to `entry_tasks` tasks at the
-  gateway and of the backends that accepted them, newest first, with a
-  TTL (`cache_ttl`, default 7 days);
+  gateway and of the backends that accepted them, with the number of
+  files that each read by lineage (`reads`), newest first, with a TTL
+  (`cache_ttl`, default 7 days);
+- per file that a task read by lineage, hashes of its URL and the URL's
+  prefixes, and its writer's identifier;
 - per output URL, for all owners, the last writer (task identifier, key,
   hashes of owner and output path), or a mark that a directory or
   wildcard output wrote it, and one lineage generation, with the same
   TTL.
 
-No task payloads, outputs or tokens are stored; the gateway keeps the
+No task payloads, URLs, outputs or tokens are stored; the gateway keeps the
 tasks themselves. Entries are written in the `response` phase, when a
 backend has accepted the task (so the gateway's task identifier is known),
 and checked at the next lookup (below).
@@ -265,6 +303,10 @@ change and is left for later):
   copies), `<tag_prefix>source_backend` (the backend that ran it) and
   `<tag_prefix>avoided_core_seconds`, which the owner sees.
 
+Like any task with lineage inputs, a complete copy task is reused only
+while what it read still has the lineage of the task it read it from
+(its `reads`, see "Remaining gaps" above).
+
 The routing steps after the cache then choose the backend of the copy task
 as for any task (e.g., the closest to the data). The copy task itself
 becomes the newest task of the entry: once complete, it is reused as well,
@@ -321,6 +363,21 @@ Limits to state with the numbers: only tasks whose inputs have an identity
 are cached; engines that place each run's scripts at new URLs without
 content identity (e.g., a work directory per run) need `immutable_urls`,
 `probe_etags` or a client that sends scripts as inline content.
+
+## Trust assumptions
+
+Identity comes from content the plugin checks (inline content, image
+digests) or from an operator's explicit trust (`immutable_urls`,
+`probe_etags`, `lineage`, `unique_output_urls`, `require_image_digest`
+off); everything else fails closed. What each of these still trusts is
+listed once, in the README ("Trust assumptions"), for the operators who
+choose them.
+
+Checksums of inputs and outputs (a TES specification change) would
+replace the `ETag`, lineage and `unique_output_urls` assumptions with
+checks. A task-finished event of the gateway
+([proTES#594](https://github.com/elixir-cloud-aai/proTES/issues/594))
+narrows lineage's gaps (see "Learning outcomes").
 
 ## Not in this version
 

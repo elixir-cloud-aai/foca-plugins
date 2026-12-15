@@ -11,10 +11,14 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 import hashlib
 import json
+import re
 from typing import Any
 
 KEY_VERSION = 1
 """Version of the key: part of each key, raised when its parts change."""
+
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}|sha512:[0-9a-f]{128}")
+"""Digests of images that identify their content (OCI's registered ones)."""
 
 WILDCARDS = frozenset("*?[")
 """Characters of wildcard paths (TES 1.1 outputs), which are not cached."""
@@ -84,12 +88,15 @@ def check_image(image: Any, mutable_tags: Sequence[str], require_digest: bool) -
         require_digest: Whether images must be pinned by digest.
 
     Raises:
-        NotCacheable: The image is missing, has a mutable tag, or has no
-            digest although one is required.
+        NotCacheable: The image is missing, has a malformed digest, has a
+            mutable tag, or has no digest although one is required.
     """
     if not isinstance(image, str) or not image:
         raise NotCacheable("invalid_task")
     if "@" in image:
+        name, _, digest = image.rpartition("@")
+        if not name or not DIGEST.fullmatch(digest):
+            raise NotCacheable("invalid_image_digest")
         return
     if require_digest:
         raise NotCacheable("image_without_digest")

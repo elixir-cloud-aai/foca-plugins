@@ -56,6 +56,9 @@ LINEAGE_KEY = "lineage"
 PREFIX_KEY = "prefix"
 """First part of the keys of URLs that directory or wildcard outputs wrote."""
 
+READ_KEY = "read"
+"""First part of the keys of what tasks read by lineage (one entry each)."""
+
 GENERATION_KEY = "generation"
 """Key of the lineage generation, which revokes all lineage when it changes."""
 
@@ -74,6 +77,9 @@ grows the store."""
 
 MAX_MARKERS = 1024
 """Most directories that a writer with too many outputs marks."""
+
+MAX_READS = 1024
+"""Most URLs that a task reads by lineage (the most inputs or outputs)."""
 
 MAX_URL_DEPTH = 32
 """Most parts of a URL that has lineage (one store read per part)."""
@@ -119,12 +125,18 @@ class TasksConfig(BaseModel):
         max_outputs: Most outputs of a task that is cached.
         max_inputs: Most inputs of a task that is cached.
         immutable_urls: Regular expressions (whole match) of input URLs
-            whose content never changes; the URL is their identity.
-        probe_etags: Whether to identify `https` inputs by a strong `ETag`
-            of a `HEAD` request (to the input's host).
+            whose content never changes, as the operator vouches; the URL
+            is their identity. URLs with dot segments in their path, user
+            information, backslashes, or percent-encoded dots, slashes,
+            backslashes or percent signs never match.
+        probe_etags: Whether to identify `https` file inputs by a strong
+            `ETag` of a `HEAD` request (to the input's host).
         lineage: Whether output URLs of tasks through the plugin identify
             the inputs that read them, and are checked at hits (that the
-            earlier outputs weren't rewritten since).
+            earlier outputs weren't rewritten since). Off by default: turn
+            it on only if nothing but tasks through the gateway writes the
+            URLs that tasks write (no uploads, no tasks sent to backends
+            directly), which the plugin can't verify.
         unique_output_urls: Whether every task writes output URLs of its
             own, which nothing rewrites; only then are there hits without
             `lineage`, whose outputs can't be checked otherwise.
@@ -136,7 +148,8 @@ class TasksConfig(BaseModel):
         mutable_image_tags: Image tags that move; images with them (or
             without tag) are not cached.
         require_image_digest: Whether only images pinned by digest are
-            cached.
+            cached. On by default: tags can move; turn it off only if the
+            images' tags other than `mutable_image_tags` never move.
         tag_prefix: Prefix of the tags of copy tasks (`source_task`,
             `source_backend`, `avoided_core_seconds`); empty: no tags.
         cache_unattributed_clients: Whether service clients that name no
@@ -158,11 +171,11 @@ class TasksConfig(BaseModel):
     max_inputs: int = Field(default=64, ge=1, le=1024)
     immutable_urls: list[str] = []
     probe_etags: bool = False
-    lineage: bool = True
+    lineage: bool = False
     unique_output_urls: bool = False
     max_lineage_checks: int = Field(default=4, ge=0, le=64)
     mutable_image_tags: list[str] = ["latest"]
-    require_image_digest: bool = False
+    require_image_digest: bool = True
     tag_prefix: str = Field(default="cache.", max_length=64)
     cache_unattributed_clients: bool = False
 
@@ -251,8 +264,9 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
     )
     data_stored = (
         "Identifiers of the caller's tasks at the gateway and of the backends"
-        " that accepted them, by a hash of the caller's identity and of the"
-        " task's cache key, for up to 'cache_ttl'",
+        " that accepted them, with the URLs that each read by lineage and"
+        " their writers' identifiers, by a hash of the caller's identity and"
+        " of the task's cache key, for up to 'cache_ttl'",
         "Per output URL of every accepted task (of all callers), by a hash of"
         " the URL: the last writer's task identifier, cache key, and hashes"
         " of its owner and output path; markers of URLs that directory"
@@ -346,6 +360,11 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         task.clear()
         task.update(copy)
         ctx.state["source"] = source
+        if ctx.store is not None and self.settings.lineage:
+            ctx.state["reads"] = [
+                _read(_url_keys(ctx.store, source["url"]), item["id"])
+                for source in copy["inputs"]
+            ]
         ctx.record("cache", "hit")
         if isinstance(backend, str):
             ctx.state["source_backend"] = backend
@@ -400,12 +419,19 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
                 outputs = _written(original) if isinstance(original, Mapping) else []
             writer = tuple(owner) if owner is not None else _owner(ctx.principal)
             self._record_writes(store, writer, key, task_id, outputs, ctx)
+        elif _written(ctx.original if isinstance(ctx.original, Mapping) else {}):
+            # unseen writes: lineage recorded before can't hold once it is on
+            try:
+                store.delete(store.key_for(GENERATION_KEY))
+            except StoreError:
+                ctx.record("store_error", True)
         if owner is None or key is None or not isinstance(task_id, str) or not task_id:
             return
         try:
             self._record_task(store, owner, key, task_id, ctx)
             ctx.record("cache_stored", True)
-        except StoreError:
+        except (StoreError, ValueError):
+            # `ValueError`: the entry is larger than the store allows
             ctx.record("store_error", True)
 
     def _identify(
@@ -431,7 +457,9 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         url = item.get("url")
         if not isinstance(url, str) or not url:
             raise NotCacheable("input_without_identity")
-        if any(pattern.fullmatch(url) for pattern in self.patterns):
+        if not _ambiguous(url) and any(
+            pattern.fullmatch(url) for pattern in self.patterns
+        ):
             return f"url:{url}"
         return None
 
@@ -455,22 +483,64 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         """
         url = str(item["url"])
         store = ctx.store
-        if (
-            self.settings.lineage
-            and store is not None
-            and (item.get("type") or "FILE") == "FILE"
-        ):
+        is_file = (item.get("type") or "FILE") == "FILE"
+        if self.settings.lineage and store is not None and is_file:
             try:
-                record = self._lineage(store, self._owner_hash(store, owner), url, ctx)
+                keys = _url_keys(store, url)
+                record = self._writer(store, owner, keys, ctx)
             except StoreError:
                 record = None
-            if record is not None and self._task_state(record.task, ctx) == "complete":
+            if record is not None:
+                ctx.state.setdefault("reads", []).append(_read(keys, record.task))
                 return f"lineage:{record.key}:{record.path}"
-        if self.settings.probe_etags and url.startswith("https://"):
+        # the `ETag` of a directory URL says nothing about the files below
+        if self.settings.probe_etags and is_file and url.startswith("https://"):
             etag = _etag(url, ctx)
             if etag is not None:
                 return f"etag:{etag}:{url}"
         raise NotCacheable("input_without_identity")
+
+    def _writer(
+        self,
+        store: Store,
+        owner: tuple[str, ...],
+        keys: list[str] | None,
+        ctx: Context,
+    ) -> "Lineage | None":
+        """Get the complete last writer of a file URL, if its output holds.
+
+        Args:
+            store: Plugin store.
+            owner: Owner of the task that reads the URL.
+            keys: Store keys of the URL (cf. `_url_keys()`).
+            ctx: Context of the call (state: the writers found to hold,
+                kept for the rest of the phase).
+
+        Returns:
+            The URL's lineage record, if its writer completed, is still in
+            its entry, and what it read by lineage is unchanged; otherwise
+            `None`.
+
+        Raises:
+            StoreError: The store failed.
+        """
+        own = self._owner_hash(store, owner)
+        record = self._lineage(store, own, keys, ctx)
+        if record is None or self._task_state(record.task, ctx) != "complete":
+            return None
+        # read again: until it completed, the writer may have read a
+        # rewritten input, and the URL may have been rewritten as well
+        ctx.state.pop("generation", None)
+        again = self._lineage(store, own, keys, ctx)
+        if again is None or again.task != record.task:
+            return None
+        held = ctx.state.setdefault("held", {})
+        if record.task not in held:
+            item = self._writer_item(store, owner, record)
+            held[record.task] = item is not None and self._holds(
+                store, owner, item, ctx
+            )
+        return record if held[record.task] else None
 
     def _owner_hash(self, store: Store, owner: tuple[str, ...] | None) -> str:
         """Get the hash of an owner, as lineage records keep it.
@@ -488,14 +558,15 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         return store.key_for(OWNER_KEY, *owner).partition(":")[2]
 
     def _lineage(
-        self, store: Store, owner: str, url: str, ctx: Context
+        self, store: Store, owner: str, keys: list[str] | None, ctx: Context
     ) -> "Lineage | None":
         """Get the lineage of a file URL, if it holds for the owner.
 
         Args:
             store: Plugin store.
             owner: Hash of the owner (cf. `_owner_hash()`).
-            url: URL of a file.
+            keys: Store keys of the URL (cf. `_url_keys()`); `None` for
+                URLs that have no lineage.
             ctx: Context of the call (state: the lineage generation, once
                 read).
 
@@ -510,11 +581,9 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         Raises:
             StoreError: The store failed.
         """
-        normal = _normal(url)
-        prefixes = _prefixes(normal)
-        if prefixes is None:
+        if keys is None:
             return None
-        record = _decode(store.get(store.key_for(LINEAGE_KEY, normal)))
+        record = _decode(store.get(keys[0]))
         if (
             record is None
             or record.owner != owner
@@ -524,9 +593,8 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
             or record.generation != self._generation(store, ctx)
         ):
             return None
-        for prefix in prefixes:
-            if store.get(store.key_for(PREFIX_KEY, prefix)) is not None:
-                return None
+        if any(store.get(marker) is not None for marker in keys[1:]):
+            return None
         return record
 
     def _generation(self, store: Store, ctx: Context) -> str:
@@ -706,7 +774,8 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
                 own = self._owner_hash(store, owner)
                 holds = True
                 for source in copy["inputs"]:
-                    record = self._lineage(store, own, source["url"], ctx)
+                    keys = _url_keys(store, source["url"])
+                    record = self._lineage(store, own, keys, ctx)
                     if (
                         record is None
                         or record.key != key
@@ -715,6 +784,8 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
                     ):
                         holds = False
                         break
+                if holds:
+                    holds = self._holds(store, owner, item, ctx)
             except StoreError:
                 ctx.record("reason", "store_error")
                 return None
@@ -723,6 +794,75 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
                 self._remove(store, entry_key, item["id"], ctx)
                 return None
         return earlier, item, copy
+
+    def _holds(
+        self,
+        store: Store,
+        owner: tuple[str, ...],
+        item: Mapping[str, Any],
+        ctx: Context,
+    ) -> bool:
+        """Tell whether what a task read by lineage is still unchanged.
+
+        A task's item keeps the number of URLs that it read by lineage
+        (`reads`; for a copy task, the outputs it copied), and the store
+        one entry for each (cf. `_read()`). Each URL must still have the
+        lineage of the writer that the task read it from: a rewrite since,
+        also one while the task waited to read, makes its outputs unknown.
+        Only the task itself may have rewritten it: its record is
+        contested if it didn't replace that writer's (cf.
+        `_record_writes()`).
+
+        Args:
+            store: Plugin store.
+            owner: Owner of the task.
+            item: The task's item of its entry.
+            ctx: Context of the call.
+
+        Returns:
+            Whether every URL still has the lineage of its writer; `False`
+            for copy tasks without `reads`, and for missing or invalid
+            entries.
+
+        Raises:
+            StoreError: The store failed.
+        """
+        reads = item.get("reads")
+        if reads is None and "source" not in item:
+            return True
+        if not isinstance(reads, int) or not 1 <= reads <= MAX_READS:
+            return False
+        own = self._owner_hash(store, owner)
+        for number in range(reads):
+            read = store.get(store.key_for(READ_KEY, *owner, item["id"], str(number)))
+            if not isinstance(read, dict):
+                return False
+            record = self._lineage(store, own, read.get("keys"), ctx)
+            if record is None or record.task not in (read.get("writer"), item["id"]):
+                return False
+        return True
+
+    def _writer_item(
+        self, store: Store, owner: tuple[str, ...], record: "Lineage"
+    ) -> dict[str, Any] | None:
+        """Get the item of the writer of a lineage record in its entry.
+
+        Args:
+            store: Plugin store.
+            owner: Owner of the writer (the caller).
+            record: Lineage record.
+
+        Returns:
+            The writer's item; `None` if it is gone (e.g., expired).
+
+        Raises:
+            StoreError: The store failed.
+        """
+        entry = store.get(store.key_for(ENTRY_KEY, *owner, record.key))
+        for item in _items(entry):
+            if item["id"] == record.task:
+                return item
+        return None
 
     def _check(
         self, task_id: str, http: GuardedClient, token: str
@@ -792,6 +932,9 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
     ) -> None:
         """Add an accepted task to the entry of its key, newest first.
 
+        What it read by lineage is stored first, one entry per URL, so that
+        entries stay within the store's size limit.
+
         Args:
             store: Plugin store.
             owner: Owner of the task.
@@ -799,16 +942,31 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
             task_id: Identifier of the task at the gateway.
             ctx: Context of the call (state: `backend` that accepted the
                 task; of a hit: `source`, `source_backend`,
-                `core_seconds`).
+                `core_seconds`; `reads`).
 
         Raises:
             StoreError: The store failed.
+            ValueError: An entry is larger than the store allows.
         """
         entry_key = store.key_for(ENTRY_KEY, *owner, key)
         item: dict[str, Any] = {"id": task_id}
-        for name in ("backend", "source", "source_backend", "core_seconds"):
+        for name in (
+            "backend",
+            "source",
+            "source_backend",
+            "core_seconds",
+        ):
             if name in ctx.state:
                 item[name] = ctx.state[name]
+        reads = ctx.state.get("reads", [])
+        for number, read in enumerate(reads):
+            store.set(
+                store.key_for(READ_KEY, *owner, task_id, str(number)),
+                read,
+                ttl=self.settings.cache_ttl,
+            )
+        if reads:
+            item["reads"] = len(reads)
         items = [item] + [
             other for other in _items(store.get(entry_key)) if other["id"] != task_id
         ]
@@ -835,7 +993,9 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
           is contested, i.e., whether the URL's earlier writer may still
           write after it: it is another owner's or an unidentified task, it
           was not finished (cf. `max_lineage_checks`), or its record was
-          contested itself. Records are of one size, and those of URLs
+          contested itself, or it isn't the writer that this task read the
+          URL from by lineage (a task that rewrites its own input, e.g., a
+          copy onto the same URL). Records are of one size, and those of URLs
           with an earlier record are written first, so these replacements
           never grow the store.
         - Each directory or wildcard output marks its URL as written (for
@@ -870,13 +1030,22 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
                 if isinstance(task_id, str) and TASK_ID.fullmatch(task_id)
                 else ""
             )
+            read_from = {
+                read["keys"][0]: read["writer"] for read in ctx.state.get("reads", [])
+            }
             files = []
             for output in outputs:
                 if output["prefix"]:
                     continue
                 normal = _normal(output["url"])
-                previous = _decode(store.get(store.key_for(LINEAGE_KEY, normal)))
+                record_key = store.key_for(LINEAGE_KEY, normal)
+                previous = _decode(store.get(record_key))
                 below = self._marked(store, normal)
+                if record_key in read_from and (
+                    previous is None or previous.task != read_from[record_key]
+                ):
+                    # rewritten since this task's lookup, maybe before it read
+                    below = True
                 files.append((normal, output["path"], previous, below))
             # replacements first: they never grow the store
             files.sort(key=lambda file: file[2] is None)
@@ -1190,6 +1359,37 @@ def _normal(url: str) -> str:
     return f"{scheme}://{userinfo}{at}{host.lower()}{slash}{path}"
 
 
+AMBIGUOUS = re.compile(r"%2e|%2f|%3b|%5c|%25|\\|[\x00-\x20\x7f]", re.IGNORECASE)
+"""Parts of URLs that clients may resolve to other paths than they read."""
+
+
+def _ambiguous(url: str) -> bool:
+    """Tell whether a URL may name another location than it reads as.
+
+    Args:
+        url: URL.
+
+    Returns:
+        Whether it has user information or dot segments (also with path
+        parameters) in its path, or, anywhere (also in its query),
+        backslashes, control characters, whitespace, or percent-encoded
+        dots, slashes, semicolons, backslashes or percent signs (double
+        encoding).
+    """
+    if AMBIGUOUS.search(url):
+        return True
+    # `//host/path` (without scheme) has an authority, too
+    scheme, separator, rest = url.partition("//")
+    has_authority = separator and (not scheme or scheme.endswith(":"))
+    path = re.split(r"[?#]", rest if has_authority else url, maxsplit=1)[0]
+    if has_authority:
+        authority, _, path = path.partition("/")
+        if "@" in authority:
+            return True
+    # `..;x` is `..` to some servers (path parameters)
+    return any(segment.partition(";")[0] in (".", "..") for segment in path.split("/"))
+
+
 def _directory(url: str) -> str:
     """Get the key of a URL as a directory (cf. `_prefixes()`).
 
@@ -1254,6 +1454,41 @@ def _prefixes(url: str) -> list[str] | None:
         f"{scheme}{separator}{'/'.join(parts[:end])}"
         for end in range(len(parts), 0, -1)
     ]
+
+
+def _url_keys(store: Store, url: str) -> list[str] | None:
+    """Get the store keys that tell the lineage of a file URL.
+
+    Args:
+        store: Plugin store.
+        url: URL of a file.
+
+    Returns:
+        Key of the URL's lineage record, and those of the marks of the URL
+        and its prefixes (hashes, so that they can be stored: URLs may hold
+        credentials); `None` if the URL has too many parts for lineage.
+    """
+    normal = _normal(url)
+    prefixes = _prefixes(normal)
+    if prefixes is None:
+        return None
+    return [
+        store.key_for(LINEAGE_KEY, normal),
+        *(store.key_for(PREFIX_KEY, prefix) for prefix in prefixes),
+    ]
+
+
+def _read(keys: list[str] | None, writer: str) -> dict[str, Any]:
+    """Describe a URL that a task read by lineage.
+
+    Args:
+        keys: Store keys of the URL, which has lineage (cf. `_url_keys()`).
+        writer: Identifier of the task that wrote it last.
+
+    Returns:
+        JSON object for the store.
+    """
+    return {"keys": keys, "writer": writer}
 
 
 def _items(value: Any) -> list[dict[str, Any]]:
