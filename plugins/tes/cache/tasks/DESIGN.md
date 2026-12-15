@@ -55,11 +55,11 @@ the plugin can check, or from an operator's explicit trust; when neither
 gives one, the task is not cached (fail closed). An input has one if:
 
 1. it has inline `content`: its SHA-256;
-2. its URL matches a pattern of `immutable_urls` (e.g., content-addressed
-   or versioned stores, DRS URIs), which the operator vouches for: the URL
-   itself; URLs that clients may resolve to another location than they
-   read as (dot segments, backslashes, percent-encoded dots, slashes or
-   backslashes, user information) never match;
+2. its URL matches a pattern of `immutable_urls` (for example,
+   content-addressed or versioned stores, DRS URIs), which the operator
+   vouches for: the URL itself; URLs that clients may resolve to another
+   location than they read as (for example, with dot segments; listed in
+   the README) never match;
 3. `probe_etags` is on and an `https` URL of a file answers a `HEAD`
    request with a strong `ETag`: URL and ETag (the `ETag` of a directory
    URL says nothing about the files below it);
@@ -132,15 +132,16 @@ A record gives lineage only if it fails none of these checks:
   1024 top-level locations), so that files there have no lineage, and
   files that later writers write there are contested. Only if its outputs
   lie in more locations does it start a new generation, so that no caller
-  can revoke everyone's lineage with one ordinary task. Any failed write of lineage (e.g., a full store) starts a new
-  generation as well, which revokes all lineage at once. If the store
-  refuses that too, the generation is deleted (a new one is made at the
-  next read); if even that fails, lineage is suspended in that gateway
-  process (no lineage, no hits) until a reset succeeds. Records have one size, and replacements are written before new
-  records, so they never grow the store; the generation always exists, so
-  a reset replaces it with a value of the same size, which even a full
-  store accepts. Without a stored generation (a full store before the
-  first write), nothing has lineage.
+  can revoke everyone's lineage with one ordinary task. Any failed write
+  of lineage (for example, a full store) starts a new generation as well,
+  which revokes all lineage at once. If the store refuses that too, the
+  generation is deleted (a new one is made at the next read); if even that
+  fails, lineage is suspended in that gateway process (no lineage, no
+  hits) until a reset succeeds. Records have one size, and replacements
+  are written before new records, so they never grow the store; the
+  generation always exists, so a reset replaces it with a value of the
+  same size, which even a full store accepts. Without a stored generation
+  (a full store before the first write), nothing has lineage.
 
 Writes from outside the gateway (uploads, tasks sent to backends directly)
 are not seen, so lineage is a trust assumption of the operator and off by
@@ -152,7 +153,8 @@ prefix per run, and nothing rewrites them). By default, the plugin thus
 only records tasks. While lineage is off, every task with outputs deletes
 the lineage generation, so that records from before can't give lineage
 once it is turned on again (also across replicas whose settings differ
-for a while).
+for a while). Tasks accepted while it was off leave no other trace, so
+operators turn it on only once these have ended.
 
 An input's lineage identity also needs the writer's item in its entry
 (it may have been evicted or have expired), and the writer's own `reads`
@@ -164,11 +166,15 @@ Remaining gaps, all needing writes that the gateway doesn't see in time:
 - Between the check and the read: a URL that a task reads by lineage
   (an input with a lineage identity, or an earlier output that a copy
   task copies) and that another task rewrites after the check, while the
-  reader waits or runs, is read as it is then. The reader's item keeps
-  what it read by lineage and from which writer (`reads`); the reader is
-  reused, and its outputs give lineage, only while each of these URLs
-  still has the lineage of that writer. A rewrite thus reaches the
-  reader's own outputs, but no later hit and no reader of them.
+  reader waits or runs, is read as it is then. The store keeps what the
+  reader read by lineage and from which writer (`reads`: one small entry
+  per file, with hashes instead of URLs, as these may hold credentials);
+  the reader is reused, and its outputs give lineage, only while each of
+  these URLs still has the lineage of that writer. A rewrite thus reaches
+  the reader's own outputs, but no later hit and no reader of them. A
+  task that rewrites a URL that it read itself (such as a copy onto the
+  same URL) stays valid if its record replaced that very writer's; if
+  another task wrote in between, its record is contested.
 - A writer whose record couldn't be stored (a full store), or whose
   `response` step failed, and that finishes after a later writer of the
   same URL: the generation reset revokes the lineage before, but not the
@@ -184,6 +190,9 @@ Remaining gaps, all needing writes that the gateway doesn't see in time:
   one that recorded the newer writer by more than the delay.
 - A failed write whose reset and delete fail as well, in other gateway
   processes than the one that suspends lineage.
+- Tasks accepted while `lineage` was off that still run when it is turned
+  on (see above), or a generation that couldn't be deleted then
+  (annotation `store_error`).
 - A writer with more than `max_outputs` outputs in more than 1024
   top-level locations (annotation `lineage_unmarked`), or whose marks
   can't be stored.
@@ -210,7 +219,7 @@ proTES doesn't: it refuses FOCA's header for users acted for
 (`security.auth.on_behalf_of_header`), reads the user from a header of
 its own for identity tags, and keeps the service client as the owner of
 the task. A service client that names no user may thus serve many users
-(e.g., a WES gateway in front of proTES): the plugin skips such clients
+(for example, a WES gateway in front of proTES): the plugin skips such clients
 (`unattributed_client`), unless the operator sets
 `cache_unattributed_clients` for clients that act for one user, or whose
 users may share outputs.
@@ -218,7 +227,7 @@ users may share outputs.
 Each hit is checked a second time by the gateway itself: the plugin reads
 the earlier task from the gateway's own `GET /tasks/{id}` with the caller's
 token, which answers only for tasks the caller owns. A cache entry that
-named another owner's task (e.g., after a bug) would give `403` or `404`
+named another owner's task (for example, after a bug) would give `403` or `404`
 and be dropped, never reused.
 
 ## Where entries live
@@ -230,19 +239,21 @@ one (shared by processes and replicas), otherwise per process. Entries:
   gateway and of the backends that accepted them, with the URLs that each
   read by lineage and their writers (`reads`), newest first, with a TTL
   (`cache_ttl`, default 7 days);
+- per file that a task read by lineage, hashes of its URL and the URL's
+  prefixes, and its writer's identifier;
 - per output URL, for all owners, the last writer (task identifier, key,
   hashes of owner and output path), or a mark that a directory or
   wildcard output wrote it, and one lineage generation, with the same
   TTL.
 
-No task payloads, outputs or tokens are stored; the gateway keeps the
+No task payloads, URLs, outputs or tokens are stored; the gateway keeps the
 tasks themselves. Entries are written in the `response` phase, when a
 backend has accepted the task (so the gateway's task identifier is known),
 and checked at the next lookup (below).
 
-Slim gateways, without database and workers, are in tension with this:
-the cache needs a shared store and the gateway's task endpoint. A slim
-gateway can keep a shared store (e.g., Redis behind FOCA's store API) and
+Slim gateways, without database and workers, are in tension with this: the
+cache needs a shared store and the gateway's task endpoint. A slim gateway
+can keep a shared store (for example, Redis behind FOCA's store API) and
 read tasks from the backends instead of its own endpoint, or the cache
 moves into a separate service; the cache key and owner scoping stay.
 
@@ -295,9 +306,9 @@ change and is left for later):
   copies), `<tag_prefix>source_backend` (the backend that ran it) and
   `<tag_prefix>avoided_core_seconds`, which the owner sees.
 
-A complete copy task is reused only while the outputs it copied still
-have the lineage of the task it copied from (its `reads`, cf. "Remaining
-gaps").
+Like any task with lineage inputs, a complete copy task is reused only
+while what it read still has the lineage of the task it read it from
+(its `reads`, see "Remaining gaps" above).
 
 The copy task is pinned to the backend that accepted the task whose
 outputs it copies: those lie at that backend's storage, which other
@@ -320,7 +331,7 @@ with fresher outputs (cf. retention below).
 ## Invalidation
 
 - Entries expire after `cache_ttl`, which operators set below the retention of
-  the storage that outputs live in (e.g., storage that deletes run data
+  the storage that outputs live in (for example, storage that deletes run data
   after 30 days: a TTL of a few days).
 - Failed, canceled or vanished tasks, and tasks whose outputs were
   rewritten, leave their entry (table above).
@@ -337,7 +348,7 @@ with fresher outputs (cf. retention below).
 
 The plugin records per task, in the gateway's provenance records (counts
 and codes only, no personal data): `cache` (`hit`, `miss`, `skipped`),
-the reason of a miss or skip (e.g., `input_without_identity`), for hits
+the reason of a miss or skip (for example, `input_without_identity`), for hits
 `source_backend` (the backend that ran the reused task) and
 `avoided_core_seconds` (CPU cores requested by the earlier task times its
 run time), and `cache_stored` in the `response` phase. Hits are also
@@ -357,9 +368,9 @@ records are the evidence, the tags a convenience for the owner.
 
 What to show:
 
-1. A run of a workflow with inputs that have an identity (e.g., test data
-   at a versioned URL), then a re-run: hits for the tasks of the re-run,
-   per task in the provenance and tags.
+1. A run of a workflow with inputs that have an identity (for example,
+   test data at a versioned URL), then a re-run: hits for the tasks of the
+   re-run, per task in the provenance and tags.
 2. Avoided core-hours: the sum of `avoided_core_seconds` / 3600.
 3. Avoided energy and CO2e: avoided core-hours times the gateway's
    footprint parameters (power per core, PUE, carbon intensity of the
@@ -369,7 +380,7 @@ What to show:
 
 Limits to state with the numbers: only tasks whose inputs have an identity
 are cached; engines that place each run's scripts at new URLs without
-content identity (e.g., a work directory per run) need `immutable_urls`,
+content identity (for example, a work directory per run) need `immutable_urls`,
 `probe_etags` or a client that sends scripts as inline content.
 
 ## Trust assumptions

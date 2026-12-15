@@ -509,9 +509,9 @@ def test_copy_tasks_are_reused_with_their_source() -> None:
                 "backend": "b1",
                 "source": "t1",
                 "copied": "t1",
-                "reads": [["s3://bucket/run-1/b", "t1"]],
                 "source_backend": "b1",
                 "core_seconds": 2400.0,
+                "reads": 1,
             },
             {"id": "t1", "backend": "b1"},
         ]
@@ -2206,7 +2206,7 @@ def test_etags_do_not_identify_directories() -> None:
         "https://data.example.org/v1/a%2Fb",
         "https://data.example.org/v1/a%5cb",
         "https://data.example.org/v1/a\\..\\b",
-        "https://user@data.example.org/v1/reads.fq",
+        "https://data.example.org/v1/reads.fq@x/../y",
     ],
 )
 def test_ambiguous_urls_never_match_immutable_urls(url: str) -> None:
@@ -2251,6 +2251,17 @@ def test_ambiguous_urls(url: str, ambiguous: bool) -> None:
     assert _ambiguous(url) is ambiguous
 
 
+def test_user_information_never_matches_immutable_urls() -> None:
+    """URLs with user information get no URL identity, whatever the pattern."""
+    h = harness(config={"immutable_urls": ["https://.*"]})
+    for url, reason in (
+        ("https://user@data.example.org/v1/a", "input_without_identity"),
+        ("https://data.example.org/v1/a", None),
+    ):
+        annotations = submit(h, make_task(input_url=url), "t1", alice())
+        assert annotations["request"].get("reason") == reason
+
+
 def test_dot_segments_in_queries_are_fine() -> None:
     """Dots after the path (query) and URLs without scheme are no paths."""
     h = harness(
@@ -2285,23 +2296,12 @@ def test_copies_need_the_inputs_they_copied_unchanged() -> None:
     assert [item["id"] for item in entry(h, make_task())["tasks"]] == ["t1"]
 
 
-@pytest.mark.parametrize(
-    "reads",
-    [
-        None,
-        [],
-        "s3://bucket/run-1/b",
-        ["s3://bucket/run-1/b"],
-        [["s3://bucket/run-1/b"]],
-        [[1, "t1"]],
-        [["s3://bucket/run-1/b", "t9"]],
-    ],
-)
+@pytest.mark.parametrize("reads", [None, 0, -1, 1025, "1", [], 2])
 def test_copies_without_known_reads_are_not_reused(reads: Any) -> None:
     """Copies whose copied outputs aren't known, or rewritten, are stale.
 
     Args:
-        reads: `reads` of the copy's item.
+        reads: `reads` of the copy's item (1 entry is stored).
     """
     h = harness()
     submit(h, make_task("run-1"), "t1", alice())
@@ -2512,3 +2512,191 @@ def test_tags_of_the_plugin_cannot_be_forged() -> None:
     h = harness(config={"tag_prefix": ""})
     payload, _ = outcome(h, {**make_task(), "tags": forged}, alice())
     assert payload["tags"] == forged
+
+
+def many_outputs(run: str, number: int) -> dict[str, Any]:
+    """Build a task with several outputs at long URLs.
+
+    Args:
+        run: Part of the output URLs.
+        number: Number of outputs.
+
+    Returns:
+        Task.
+    """
+    task = make_task()
+    task["outputs"] = [
+        {"url": f"s3://bucket/{run}/{'x' * 80}/{n}", "path": f"/out/{n}"}
+        for n in range(number)
+    ]
+    return task
+
+
+def test_entries_of_tasks_with_many_files_fit_the_store() -> None:
+    """Tasks with the most inputs and outputs are stored, copied and reused."""
+    h = harness()
+    first = many_outputs("run-1", 64)
+    submit(h, first, "t1", alice())
+    h.http.add("GET", task_url("t1"), json=earlier("t1", outputs=first["outputs"]))
+    # a gather step reads all outputs
+    gather = make_task("a", output="s3://bucket/{run}/c")
+    gather["inputs"] = [
+        {"url": out["url"], "path": f"/in{out['path']}"} for out in first["outputs"]
+    ]
+    annotations = submit(h, gather, "g1", alice())
+    assert annotations["request"] == {"cache": "miss"}
+    assert annotations["response"] == {"cache_stored": True}
+    h.http.add("GET", task_url("g1"), json=earlier("g1", outputs=gather["outputs"]))
+    _, annotations = outcome(h, gather, alice())
+    assert annotations["cache"] == "hit"
+    # copies, and copies of copies
+    for number in (2, 3, 4):
+        again = many_outputs(f"run-{number}", 64)
+        annotations = submit(h, again, f"t{number}", alice())
+        assert annotations["request"]["cache"] == "hit"
+        assert annotations["response"] == {"cache_stored": True}
+        done = earlier(f"t{number}", outputs=again["outputs"])
+        h.http.add("GET", task_url(f"t{number}"), json=done)
+
+
+def test_entries_too_large_for_the_store_are_recorded() -> None:
+    """A task whose entry the store refuses for its size is annotated."""
+    h = harness()
+    annotations = submit(h, make_task(), "t" * 5000, alice())
+    assert annotations["response"] == {"store_error": True}
+
+
+def test_urls_are_stored_by_hash_only() -> None:
+    """No URL reaches the store in clear: they may hold credentials."""
+    stored: list[str] = []
+
+    class Spy(MemoryStoreBackend):
+        """Store backend that notes what is written."""
+
+        def set(self, *args: Any, **kwargs: Any) -> Any:
+            """Note the arguments, and write.
+
+            Args:
+                args: Arguments.
+                kwargs: Keyword arguments.
+
+            Returns:
+                Result of the backend.
+            """
+            stored.append(repr((args, kwargs)))
+            return super().set(*args, **kwargs)
+
+    h = PluginHarness(
+        Tasks,
+        config=CONFIG,
+        params={},
+        plugin_id=PLUGIN_ID,
+        http=FakeHttp(),
+        store_backend=Spy(),
+    )
+    url = "https://s.example.org/b?X-Amz-Signature=SECRET"
+    submit(h, make_task(output=url), "t1", alice())
+    done = earlier("t1", outputs=make_task(output=url)["outputs"])
+    h.http.add("GET", task_url("t1"), json=done)
+    task = make_task(input_url=url, output="s3://bucket/{run}/c")
+    assert submit(h, task, "r1", alice())["request"] == {"cache": "miss"}
+    assert submit(h, make_task("x"), "t2", alice())["request"]["cache"] == "hit"
+    assert stored
+    assert not any("SECRET" in value or "example.org" in value for value in stored)
+
+
+def test_copies_onto_the_same_url_are_reused() -> None:
+    """A copy that rewrites the output it copied, unchanged, is reused."""
+    h = harness()
+    submit(h, step(), "t1", alice())
+    for number in range(1, 5):
+        done = earlier(f"t{number}", outputs=step()["outputs"])
+        h.http.add("GET", task_url(f"t{number}"), json=done)
+        annotations = submit(h, step(), f"t{number + 1}", alice())
+        assert annotations["request"]["cache"] == "hit"
+
+
+def test_copies_onto_a_url_rewritten_since_are_not_reused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A copy onto the same URL is stale if another task wrote it between.
+
+    The other task wrote between the copy's lookup and its acceptance, so
+    that the copy may have read what the other task wrote.
+
+    Args:
+        monkeypatch: Pytest fixture.
+    """
+    h = harness()
+    submit(h, step(), "t1", alice())
+    h.http.add("GET", task_url("t1"), json=earlier("t1", outputs=step()["outputs"]))
+    h.http.add("GET", task_url("t2"), json=earlier("t2", outputs=step()["outputs"]))
+    now = tasks_module._now
+
+    def late() -> int:
+        monkeypatch.setattr(tasks_module, "_now", now)
+        submit(h, step("other"), "t2", alice())
+        return now()
+
+    monkeypatch.setattr(tasks_module, "_now", late)
+    annotations = submit(h, step(), "t3", alice())
+    assert annotations["request"]["cache"] == "hit"
+    h.http.add("GET", task_url("t3"), json=earlier("t3", outputs=step()["outputs"]))
+    _, annotations = outcome(h, step(), alice())
+    assert annotations == {"reason": "stale_outputs", "cache": "miss"}
+
+
+def test_writers_are_checked_after_they_completed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An input rewritten until its reader completed is found.
+
+    The rewrite comes while the gateway answers that the reader completed.
+
+    Args:
+        monkeypatch: Pytest fixture.
+    """
+    h = harness()
+    submit(h, step(), "t1", alice())
+    h.http.add("GET", task_url("t1"), json=earlier("t1", outputs=step()["outputs"]))
+    submit(h, reader("run-a"), "r1", alice())
+    plugin = h.plugin.instance
+    assert isinstance(plugin, Tasks)
+    check = plugin._check
+
+    def late(task_id: str, *args: Any) -> Any:
+        if task_id == "r1":
+            submit(h, step("other"), "t3", alice())
+        return check(task_id, *args)
+
+    monkeypatch.setattr(plugin, "_check", late)
+    done = earlier("r1", outputs=reader("run-a")["outputs"])
+    h.http.add("GET", task_url("r1"), json=done)
+    last = make_task(input_url="s3://bucket/run-a/c", output="s3://bucket/{run}/d")
+    _, annotations = outcome(h, last, alice())
+    assert annotations == {"reason": "input_without_identity", "cache": "skipped"}
+
+
+def test_outputs_rewritten_during_the_check_give_no_lineage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A URL rewritten while the gateway answers for its writer is found.
+
+    Args:
+        monkeypatch: Pytest fixture.
+    """
+    h = harness()
+    submit(h, step(), "t1", alice())
+    h.http.add("GET", task_url("t1"), json=earlier("t1", outputs=step()["outputs"]))
+    plugin = h.plugin.instance
+    assert isinstance(plugin, Tasks)
+    check = plugin._check
+
+    def late(task_id: str, *args: Any) -> Any:
+        monkeypatch.setattr(plugin, "_check", check)
+        submit(h, step("other"), "t3", alice())
+        return check(task_id, *args)
+
+    monkeypatch.setattr(plugin, "_check", late)
+    _, annotations = outcome(h, reader("run-a"), alice())
+    assert annotations == {"reason": "input_without_identity", "cache": "skipped"}
