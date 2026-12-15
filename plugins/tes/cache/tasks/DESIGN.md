@@ -182,9 +182,11 @@ Remaining gaps, all needing writes that the gateway doesn't see in time:
   reset revokes the lineage before, but not the later writer's.
 - A writer that the plugin never sees accepted: the backend accepted the
   task, but the gateway didn't get its answer (a timeout, a lost
-  connection, a `5xx` status), so the `response` phase didn't run, or the
-  step timed out in that phase. The records of the URLs that it writes
-  still name their earlier writers.
+  connection, a `5xx` status), or the step timed out in the `response`
+  phase. The `forward` phase has marked the records of the URLs that it
+  writes as contested, so that they give no lineage, also if no backend
+  took the task. URLs without a record get none then: a later writer of
+  such a URL isn't contested, though the unseen one may still write.
 - Two writers of one URL whose `response` steps record it at the same
   moment: both read the earlier record before either writes, so neither
   marks the other as contested (the store has no compare-and-set), and
@@ -221,11 +223,15 @@ cached; callers without token are recorded, but never get hits, as the
 lookup needs their token.
 
 That only holds if the gateway names the user in `Principal.acting_for`.
-proTES doesn't: it refuses FOCA's header for users acted for
-(`security.auth.on_behalf_of_header`), reads the user from a header of
-its own for identity tags, and keeps the service client as the owner of
-the task. A service client that names no user may thus serve many users
-(for example, a WES gateway in front of proTES): the plugin skips such clients
+proTES does after version 0.10.0
+([proTES#605](https://github.com/elixir-cloud-aai/proTES/pull/605)): it
+passes the user that a service client names when it creates a task, as
+stored with the task (with the client's issuer), and keeps the client as
+the caller and owner of the task. `acting_for` only separates entries and
+lineage, and never grants access. The check below can't tell two users of
+one client apart, as both tasks are the client's: the key alone does, so
+the plugin relies on the client to name the right user. A service client
+that names no user may serve many users: the plugin skips such clients
 (`unattributed_client`), unless the operator sets
 `cache_unattributed_clients` for clients that act for one user, or whose
 users may share outputs.
@@ -321,20 +327,22 @@ while what it read still has the lineage of the task it read it from
 The copy task is pinned to the backend that accepted the task whose
 outputs it copies: those lie at that backend's storage, which other
 backends can't read, and a URL such as `s3://bucket/key` may name another
-object at another backend, which a copy would take for the earlier
-output. The plugin's `route` hook keeps only that backend. If it is no
-candidate, or doesn't accept the copy, no backend gets it, as a copy
-can't be turned back into the original task after the `request` phase:
-the request fails. No hook runs then, so the `route` hook flags the entry
-before, and storing the accepted copy clears the flag: a lookup that
-finds it runs the task, once, instead of making another copy that may
-fail. Identical tasks submitted while a copy is on its way run for the
-same reason. The `forward` hook refuses
-any other backend, and the `response` hook doesn't record a copy that
-went elsewhere all the same. For the same reason, a task whose input has
-a lineage identity is only recorded if the backend that accepted it is
-the one that accepted the input's writer: elsewhere, it may have read
-another object than the writer wrote.
+object at another backend, which a copy would take for the earlier output.
+The plugin's `route` hook keeps only that backend. If it is no candidate,
+or doesn't accept the copy, no backend gets it, as a copy can't be turned
+back into the original task after the `request` phase: the request fails.
+No hook runs then, so the `route` hook flags the entry before, and storing
+the accepted copy clears the flag: the first lookup that finds it, usually
+the retry's, removes it and runs the task instead of making another copy
+that may fail. So the first identical task submitted while a copy is on
+its way runs as well, and while the backend stays unavailable, identical
+tasks alternate between running and failing until a newer run completes
+elsewhere. If the store has no room for the flag, the entry is deleted (a
+miss). The `forward` hook refuses any other backend, and the `response`
+hook doesn't record a copy that went elsewhere all the same. For the same
+reason, a task whose input has a lineage identity is only recorded if the
+backend that accepted it is the one that accepted the input's writer:
+elsewhere, it may have read another object than the writer wrote.
 
 The copy task itself becomes the newest task of the entry: once complete,
 it is reused as well, with fresher outputs (cf. retention below).

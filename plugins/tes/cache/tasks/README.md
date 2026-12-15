@@ -109,18 +109,23 @@ The design, its limits and how to show the savings are in
 In every task, the caller's own tags under `tag_prefix` are removed.
 
 `route`: **pins** a copy task to the backend that holds the outputs it
-copies, as other backends can't read them, or would read other objects
-at the same URL (`s3://bucket/key` names an object of each backend's own
+copies, as other backends can't read them, or would read other objects at
+the same URL (`s3://bucket/key` names an object of each backend's own
 storage). If that backend is no candidate (`backend_unavailable`), or
 doesn't accept the copy, no other backend gets it, and the request fails
-(`503`). The entry is therefore flagged until a backend accepts the copy:
-a retry finds the flag and runs the task itself (`copy_not_accepted`).
-Candidates of other tasks are left unchanged.
+(`503`). The entry is therefore flagged until a backend accepts the copy,
+or until the next identical task is looked up: that task, usually the
+retry, runs itself (`copy_not_accepted`). Later ones may be copied again,
+and fail again while the backend is unavailable. Candidates of other tasks
+are left unchanged.
 
 `forward` (each attempt): refuses to send a copy task to another backend
 than its pin, and notes the identifier of the backend (FOCA's
 `Backend.id`), so that the `response` phase knows which backend accepted
-the task. The outbound request is left unchanged.
+the task. With `lineage`, it also marks the records of the task's output
+URLs as contested, as the gateway may never learn that the backend
+accepted the task (a timeout, a lost connection); the `response` phase
+replaces them. The outbound request is left unchanged.
 
 `response` (the backend accepted the task; a task that read an input
 with a lineage identity at another backend than the input's writer, or a
@@ -159,8 +164,8 @@ lineage, `backend_mismatch`):
 
 Store errors are recorded, never raised. A request fails because of the
 plugin only if the backend that a copy task is pinned to doesn't take it
-(`503`; a retry runs the task), or if one of its hooks times out (`500`,
-see [Configuration](#configuration)).
+(`503`; the next identical task runs), or if its `request` or `route` hook
+times out (`500`, see [Configuration](#configuration)).
 
 ### Annotations
 
@@ -247,15 +252,19 @@ trusted:
 
 ### Limits
 
-- **Owner scope:** outputs are never reused across owners, also not
-  across users that one service client acts for. That needs the gateway
-  to name the user in FOCA's `Principal.acting_for`: proTES, for
-  example, reads the user from a header of its own and doesn't pass it to
-  plugins, so service clients in front of it (for example, a WES gateway) are
+- **Owner scope:** outputs are never reused across owners, also not across
+  users that one service client acts for. That needs the gateway to name
+  the user in FOCA's `Principal.acting_for`. proTES does so in versions
+  after 0.10.0
+  ([proTES#605](https://github.com/elixir-cloud-aai/proTES/pull/605)), for
+  service clients that name the user in its `on_behalf_of_header` (for
+  example, a WES gateway); up to 0.10.0 it doesn't, and all service
+  clients are skipped. The user only separates entries and gets no access:
+  the client owns the tasks, the lookups use its token, and the plugin
+  relies on it to name the right user. Clients that name no user are
   skipped. With `cache_unattributed_clients`, such a client is one owner,
-  and **all users behind it share its cache**: turn it on only for
-  clients that act for one user, or whose users may see each other's
-  outputs.
+  and **all users behind it share its cache**: turn it on only for clients
+  that act for one user, or whose users may see each other's outputs.
 - **Inputs need an identity.** TES has no checksums of inputs, and the
   content behind a URL can change, so URLs of mutable storage aren't
   trusted. Workflow engines that place each run's scripts at new URLs
@@ -316,13 +325,16 @@ trusted:
   replicas; without one, each process has its own cache. Two tasks with
   the same key accepted at the same time may lose one entry (a miss, never
   a wrong hit). A lookup reads one store entry per prefix of each output
-  URL to check its lineage; `max_inputs` and `max_outputs` bound the
-  reads per task. With `lineage`, a task adds a record per output (about
-  0.3 KB) and an entry per input read by lineage (about 70 bytes per part
-  of its URL), all owners in one namespace. Once that is full
-  (`plugins.defaults.store.max_namespace_size`), each task that writes a
-  new URL revokes all lineage, so there are hardly any hits until entries
-  expire: size it for the tasks of one `cache_ttl`.
+  URL to check its lineage; `max_inputs` and `max_outputs` bound the reads
+  per task. With `lineage`, a task adds a record per output (about 0.45 KB
+  as FOCA counts it, with key and overhead) and an entry per input read by
+  lineage (about 0.2 KB, plus 70 bytes per part of its URL), besides its
+  own entry (about 0.2 KB, more for copies) and a mark per directory or
+  wildcard output (about 0.15 KB); all owners share one namespace. Entries
+  of inputs stay until they expire, also if their task is dropped. Once
+  the namespace is full (`plugins.defaults.store.max_namespace_size`),
+  each task that writes a new URL revokes all lineage, so there are hardly
+  any hits until entries expire: size it for the tasks of one `cache_ttl`.
 - **Source backend:** FOCA doesn't tell hooks which attempt they serve.
   With `on_failure: skip` on the step, an attempt whose `forward` hook
   timed out is sent anyway, and the backend of an earlier attempt is
@@ -358,8 +370,9 @@ The step runs in all four phases; put it before the routing steps, which
 then rank only the backend that a copy task is pinned to. Don't set
 `on_failure: skip`: if a hook timed out, a copy task could go to a backend
 that can't read the outputs, or reads others at the same URLs. The price
-is that a timeout of the step fails the request (`500`), so give the step
-a `timeout` that fits its calls to the gateway, and the gateway enough
+is that a timeout of its `request` or `route` hook fails the request
+(`500`), and one of its `forward` hook the attempt, so give the step a
+`timeout` that fits its calls to the gateway, and the gateway enough
 threads for them (see "Self-calls" under [Limits](#limits)). Pin
 `copy_image` by digest in production.
 
@@ -408,10 +421,11 @@ In FOCA's plugin store, for up to `cache_ttl`, keyed by hashes (HMACs if
 the operator set `plugins.defaults.store.key_secret`) of the owner's
 identity and of the cache key or URL:
 
-- per owner and cache key: identifiers of the owner's tasks at the
-  gateway and of the backends that accepted them, and for copy tasks the
+- per owner and cache key: identifiers of the owner's tasks at the gateway
+  and of the backends that accepted them, and for copy tasks the
   identifiers of the task they reuse and of the one they copied, the
-  backend of the former and its core-seconds;
+  backend of the former and its core-seconds; and a flag while a copy is
+  on its way;
 - with `lineage`, per file that such a task read by lineage: hashes of
   its URL and of the URL's prefixes, and the identifier of the task that
   wrote it;

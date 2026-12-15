@@ -849,6 +849,31 @@ def test_clients_acting_for_users_are_cached_per_user() -> None:
     assert annotations["cache"] == "hit"
 
 
+def test_users_behind_one_client_are_kept_apart() -> None:
+    """Users behind one client share no hits, and the client asks for tasks.
+
+    As proTES passes them: the client is the caller and owns all tasks at the
+    gateway (which would thus serve it carol's task for dave), and the user is
+    named as stored there, with the issuer.
+    """
+    carol, dave = (f"{name}@https://issuer.example.org" for name in ("carol", "dave"))
+    h = harness()
+    submit(h, step(), "t1", client(carol))
+    h.http.add("GET", task_url("t1"), json=earlier("t1", outputs=step()["outputs"]))
+    _, annotations = outcome(h, make_task(output=MID), client(dave))
+    assert annotations["cache"] == "miss"
+    # neither by key, nor by lineage of what carol's task wrote
+    _, annotations = outcome(h, step(), client(dave))
+    assert annotations == {"cache": "miss"}
+    _, annotations = outcome(h, reader("run-a"), client(dave))
+    assert annotations["reason"] == "input_without_identity"
+    assert h.http.calls == []
+    _, annotations = outcome(h, step(), client(carol))
+    assert annotations["cache"] == "hit"
+    headers = {"Authorization": f"Bearer {client().token}"}
+    assert [call.headers for call in h.http.calls] == [headers]
+
+
 def test_unattributed_clients_can_be_opted_in() -> None:
     """With `cache_unattributed_clients`, a client is one owner."""
     h = harness(config={"cache_unattributed_clients": True})
@@ -1603,6 +1628,83 @@ class FullBackend(MemoryStoreBackend):
         super().set(ns, key, value, *args, **kwargs)
 
 
+def test_unanswered_writers_revoke_lineage() -> None:
+    """A task whose backend didn't answer may have rewritten its outputs."""
+    h = harness()
+    submit(h, make_task(output=FIXED), "t1", alice())
+    h.http.add("GET", task_url("t1"), json=fixed("t1"))
+    new = make_task(output="s3://bucket/new/b")
+    _, annotations = outcome(h, new, alice())
+    assert annotations["cache"] == "hit"
+    h.run_forward(inbound=make_inbound(other_params()), principal=alice())
+    _, annotations = outcome(h, new, alice())
+    assert annotations == {"reason": "stale_outputs", "cache": "miss"}
+
+
+def test_failed_attempts_do_not_contest_the_accepted_one() -> None:
+    """The next backend's acceptance settles what an attempt announced."""
+    h = harness()
+    submit(h, make_task(output=FIXED), "t1", alice())
+    h.http.add("GET", task_url("t1"), json=fixed("t1"))
+    plugin = h.plugin.instance
+    assert isinstance(plugin, Tasks)
+    task = other_params()
+    ctx = make_context(store=h.store, original=task, principal=alice(), http=h.http)
+    plugin.on_request(make_inbound(task), ctx)
+    for name in ("a", "b"):
+        plugin.on_forward(make_outbound(backend=make_backend(name)), ctx)
+    plugin.on_response(make_response(client_payload={"id": "t2"}), ctx)
+    record = tasks_module._decode(h.store.get(h.store.key_for(LINEAGE_KEY, FIXED)))
+    assert record is not None
+    assert (record.task, record.contested) == ("t2", False)
+
+
+def test_full_stores_do_not_repeat_failing_copies() -> None:
+    """If the store has no room for the flag, the entry is deleted."""
+
+    class GrowthRefusing(MemoryStoreBackend):
+        """In-memory store backend that can refuse to grow."""
+
+        full = False
+
+        def set(self, ns: str, key: str, value: str, *args: Any, **kwargs: Any) -> None:
+            """Set a value, unless it needs more room than the one before.
+
+            Args:
+                ns: Namespace.
+                key: Key.
+                value: Value as compact JSON.
+                args: Further arguments.
+                kwargs: Further keyword arguments.
+
+            Raises:
+                StoreError: The store is full.
+            """
+            if self.full and "copying" in value:
+                raise StoreError("full")
+            super().set(ns, key, value, *args, **kwargs)
+
+    backend = GrowthRefusing()
+    h = PluginHarness(
+        Tasks,
+        config=CONFIG,
+        plugin_id=PLUGIN_ID,
+        http=FakeHttp(),
+        store_backend=backend,
+    )
+    submit(h, make_task(), "t1", alice(), backend="b1")
+    h.http.add("GET", task_url("t1"), json=earlier())
+    backend.full = True
+    routed = h.run_route(
+        [make_backend("b2")],
+        inbound=make_inbound(make_task("run-2")),
+        principal=alice(),
+    )
+    assert routed == []
+    _, annotations = outcome(h, make_task("run-2"), alice())
+    assert annotations == {"cache": "miss"}
+
+
 def test_full_stores_revoke_lineage() -> None:
     """A write that a full store refuses resets the lineage generation."""
     backend = FullBackend()
@@ -1620,7 +1722,7 @@ def test_full_stores_revoke_lineage() -> None:
         "outputs": [{"url": "s3://bucket/fixed", "path": "/d", "type": "DIRECTORY"}],
     }
     annotations = submit(h, writer, "t2", alice())
-    assert annotations["response"] == {"store_error": True, "lineage_reset": True}
+    assert annotations["forward"] == {"store_error": True, "lineage_reset": True}
     h.http.add("GET", task_url("t1"), json=fixed("t1"))
     _, annotations = outcome(h, make_task(output="s3://bucket/new/b"), alice())
     assert annotations == {"reason": "stale_outputs", "cache": "miss"}
@@ -1828,7 +1930,7 @@ def test_unmarkable_oversized_writers_are_annotated(
         ],
     }
     annotations = submit(h, many, "t1", alice())
-    assert annotations["response"] == {"lineage_reset": True, "lineage_unmarked": True}
+    assert annotations["forward"] == {"lineage_reset": True, "lineage_unmarked": True}
 
 
 def test_hits_read_the_generation_again(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2469,7 +2571,7 @@ def test_failed_revocations_are_recorded(plugin: Tasks) -> None:
     """
     plugin.setup(TasksConfig.model_validate({**CONFIG, "lineage": False}))
     ctx = make_context(store=FailingStore(), original=make_task())
-    plugin.on_response(make_response(client_payload={"id": "t1"}), ctx)
+    plugin.on_forward(make_outbound(), ctx)
     assert ctx.annotations == {"store_error": True}
 
 

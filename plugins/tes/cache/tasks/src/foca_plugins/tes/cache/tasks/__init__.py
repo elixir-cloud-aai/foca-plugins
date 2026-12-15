@@ -9,7 +9,8 @@ caller's token) and its outputs still hold what it wrote (lineage), the
 task is rewritten into a copy task (cf. `copy`): the backend copies the
 earlier outputs to the new output URLs instead of running the task. The
 `route` step pins the copy task to the backend that holds these outputs;
-the `forward` step notes the backend of each attempt; the `response` step
+the `forward` step notes the backend of each attempt, and that the task may
+now write its output URLs; the `response` step
 records accepted tasks under their key, with the backend that accepted
 them, and the identities of their output URLs (lineage), so that tasks
 that read them can be cached, too, and hits can be checked.
@@ -400,9 +401,9 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         backend's own storage, read as other objects). If that backend is
         no candidate, no backend gets the copy.
 
-        The entry is flagged until a backend accepts the copy, so that the
-        next lookup, such as that of a retry, runs the task anew if none
-        did (no hook runs for tasks that no backend accepts).
+        The entry is flagged until a backend accepts the copy, or until the
+        next lookup, which runs the task instead of copying again: usually
+        a retry, as no backend took the copy (no hook runs then).
 
         Args:
             candidates: Candidate backends, in order.
@@ -421,7 +422,9 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
             try:
                 self._store_entry(store, entry_key, _items(store.get(entry_key)), True)
             except (StoreError, ValueError):
+                # a full store refuses the flag, but not to delete the entry
                 ctx.record("store_error", True)
+                self._remove(store, entry_key, None, ctx)
         kept = [backend for backend in candidates if backend.id == pin]
         if not kept:
             ctx.record("reason", "backend_unavailable")
@@ -434,6 +437,9 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         the task, so the backend noted last is that one (for the entry of
         the task); the time orders writers of lineage (cf. `_contested()`).
         Copy tasks go to their pinned backend only (cf. `on_route()`).
+        What the task may write is noted before it is sent, as the gateway
+        may not learn that the backend accepted it (cf.
+        `_announce_writes()`).
 
         Args:
             outbound: Outbound request to a backend (left unchanged).
@@ -449,6 +455,8 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         ctx.state["forwarded"] = _now()
         if "owner" in ctx.state:
             ctx.state["backend"] = outbound.backend.id
+        if ctx.store is not None:
+            self._announce_writes(ctx.store, ctx)
 
     def on_response(self, response: BackendResponse, ctx: Context) -> None:
         """Record the accepted task under its key, and its output URLs.
@@ -479,18 +487,8 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
             ctx.record("backend_mismatch", True)
             key = None
         if self.settings.lineage:
-            outputs = ctx.state.get("outputs")
-            if outputs is None:
-                original = ctx.original
-                outputs = _written(original) if isinstance(original, Mapping) else []
             writer = tuple(owner) if owner is not None else _owner(ctx.principal)
-            self._record_writes(store, writer, key, task_id, outputs, ctx)
-        elif _written(ctx.original if isinstance(ctx.original, Mapping) else {}):
-            # unseen writes: lineage recorded before can't hold once it is on
-            try:
-                store.delete(store.key_for(GENERATION_KEY))
-            except StoreError:
-                ctx.record("store_error", True)
+            self._record_writes(store, writer, key, task_id, _outputs(ctx), ctx)
         if owner is None or key is None or not isinstance(task_id, str) or not task_id:
             return
         try:
@@ -1049,21 +1047,22 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         store.set(entry_key, entry, ttl=self.settings.cache_ttl)
 
     def _remove(
-        self, store: Store, entry_key: str, task_ids: set[str], ctx: Context
+        self, store: Store, entry_key: str, task_ids: set[str] | None, ctx: Context
     ) -> None:
         """Remove tasks from an entry.
 
         Args:
             store: Plugin store.
             entry_key: Key of the entry.
-            task_ids: Identifiers of the tasks at the gateway.
+            task_ids: Identifiers of the tasks at the gateway; `None` for
+                all.
             ctx: Context of the call.
         """
         try:
             items = [
                 item
                 for item in _items(store.get(entry_key))
-                if item["id"] not in task_ids
+                if task_ids is not None and item["id"] not in task_ids
             ]
             self._store_entry(store, entry_key, items)
         except StoreError:
@@ -1115,6 +1114,71 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         ]
         self._store_entry(store, entry_key, items[: self.settings.entry_tasks])
 
+    def _announce_writes(self, store: Store, ctx: Context) -> None:
+        """Note what a task may write, before it is sent to a backend.
+
+        - The lineage records that its file outputs already have become
+          contested, until `_record_writes()` replaces them. If no backend
+          accepts the task, or the gateway doesn't learn that one did, they
+          stay so: whether the files changed is unknown.
+        - Directory and wildcard outputs mark their URLs as written (for all
+          owners): files at or below them have no lineage.
+        - Tasks with more than `max_outputs` outputs mark the directories
+          that hold them instead (cf. `_mark_parents()`).
+        - While `lineage` is off, the generation is deleted: lineage
+          recorded before can't hold once it is on again.
+
+        Never raises; errors are recorded (`store_error`) and revoke all
+        lineage.
+
+        Args:
+            store: Plugin store.
+            ctx: Context of the call (state, set here: `announced`, per key
+                of a record what it was before, and the contested one).
+        """
+        ttl = self.settings.cache_ttl
+        outputs = _outputs(ctx)
+        if not outputs:
+            return
+        try:
+            if not self.settings.lineage:
+                store.delete(store.key_for(GENERATION_KEY))
+                return
+            if len(outputs) > self.settings.max_outputs:
+                self._mark_parents(store, outputs, ctx)
+                return
+            announced = ctx.state.setdefault("announced", {})
+            for output in outputs:
+                if output["prefix"]:
+                    marker = store.key_for(PREFIX_KEY, _directory(output["url"]))
+                    store.set(marker, 1, ttl=ttl)
+                    continue
+                key = store.key_for(LINEAGE_KEY, _normal(output["url"]))
+                value = store.get(key)
+                if _decode(value) is None or value == announced.get(key, [None])[-1]:
+                    # no earlier writer, or an earlier attempt of this task
+                    continue
+                # unique, so that other tasks' announcements are noticed
+                contested = f"{value[:224]}{uuid.uuid4().hex:<64}{value[288:304]}1"
+                store.set(key, contested, ttl=ttl)
+                announced[key] = [value, contested]
+        except Exception as exc:
+            self._unrecorded(store, exc, ctx)
+
+    def _unrecorded(self, store: Store, exc: Exception, ctx: Context) -> None:
+        """Revoke all lineage, as a task may write unnoticed.
+
+        Args:
+            store: Plugin store.
+            exc: Why its writes couldn't be recorded (only the type is
+                logged: messages may hold URLs).
+            ctx: Context of the call.
+        """
+        ctx.log.warning("Writes not recorded, lineage revoked: %s", type(exc).__name__)
+        ctx.record("store_error", True)
+        if self.settings.lineage:
+            self._revoke(store, ctx)
+
     def _record_writes(
         self,
         store: Store,
@@ -1137,10 +1201,8 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
           copy onto the same URL). Records are of one size, and those of URLs
           with an earlier record are written first, so these replacements
           never grow the store.
-        - Each directory or wildcard output marks its URL as written (for
-          all owners): files at or below it have no lineage.
-        - Tasks with more than `max_outputs` outputs mark the directories
-          that hold them instead (cf. `_mark_parents()`).
+        - Directory and wildcard outputs, and tasks with more than
+          `max_outputs` outputs, get no records (cf. `_announce_writes()`).
         - If any write fails (e.g., the store is full), the generation is
           reset as well (a replacement of the same size).
 
@@ -1155,12 +1217,10 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
             ctx: Context of the call.
         """
         ttl = self.settings.cache_ttl
-        if not outputs:
+        if not outputs or len(outputs) > self.settings.max_outputs:
             return
+        announced = ctx.state.get("announced", {})
         try:
-            if len(outputs) > self.settings.max_outputs:
-                self._mark_parents(store, outputs, ctx)
-                return
             generation = self._generation(store, ctx)
             own = self._owner_hash(store, owner)
             task = (
@@ -1177,7 +1237,9 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
                     continue
                 normal = _normal(output["url"])
                 record_key = store.key_for(LINEAGE_KEY, normal)
-                previous = _decode(store.get(record_key))
+                value = store.get(record_key)
+                before, contested_value = announced.get(record_key, (None, None))
+                previous = _decode(before if value == contested_value else value)
                 below = self._marked(store, normal)
                 if record_key in read_from and (
                     previous is None or previous.task != read_from[record_key]
@@ -1203,14 +1265,8 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
                     contested,
                 )
                 store.set(store.key_for(LINEAGE_KEY, normal), record, ttl=ttl)
-            for output in outputs:
-                if output["prefix"]:
-                    marker = store.key_for(PREFIX_KEY, _directory(output["url"]))
-                    store.set(marker, 1, ttl=ttl)
-        except Exception:
-            # whatever failed: an unrecorded write must not leave lineage
-            ctx.record("store_error", True)
-            self._revoke(store, ctx)
+        except Exception as exc:
+            self._unrecorded(store, exc, ctx)
 
     def _mark_parents(
         self, store: Store, outputs: list[dict[str, Any]], ctx: Context
@@ -1354,6 +1410,23 @@ def _owner(principal: Principal) -> tuple[str, ...] | None:
         principal.subject,
         principal.acting_for or "",
     )
+
+
+def _outputs(ctx: Context) -> list[dict[str, Any]]:
+    """Get what the outputs of the task of a request write.
+
+    Args:
+        ctx: Context of the call (state: `outputs`, unless the `request`
+            step failed).
+
+    Returns:
+        Outputs (cf. `_written()`), if need be those of the original request.
+    """
+    outputs: list[dict[str, Any]] | None = ctx.state.get("outputs")
+    if outputs is None:
+        original = ctx.original
+        outputs = _written(original) if isinstance(original, Mapping) else []
+    return outputs
 
 
 def _strip_tags(task: dict[str, Any], prefix: str) -> None:
