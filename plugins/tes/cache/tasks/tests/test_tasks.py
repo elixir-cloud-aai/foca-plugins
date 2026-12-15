@@ -705,6 +705,12 @@ def test_misrouted_copies_are_not_recorded(monkeypatch: pytest.MonkeyPatch) -> N
     assert annotations["request"]["cache"] == "hit"
     assert annotations["response"] == {"backend_mismatch": True}
     assert [item["id"] for item in entry(h, make_task())["tasks"]] == ["t1"]
+    # its outputs have no lineage either
+    monkeypatch.undo()
+    done = earlier("t2", outputs=make_task("run-2")["outputs"])
+    h.http.add("GET", task_url("t2"), json=done)
+    _, annotations = outcome(h, make_task(input_url="s3://bucket/run-2/b"), alice())
+    assert annotations["reason"] == "input_without_identity"
 
 
 def test_lineage_inputs_need_their_writers_backend() -> None:
@@ -719,6 +725,11 @@ def test_lineage_inputs_need_their_writers_backend() -> None:
     annotations = submit(h, reader, "r1", alice(), backend="b2")
     assert annotations["request"] == {"cache": "miss"}
     assert annotations["response"] == {"backend_mismatch": True}
+    # its outputs have no lineage either
+    h.http.add("GET", task_url("r1"), json=earlier("r1", outputs=reader["outputs"]))
+    next_step = make_task(input_url=reader["outputs"][0]["url"], output="s3://bucket/d")
+    _, annotations = outcome(h, next_step, alice())
+    assert annotations["reason"] == "input_without_identity"
     annotations = submit(h, reader, "r2", alice(), backend="b1")
     assert annotations["response"] == {"cache_stored": True}
 
