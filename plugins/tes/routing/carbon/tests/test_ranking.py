@@ -253,7 +253,53 @@ def test_rank_orders_by_rate_then_unrated() -> None:
             round(watts * 1.56 * intensity / 1000, 3)
             for intensity in (75.71, 333.77, 480.57)
         ],
+        # the first candidate, the default backend, has no known intensity
+        "default_rate_estimate": None,
+        "chosen_rate_estimate": round(watts * 1.56 * 75.71 / 1000, 3),
     }
+
+
+def test_rank_estimates_default_and_chosen_backend() -> None:
+    """The estimates at the first candidate and the first ranked differ."""
+    candidates = [
+        backend("cz", carbon_zone="CZ"),
+        backend("de", carbon_zone="DE"),
+        backend("fi", carbon_zone="FI"),
+    ]
+    ctx = make_context()
+    result = rank(candidates, CONFIG, Workload(cores=1, memory_gb=0), 0, ctx)
+    assert result == [candidates[2], candidates[1], candidates[0]]
+    rates = ctx.annotations["rates"]
+    assert ctx.annotations["default_rate_estimate"] == rates[2]
+    assert ctx.annotations["default_rate_estimate"] == round(
+        12 * 1.56 * 480.57 / 1000, 3
+    )
+    assert ctx.annotations["chosen_rate_estimate"] == rates[0]
+
+
+def test_rank_estimates_no_saving_if_default_ranks_first() -> None:
+    """Both estimates are the same if the first candidate stays first."""
+    candidates = [backend("fi", carbon_zone="FI"), backend("cz", carbon_zone="CZ")]
+    ctx = make_context()
+    result = rank(candidates, CONFIG, Workload(cores=1, memory_gb=4), 0, ctx)
+    assert result == candidates
+    annotations = ctx.annotations
+    assert annotations["default_rate_estimate"] == annotations["chosen_rate_estimate"]
+
+
+def test_rank_default_estimate_unknown_for_invalid_labels() -> None:
+    """A first candidate with an invalid label has no default estimate."""
+    candidates = [
+        backend("bad", carbon_zone="FI", energy_pue="0.5"),
+        backend("cz", carbon_zone="CZ"),
+    ]
+    ctx = make_context()
+    assert rank(candidates, CONFIG, Workload(cores=1, memory_gb=4), 0, ctx) == [
+        candidates[1],
+        candidates[0],
+    ]
+    assert ctx.annotations["default_rate_estimate"] is None
+    assert ctx.annotations["chosen_rate_estimate"] == ctx.annotations["rates"][0]
 
 
 def test_rank_logs_invalid_labels(caplog: pytest.LogCaptureFixture) -> None:
@@ -308,7 +354,8 @@ def test_rank_without_rated_backends_does_not_apply() -> None:
     with pytest.raises(NotApplicable):
         rank([backend("a")], CONFIG, Workload(cores=1, memory_gb=1), 0, ctx)
     assert ctx.annotations["rated"] == 0
-    assert "rates" not in ctx.annotations
+    for key in ("rates", "default_rate_estimate", "chosen_rate_estimate"):
+        assert key not in ctx.annotations
 
 
 def test_rank_caps_rates_annotation() -> None:
@@ -318,6 +365,16 @@ def test_rank_caps_rates_annotation() -> None:
     result = rank(candidates, CONFIG, Workload(cores=1, memory_gb=0), 0, ctx)
     assert result == candidates
     assert len(ctx.annotations["rates"]) == 16
+
+
+def test_rank_default_estimate_beyond_rates_annotation() -> None:
+    """The default estimate is recorded also if it ranks 17th or later."""
+    candidates = [backend(f"h{i}", carbon_intensity=str(20 - i)) for i in range(20)]
+    ctx = make_context()
+    result = rank(candidates, CONFIG, Workload(cores=1, memory_gb=0), 0, ctx)
+    assert result[-1] == candidates[0]
+    assert ctx.annotations["default_rate_estimate"] == round(12 * 1.56 * 20 / 1000, 3)
+    assert ctx.annotations["chosen_rate_estimate"] == round(12 * 1.56 * 1 / 1000, 3)
 
 
 def test_rank_spreads_within_tolerance(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -339,12 +396,16 @@ def test_rank_spreads_within_tolerance(monkeypatch: pytest.MonkeyPatch) -> None:
         backend("c", carbon_intensity="111"),
         backend("d", carbon_intensity="120"),
     ]
-    result = rank(
-        candidates, CONFIG, Workload(cores=1, memory_gb=0), 0.1, make_context()
-    )
+    ctx = make_context()
+    result = rank(candidates, CONFIG, Workload(cores=1, memory_gb=0), 0.1, ctx)
     # 100 and 105 within 10% of 100; 111 starts a group, 120 within 10% of it
     assert groups == [["a", "b"], ["c", "d"]]
     assert result == [candidates[1], candidates[0], candidates[3], candidates[2]]
+    # the chosen backend is the first after shuffling ("b"), the default "a"
+    assert (
+        ctx.annotations["default_rate_estimate"],
+        ctx.annotations["chosen_rate_estimate"],
+    ) == (round(12 * 1.56 * 100 / 1000, 3), round(12 * 1.56 * 105 / 1000, 3))
 
 
 def test_plugin_base_ranks_parameter_workload() -> None:

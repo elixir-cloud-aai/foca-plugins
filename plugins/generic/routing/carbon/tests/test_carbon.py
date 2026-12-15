@@ -304,7 +304,15 @@ def test_pipeline_runs_plugin(api: str) -> None:
         run.request()
         routed = run.route(BACKENDS)
         assert [b.id for b in routed] == ["fi", "cz", "unknown"]
-        assert run.provenance()["route"]["candidates_out"] == ["fi", "cz", "unknown"]
+        route = run.provenance()["route"]
+        assert route["candidates_out"] == ["fi", "cz", "unknown"]
+        # the default backend is the first candidate in, here "cz"
+        annotations = run.executions[0].annotations
+        rates = annotations["rates"]
+        default = route["candidates_out"].index(route["candidates_in"][0])
+        assert annotations["default_rate_estimate"] == rates[default]
+        assert annotations["chosen_rate_estimate"] == rates[0]
+        assert annotations["default_rate_estimate"] > rates[0]
     finally:
         host.close()
 
