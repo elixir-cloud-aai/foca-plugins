@@ -22,10 +22,11 @@ in FOCA's `docs/plugins.md` (https://foca.readthedocs.io/en/latest/plugins/).
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import hashlib
+from ipaddress import ip_address
 import re
 import time
 from typing import Annotated, Any
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 import uuid
 
 from foca.plugins import (
@@ -130,19 +131,18 @@ class TasksConfig(BaseModel):
         immutable_urls: Regular expressions (whole match) of input URLs
             whose content never changes, as the operator vouches; the URL
             is their identity. URLs with dot segments in their path, user
-            information, backslashes, or percent-encoded dots, slashes,
-            backslashes or percent signs never match.
+            information, backslashes, percent-encoded dots, slashes,
+            backslashes or percent signs, or a wrong number of slashes
+            before the host never match.
         probe_etags: Whether to identify `https` file inputs by a strong
             `ETag` of a `HEAD` request (to the input's host).
-        lineage: Whether output URLs of tasks through the plugin identify
-            the inputs that read them, and are checked at hits (that the
-            earlier outputs weren't rewritten since). Off by default: turn
-            it on only if nothing but tasks through the gateway writes the
-            URLs that tasks write (no uploads, no tasks sent to backends
-            directly), which the plugin can't verify.
-        unique_output_urls: Whether every task writes output URLs of its
-            own, which nothing rewrites; only then are there hits without
-            `lineage`, whose outputs can't be checked otherwise.
+        lineage_locations: URL prefixes (whole path segments) below which
+            nothing but tasks through the gateway writes: no uploads, no
+            tasks sent to backends directly. The operator vouches for it,
+            as the plugin can't verify it. Only files there are reused, and
+            identify the inputs that read them, unless they were rewritten
+            since. None by default: the plugin then only records tasks.
+            Changing them revokes all lineage.
         max_lineage_checks: Most earlier tasks read from the gateway per
             phase to check lineage (that the writer of an input completed,
             or that the earlier writer of an output finished); beyond, an
@@ -178,8 +178,7 @@ class TasksConfig(BaseModel):
     max_inputs: int = Field(default=64, ge=1, le=1024)
     immutable_urls: list[str] = []
     probe_etags: bool = False
-    lineage: bool = False
-    unique_output_urls: bool = False
+    lineage_locations: list[str] = []
     max_lineage_checks: int = Field(default=4, ge=0, le=64)
     mutable_image_tags: list[str] = ["latest"]
     require_image_digest: bool = True
@@ -230,6 +229,33 @@ class TasksConfig(BaseModel):
                 ) from None
         return value
 
+    @field_validator("lineage_locations")
+    @classmethod
+    def _plain_locations(cls, value: list[str]) -> list[str]:
+        """Normalize locations; refuse those that aren't plain URLs.
+
+        Args:
+            value: URL prefixes.
+
+        Returns:
+            The locations (cf. `_location()`).
+
+        Raises:
+            ValueError: A URL prefix is no location, or has too many parts
+                to match any file (named by its position).
+        """
+        locations = []
+        for position, prefix in enumerate(value):
+            location = _location(prefix.removesuffix("/"))
+            if location is None or _prefixes(location) is None:
+                raise ValueError(
+                    f"lineage_locations.{position} must be a plain URL (cf."
+                    " README, 'Lineage locations') with at most"
+                    f" {MAX_URL_DEPTH} parts"
+                )
+            locations.append(location)
+        return locations
+
 
 class TasksParams(BaseModel):
     """Parameters of the plugin in a pipeline step.
@@ -244,6 +270,10 @@ class TasksParams(BaseModel):
     reuse: bool = True
 
 
+class Uncovered(Exception):
+    """An earlier output lies outside `lineage_locations`."""
+
+
 class MisroutedCopy(Exception):
     """A copy task was about to go to another backend than its pin."""
 
@@ -255,6 +285,10 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         settings: Validated admin settings.
         base_url: `gateway_url` without trailing slash.
         patterns: Compiled `immutable_urls`.
+        lineage: Whether `lineage_locations` lists any location.
+        scope: First half of lineage generations: a hash of
+            `lineage_locations`, so that changing them revokes all lineage.
+        suspended: Whether revoking lineage failed (cf. `_revoke()`).
     """
 
     Config = TasksConfig
@@ -282,12 +316,14 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         " the URL: the last writer's task identifier, cache key, and hashes"
         " of its owner and output path; markers of URLs that directory"
         " outputs wrote; a lineage generation; for up to 'cache_ttl'; only"
-        " with 'lineage'",
+        " with 'lineage_locations'",
     )
 
     settings: TasksConfig
     base_url: str
     patterns: tuple[re.Pattern[str], ...]
+    lineage: bool
+    scope: str
     suspended: bool
 
     def setup(self, config: TasksConfig) -> None:
@@ -299,7 +335,8 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         self.settings = config
         self.base_url = str(config.gateway_url).rstrip("/")
         self.patterns = tuple(re.compile(pattern) for pattern in config.immutable_urls)
-        # set when revoking lineage failed (cf. `_revoke()`)
+        self.lineage = bool(config.lineage_locations)
+        self.scope = _sha("\n".join(sorted(set(config.lineage_locations))))[:16]
         self.suspended = False
 
     def on_request(self, request: InboundRequest, ctx: Context) -> None:
@@ -340,7 +377,7 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
                 task,
                 self._identify,
                 (lambda item: self._probe(item, owner, ctx))
-                if self.settings.probe_etags or self.settings.lineage
+                if self.settings.probe_etags or self.lineage
                 else None,
                 mutable_tags=self.settings.mutable_image_tags,
                 require_digest=self.settings.require_image_digest,
@@ -381,11 +418,7 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         ctx.state["source"] = source
         ctx.state["copied"] = item["id"]
         ctx.state["pin"] = pin
-        if ctx.store is not None and self.settings.lineage:
-            ctx.state["reads"] = [
-                _read(_url_keys(ctx.store, source["url"]), item["id"])
-                for source in copy["inputs"]
-            ]
+        ctx.state["reads"] = ctx.state.pop("copy_reads")
         ctx.record("cache", "hit")
         ctx.state["source_backend"] = backend
         ctx.record("source_backend", backend)
@@ -486,7 +519,7 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
             # outputs computed from, or copied from, data of another backend
             ctx.record("backend_mismatch", True)
             key = None
-        if self.settings.lineage:
+        if self.lineage:
             writer = tuple(owner) if owner is not None else _owner(ctx.principal)
             self._record_writes(store, writer, key, task_id, _outputs(ctx), ctx)
         if owner is None or key is None or not isinstance(task_id, str) or not task_id:
@@ -562,7 +595,7 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         url = str(item["url"])
         store = ctx.store
         is_file = (item.get("type") or "FILE") == "FILE"
-        if self.settings.lineage and store is not None and is_file:
+        if self.lineage and store is not None and is_file:
             try:
                 keys = _url_keys(store, url)
                 writer = self._writer(store, owner, keys, ctx)
@@ -641,6 +674,26 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
             return NO_HASH
         return store.key_for(OWNER_KEY, *owner).partition(":")[2]
 
+    def _covered(self, store: Store, keys: list[str] | None) -> bool:
+        """Tell whether a file lies in a location that the operator listed.
+
+        By the keys of the URL's prefixes, so that it also works for files
+        that earlier tasks read (cf. `_read()`), of which only the keys are
+        stored.
+
+        Args:
+            store: Plugin store.
+            keys: Store keys of the file's URL (cf. `_url_keys()`).
+
+        Returns:
+            Whether the URL or one of its prefixes is one of
+            `lineage_locations`.
+        """
+        return keys is not None and any(
+            store.key_for(PREFIX_KEY, location) in keys[1:]
+            for location in self.settings.lineage_locations
+        )
+
     def _lineage(
         self, store: Store, owner: str, keys: list[str] | None, ctx: Context
     ) -> "Lineage | None":
@@ -658,14 +711,14 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
             The record of the URL's last writer, if that is a task of the
             owner with a key, of the current generation, uncontested (no
             other writer may have written the URL after it), and no
-            directory or wildcard output wrote the URL or a prefix of it;
-            otherwise `None`. Whether the writer completed is up to the
-            caller.
+            directory or wildcard output wrote the URL or a prefix of it, and
+            it lies in one of `lineage_locations`; otherwise `None`.
+            Whether the writer completed is up to the caller.
 
         Raises:
             StoreError: The store failed.
         """
-        if keys is None:
+        if keys is None or not self._covered(store, keys):
             return None
         record = _decode(store.get(keys[0]))
         if (
@@ -685,7 +738,9 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         """Get the lineage generation; create it if there is none.
 
         It always exists, so that a reset replaces it with a value of the
-        same size, which a full store doesn't refuse.
+        same size, which a full store doesn't refuse. One that was made with
+        other `lineage_locations` is replaced: in a location that wasn't
+        listed, others may have written.
 
         Args:
             store: Plugin store.
@@ -706,11 +761,24 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         if "generation" not in ctx.state:
             key = store.key_for(GENERATION_KEY)
             value = store.get(key)
-            if not isinstance(value, str) or len(value) != 32:
-                value = uuid.uuid4().hex
-                store.set(key, value)
-            ctx.state["generation"] = value
+            exists = isinstance(value, str) and len(value) == 32
+            if exists and value.startswith(self.scope):
+                ctx.state["generation"] = value
+            else:
+                fresh = self._new_generation()
+                store.set(key, fresh)
+                ctx.state["generation"] = fresh
+                if exists:
+                    ctx.record("lineage_reset", True)
         return str(ctx.state["generation"])
+
+    def _new_generation(self) -> str:
+        """Make a lineage generation.
+
+        Returns:
+            `scope` and 16 random hexadecimal digits.
+        """
+        return self.scope + uuid.uuid4().hex[16:]
 
     def _reset(self, store: Store, ctx: Context) -> None:
         """Start a new lineage generation, which revokes all lineage.
@@ -722,7 +790,7 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         Raises:
             StoreError: The store failed.
         """
-        value = uuid.uuid4().hex
+        value = self._new_generation()
         store.set(store.key_for(GENERATION_KEY), value)
         ctx.state["generation"] = value
         ctx.record("lineage_reset", True)
@@ -769,7 +837,8 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         """Find a complete earlier task with the key, whose outputs hold.
 
         The tasks of the entry are read from the gateway, newest first,
-        until the first that is complete: that one decides. Failed or
+        until the first that is complete, with all outputs in
+        `lineage_locations`: that one decides. Failed or
         vanished tasks, and complete ones whose outputs were rewritten
         since (cf. `_verify()`), are removed from the entry.
 
@@ -787,7 +856,7 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         if store is None or http is None or not token:
             ctx.record("reason", "no_lookup")
             return None
-        if not self.settings.lineage and not self.settings.unique_output_urls:
+        if not self.lineage:
             ctx.record("reason", "unverifiable")
             return None
         entry_key = store.key_for(ENTRY_KEY, *owner, key)
@@ -802,9 +871,13 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
                 ctx.record("reason", "lookup_failed")
                 return None
             if isinstance(verdict, dict):
-                return self._reuse(
-                    task, key, owner, verdict, item, store, entry_key, ctx
-                )
+                try:
+                    return self._reuse(
+                        task, key, owner, verdict, item, store, entry_key, ctx
+                    )
+                except Uncovered:
+                    ctx.record("reason", "unverifiable")
+                    continue
             # `gone` or `ended`
             ctx.record("reason", "invalidated")
             dropped.add(item["id"])
@@ -862,11 +935,16 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
             item: Its item of the entry.
             store: Plugin store.
             entry_key: Key of the entry.
-            ctx: Context of the call.
+            ctx: Context of the call (state, set here: `copy_reads`, what
+                the copy task reads, cf. `_read()`).
 
         Returns:
             The earlier task, its item and the copy task; `None` if the
             earlier task lacks an output, or its outputs were rewritten.
+
+        Raises:
+            Uncovered: One of its outputs is outside the locations that the
+                operator listed; an older task's may not be.
         """
         try:
             copy = copy_task(
@@ -880,32 +958,37 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         except OutputsMismatch:
             ctx.record("reason", "outputs_mismatch")
             return None
-        if self.settings.lineage:
-            # a reset since the request read the generation revokes the hit
-            ctx.state.pop("generation", None)
-            try:
-                own = self._owner_hash(store, owner)
-                holds = True
-                for source in copy["inputs"]:
-                    keys = _url_keys(store, source["url"])
-                    record = self._lineage(store, own, keys, ctx)
-                    if (
-                        record is None
-                        or record.key != key
-                        or record.path != _sha(source["path"])
-                        or record.task != item["id"]
-                    ):
-                        holds = False
-                        break
-                if holds:
-                    holds = self._holds(store, owner, item, ctx)
-            except StoreError:
-                ctx.record("reason", "store_error")
-                return None
-            if not holds:
-                ctx.record("reason", "stale_outputs")
-                self._remove(store, entry_key, {item["id"]}, ctx)
-                return None
+        sources = [
+            (_url_keys(store, source["url"]), _sha(source["path"]))
+            for source in copy["inputs"]
+        ]
+        if not all(self._covered(store, keys) for keys, _ in sources):
+            raise Uncovered
+        # a reset since the request read the generation revokes the hit
+        ctx.state.pop("generation", None)
+        try:
+            own = self._owner_hash(store, owner)
+            holds = True
+            for keys, path in sources:
+                record = self._lineage(store, own, keys, ctx)
+                if (
+                    record is None
+                    or record.key != key
+                    or record.path != path
+                    or record.task != item["id"]
+                ):
+                    holds = False
+                    break
+            if holds:
+                holds = self._holds(store, owner, item, ctx)
+        except StoreError:
+            ctx.record("reason", "store_error")
+            return None
+        if not holds:
+            ctx.record("reason", "stale_outputs")
+            self._remove(store, entry_key, {item["id"]}, ctx)
+            return None
+        ctx.state["copy_reads"] = [_read(keys, item["id"]) for keys, _ in sources]
         return earlier, item, copy
 
     def _holds(
@@ -1141,7 +1224,7 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         if not outputs:
             return
         try:
-            if not self.settings.lineage:
+            if not self.lineage:
                 store.delete(store.key_for(GENERATION_KEY))
                 return
             if len(outputs) > self.settings.max_outputs:
@@ -1150,10 +1233,10 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
             announced = ctx.state.setdefault("announced", {})
             for output in outputs:
                 if output["prefix"]:
-                    marker = store.key_for(PREFIX_KEY, _directory(output["url"]))
+                    marker = store.key_for(PREFIX_KEY, output["url"])
                     store.set(marker, 1, ttl=ttl)
                     continue
-                key = store.key_for(LINEAGE_KEY, _normal(output["url"]))
+                key = store.key_for(LINEAGE_KEY, output["url"])
                 value = store.get(key)
                 if _decode(value) is None or value == announced.get(key, [None])[-1]:
                     # no earlier writer, or an earlier attempt of this task
@@ -1176,7 +1259,7 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         """
         ctx.log.warning("Writes not recorded, lineage revoked: %s", type(exc).__name__)
         ctx.record("store_error", True)
-        if self.settings.lineage:
+        if self.lineage:
             self._revoke(store, ctx)
 
     def _record_writes(
@@ -1235,7 +1318,7 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
             for output in outputs:
                 if output["prefix"]:
                     continue
-                normal = _normal(output["url"])
+                normal = output["url"]
                 record_key = store.key_for(LINEAGE_KEY, normal)
                 value = store.get(record_key)
                 before, contested_value = announced.get(record_key, (None, None))
@@ -1303,7 +1386,7 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
 
         Args:
             store: Plugin store.
-            normal: Normalized URL (cf. `_normal()`).
+            normal: Normalized URL (cf. `_location()`).
 
         Returns:
             Whether the URL or one of its prefixes is marked, or it is too
@@ -1452,14 +1535,23 @@ def _written(task: Mapping[str, Any]) -> list[dict[str, Any]]:
         task: TES task.
 
     Returns:
-        For each output with a URL: `url`, `path` and `prefix` (whether
-        it may write anything below its URL, cf. `Output.writes_prefix`).
+        For each output with a URL: `url` (normalized), `path` and
+        `prefix`: whether it may write anything below that URL, as
+        directory and wildcard outputs do (cf. `Output.writes_prefix`), and
+        outputs whose URL is no plain one (cf. `_location()`, `_mark()`).
     """
-    return [
-        {"url": output.url, "path": output.path, "prefix": output.writes_prefix}
-        for output in parse_outputs(task.get("outputs")) or []
-        if output.url is not None
-    ]
+    written = []
+    outputs = parse_outputs(task.get("outputs")) or []
+    for output, url in [(o, o.url) for o in outputs if o.url is not None]:
+        location = None if output.writes_prefix else _location(url)
+        written.append(
+            {
+                "url": _mark(url) if location is None else location,
+                "path": output.path,
+                "prefix": location is None,
+            }
+        )
+    return written
 
 
 @dataclass(frozen=True)
@@ -1567,26 +1659,149 @@ def _sha(text: str) -> str:
     return hashlib.sha256(text.encode(errors="surrogatepass")).hexdigest()
 
 
-def _normal(url: str) -> str:
-    """Normalize a URL for lineage.
+PORTS = {"ftp": "21", "http": "80", "https": "443"}
+"""Default ports of URL schemes."""
+
+
+SCHEME = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*)://([^/?#\\]*)(.*)", re.DOTALL)
+"""URL with a scheme: scheme, authority, and the rest."""
+
+
+SLASHES = re.compile(r"(?!file:)([A-Za-z][A-Za-z0-9+.-]*):(?:/|///+)(?=[^/])", re.I)
+"""Start of a URL with a wrong number of slashes, which some clients mend."""
+
+
+HOST = re.compile(r"([A-Za-z0-9._-]*[A-Za-z0-9_-]|\[[0-9A-Fa-f:.]+\])\.?(?::([0-9]*))?")
+"""Authority without user information: host and port."""
+
+
+MAX_DECODINGS = 8
+"""Most times that a path is decoded to see what it may name."""
+
+
+UNPLAIN = re.compile(r"[^!-~]|[?#%;\\]")
+"""Characters of URLs that may have other spellings, or end their path."""
+
+
+NUMERIC = re.compile(r"(?:^|\.)(?:[0-9]+|0x[0-9a-f]*)$")
+"""End of hosts (in lowercase) that clients read as an IPv4 address."""
+
+
+def _root(scheme: str, authority: str) -> str | None:
+    """Normalize scheme and host of a URL.
+
+    Args:
+        scheme: Scheme.
+        authority: Authority of the URL, without user information.
+
+    Returns:
+        URL without path: scheme and host in lowercase, with the port unless
+        it is the scheme's default, or `file://` for that scheme, whose host
+        clients ignore; `None` if the host isn't one that all clients read
+        alike (e.g., with characters that some map to others, or an IPv4
+        address in an unusual form).
+    """
+    scheme = scheme.lower()
+    if scheme == "file":
+        return "file://"
+    match = HOST.fullmatch(authority)
+    if match is None:
+        return None
+    host, port = match[1].lower(), (match[2] or "").lstrip("0")
+    if host.startswith("[") or (scheme in PORTS and NUMERIC.search(host)):
+        try:
+            address = ip_address(host.strip("[]"))
+        except ValueError:
+            return None
+        address = getattr(address, "ipv4_mapped", None) or address
+        host = f"[{address}]" if address.version == 6 else str(address)
+    suffix = "" if port in ("", PORTS.get(scheme)) else f":{port}"
+    return f"{scheme}://{host}{suffix}"
+
+
+def _location(url: str) -> str | None:
+    """Get the location that a URL names, if it is a plain URL.
+
+    A plain URL has one spelling but for the case of scheme and host and
+    the default port, so that it can be compared with others by its path
+    segments.
 
     Args:
         url: URL.
 
     Returns:
-        The URL with lowercase scheme and host (user information, path,
-        query and trailing slashes keep their case), without the fragment
-        of `http` and `https` URLs, which servers never see.
+        The URL with scheme and host normalized (cf. `_root()`); `None` if
+        it has no scheme, an unusual host, an IPv4 address written as an
+        IPv6 one, or port 0 (the default port to some clients), or has user
+        information, a
+        query, a fragment, percent-encoded characters, path parameters,
+        backslashes, characters other than printable ASCII, or empty or dot
+        segments in its path (which a trailing slash makes, too).
     """
-    scheme, separator, rest = url.partition("://")
-    if not separator:
-        return url
-    scheme = scheme.lower()
-    if scheme in ("http", "https"):
-        rest = rest.partition("#")[0]
-    authority, slash, path = rest.partition("/")
-    userinfo, at, host = authority.rpartition("@")
-    return f"{scheme}://{userinfo}{at}{host.lower()}{slash}{path}"
+    match = None if UNPLAIN.search(url) else SCHEME.fullmatch(url)
+    if match is None:
+        return None
+    scheme, authority, path = match.groups()
+    root = _root(scheme, authority)
+    if root is None or (root == "file://" and authority):
+        return None
+    if re.search(r":0+$", authority) or ("[" in authority and "[" not in root):
+        return None
+    if any(segment in ("", ".", "..") for segment in path.split("/")[1:]):
+        return None
+    return root + path
+
+
+def _mark(url: str) -> str:
+    """Get the directory below which a write of a URL may change files.
+
+    For directory and wildcard outputs, and for URLs that may be other
+    spellings of plain ones (cf. `_location()`).
+
+    Args:
+        url: URL.
+
+    Returns:
+        The location it names, as lenient clients read it: without
+        surrounding whitespace, line breaks, query, fragment, path
+        parameters and empty segments, and decoded; only the host if its
+        path may lead elsewhere on it (dot segments, backslashes, control
+        characters), or the URL has too few or many slashes before the host;
+        the empty string if it may name any file, as its
+        scheme or host are unusual. Paths without scheme are files.
+    """
+    url = re.sub(r"[\t\r\n]", "", url).strip()
+    if SLASHES.match(url):
+        mended = _mark(SLASHES.sub(r"\1://", url, count=1))
+        return "/".join(mended.split("/")[:3])
+    match = SCHEME.fullmatch(url)
+    root: str | None
+    if match is not None:
+        scheme, authority, path = match.groups()
+        root = _root(scheme, unquote(authority.rpartition("@")[2]))
+        if path.startswith("\\") or (path[:1] in ("?", "#") and "@" in path):
+            # clients disagree on where the host ends
+            root = None
+    else:
+        path = re.sub(r"^file:", "", url, flags=re.IGNORECASE)
+        local = not path.startswith(("//", "\\"))
+        root = "file://" if local and ":" not in path.split("/")[0] else None
+        if root is not None and not path.startswith("/"):
+            # relative to an unknown directory
+            return root
+    if root is None:
+        return ""
+    # clients may decode more than once
+    for _ in range(MAX_DECODINGS):
+        path = re.split(r"[?#]", path, maxsplit=1)[0]
+        segments = [part.partition(";")[0] for part in path.split("/")]
+        if re.search(r"[\\\x00-\x1f\x7f]", path) or {".", ".."} & set(segments):
+            return root
+        decoded = unquote(path)
+        if decoded == path:
+            return "/".join([root, *(segment for segment in segments if segment)])
+        path = decoded
+    return root
 
 
 AMBIGUOUS = re.compile(r"%2e|%2f|%3b|%5c|%25|\\|[\x00-\x20\x7f]", re.IGNORECASE)
@@ -1600,13 +1815,14 @@ def _ambiguous(url: str) -> bool:
         url: URL.
 
     Returns:
-        Whether it has user information or dot segments (also with path
-        parameters) in its path, or, anywhere (also in its query),
+        Whether it has user information (also with a percent-encoded `@`), a
+        wrong number of slashes before the host, or dot segments (also with
+        path parameters) in its path, or, anywhere (also in its query),
         backslashes, control characters, whitespace, or percent-encoded
         dots, slashes, semicolons, backslashes or percent signs (double
         encoding).
     """
-    if AMBIGUOUS.search(url):
+    if AMBIGUOUS.search(url) or SLASHES.match(url):
         return True
     # `//host/path` (without scheme) has an authority, too
     scheme, separator, rest = url.partition("//")
@@ -1614,22 +1830,10 @@ def _ambiguous(url: str) -> bool:
     path = re.split(r"[?#]", rest if has_authority else url, maxsplit=1)[0]
     if has_authority:
         authority, _, path = path.partition("/")
-        if "@" in authority:
+        if "@" in unquote(authority):
             return True
     # `..;x` is `..` to some servers (path parameters)
     return any(segment.partition(";")[0] in (".", "..") for segment in path.split("/"))
-
-
-def _directory(url: str) -> str:
-    """Get the key of a URL as a directory (cf. `_prefixes()`).
-
-    Args:
-        url: URL.
-
-    Returns:
-        The normalized URL without trailing slashes.
-    """
-    return _normal(url).rstrip("/")
 
 
 def _parents(urls: list[str], limit: int) -> list[str] | None:
@@ -1641,18 +1845,18 @@ def _parents(urls: list[str], limit: int) -> list[str] | None:
     have no lineage anyway.
 
     Args:
-        urls: URLs.
+        urls: URLs (normalized, cf. `_written()`).
         limit: Most directories.
 
     Returns:
-        Directories, sorted (cf. `_directory()`); `None` if the URLs lie
-        in more than `limit` top-level locations.
+        Directories, sorted; `None` if the URLs lie in more than `limit`
+        top-level locations.
     """
     paths = set()
     for url in urls:
-        scheme, separator, rest = _directory(url).partition("://")
+        scheme, separator, rest = url.partition("://")
         if not separator:
-            scheme, rest = "", _directory(url)
+            scheme, rest = "", url
         parts = tuple(rest.split("/"))
         directory = parts[:-1] or parts
         paths.add((f"{scheme}{separator}", directory[:MAX_URL_DEPTH]))
@@ -1674,8 +1878,9 @@ def _prefixes(url: str) -> list[str] | None:
         url: URL.
 
     Returns:
-        The URL and its prefixes, longest first; `None` if it has more than
-        `MAX_URL_DEPTH` parts.
+        The URL and its prefixes, longest first, and the empty string (for
+        writes that may go anywhere, cf. `_mark()`); `None` if it has more
+        than `MAX_URL_DEPTH` parts.
     """
     scheme, separator, rest = url.partition("://")
     if not separator:
@@ -1684,8 +1889,11 @@ def _prefixes(url: str) -> list[str] | None:
     if len(parts) > MAX_URL_DEPTH:
         return None
     return [
-        f"{scheme}{separator}{'/'.join(parts[:end])}"
-        for end in range(len(parts), 0, -1)
+        *(
+            f"{scheme}{separator}{'/'.join(parts[:end])}"
+            for end in range(len(parts), 0, -1)
+        ),
+        "",
     ]
 
 
@@ -1699,11 +1907,12 @@ def _url_keys(store: Store, url: str) -> list[str] | None:
     Returns:
         Key of the URL's lineage record, and those of the marks of the URL
         and its prefixes (hashes, so that they can be stored: URLs may hold
-        credentials); `None` if the URL has too many parts for lineage.
+        credentials); `None` if the URL has no lineage: it is no plain one
+        (cf. `_location()`), or has too many parts.
     """
-    normal = _normal(url)
-    prefixes = _prefixes(normal)
-    if prefixes is None:
+    normal = _location(url)
+    prefixes = None if normal is None else _prefixes(normal)
+    if normal is None or prefixes is None:
         return None
     return [
         store.key_for(LINEAGE_KEY, normal),
