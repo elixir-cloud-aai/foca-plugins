@@ -2394,7 +2394,7 @@ def test_urls_are_stored_by_hash_only() -> None:
         http=FakeHttp(),
         store_backend=Spy(),
     )
-    url = "https://s.example.org/b?X-Amz-Signature=SECRET"
+    url = "https://s.example.org/PRIVATE/b?X-Amz-Signature=SECRET"
     submit(h, make_task(output=url), "t1", alice())
     done = earlier("t1", outputs=make_task(output=url)["outputs"])
     h.http.add("GET", task_url("t1"), json=done)
@@ -2402,7 +2402,7 @@ def test_urls_are_stored_by_hash_only() -> None:
     assert submit(h, task, "r1", alice())["request"] == {"cache": "miss"}
     assert submit(h, make_task("x"), "t2", alice())["request"]["cache"] == "hit"
     assert stored
-    assert not any("SECRET" in value or "example.org" in value for value in stored)
+    assert not any("SECRET" in value or "PRIVATE" in value for value in stored)
 
 
 def test_copies_onto_the_same_url_are_reused() -> None:
