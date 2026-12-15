@@ -275,6 +275,8 @@ def test_rank_estimates_default_and_chosen_backend() -> None:
         12 * 1.56 * 480.57 / 1000, 3
     )
     assert ctx.annotations["chosen_rate_estimate"] == rates[0]
+    # on failover to the second backend, its estimate is at its position
+    assert rates[1] == round(12 * 1.56 * 333.77 / 1000, 3)
 
 
 def test_rank_estimates_no_saving_if_default_ranks_first() -> None:

@@ -319,3 +319,55 @@ def test_pipeline_runs_plugin() -> None:
         assert annotations["default_rate_estimate"] > rates[0]
     finally:
         host.close()
+
+
+INTENSITIES = {"FI": 75.71, "CZ": 480.57, "DE": 333.77}
+"""Intensities of the test of an earlier routing step."""
+
+TIER = {"tier": "a"}
+"""Label that the earlier routing step keeps."""
+
+
+def test_pipeline_default_after_earlier_routing_step() -> None:
+    """With an earlier routing step, its first backend is the default.
+
+    The provenance's `route.candidates_in` is the order before the whole
+    phase, so the estimate must come from the plugin, not from it: here
+    FOCA's ordered routing keeps only the labelled backends, so the carbon
+    step's first candidate is "de", not "cz".
+    """
+    conf = PluginsConfig.model_validate(
+        {
+            "available": {PLUGIN_ID: {"config": {"intensities": INTENSITIES}}},
+            "pipeline": [
+                {
+                    "id": "default-order",
+                    "alternatives": [
+                        {"plugin": "foca.routing.ordered", "params": {"labels": TIER}}
+                    ],
+                },
+                {"id": "route", "alternatives": [{"plugin": PLUGIN_ID}]},
+            ],
+        }
+    )
+    host = PluginHost(conf, api="tes")
+    try:
+        run = host.start(INBOUND, Principal(subject="alice"), request_id="r1")
+        run.request()
+        backends = [
+            make_backend("cz", labels={"carbon.zone": "CZ"}),
+            make_backend("de", labels={"carbon.zone": "DE", **TIER}),
+            make_backend("fi", labels={"carbon.zone": "FI", **TIER}),
+        ]
+        assert [b.id for b in run.route(backends)] == ["fi", "de"]
+        assert run.provenance()["route"]["candidates_in"][0] == "cz"
+        annotations = run.executions[-1].annotations
+        watts = 12 + 4 * 0.3725
+        assert annotations["default_rate_estimate"] == round(
+            watts * 1.56 * INTENSITIES["DE"] / 1000, 3
+        )
+        assert annotations["chosen_rate_estimate"] == round(
+            watts * 1.56 * INTENSITIES["FI"] / 1000, 3
+        )
+    finally:
+        host.close()
