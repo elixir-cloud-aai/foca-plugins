@@ -18,6 +18,7 @@ from foca.plugins import Context, Principal, StoreError
 from foca.plugins.base import check_plugin_class
 from foca.plugins.config import PluginsConfig
 from foca.plugins.engine import PluginHost
+from foca.plugins.errors import NoBackendAvailable
 from foca.plugins.store import MemoryStoreBackend, StoreEntry
 from foca.plugins.testing import (
     FakeHttp,
@@ -228,8 +229,7 @@ def entry_key(h: PluginHarness, task: dict[str, Any]) -> str:
     """
     plugin = h.plugin.instance
     assert isinstance(plugin, Tasks)
-    ctx = make_context()
-    key = task_key(task, lambda item: plugin._identify(item, ALICE, ctx))
+    key = task_key(task, plugin._identify)
     return h.store.key_for(ENTRY_KEY, *ALICE, key)
 
 
@@ -399,7 +399,7 @@ def test_entry_point_is_registered() -> None:
 def test_plugin_class_is_valid() -> None:
     """FOCA accepts the class for TES, with its phases and title."""
     assert check_plugin_class(Tasks, PLUGIN_ID, "tes") is Tasks
-    assert Tasks.phases() == ("request", "forward", "response")
+    assert Tasks.phases() == ("request", "route", "forward", "response")
     assert Tasks.capabilities == frozenset({"task-result-caching"})
     title, description = Tasks.summary()
     assert title == "Reuse the outputs of the owner's identical earlier tasks."
@@ -432,6 +432,8 @@ def test_settings_have_defaults(plugin: Tasks) -> None:
         (TasksConfig, {**CONFIG, "gateway_url": "https://gw.example.org/#a"}),
         (TasksConfig, {**CONFIG, "immutable_urls": ["("]}),
         (TasksConfig, {**CONFIG, "entry_tasks": 0}),
+        (TasksConfig, {**CONFIG, "copy_command": []}),
+        (TasksConfig, {**CONFIG, "copy_command": ["true", ""]}),
         (TasksConfig, {**CONFIG, "other": 1}),
         (TasksParams, {"other": 1}),
     ],
@@ -499,13 +501,14 @@ def test_copy_tasks_are_reused_with_their_source() -> None:
     h = harness(config={"tag_prefix": ""})
     submit(h, make_task("run-1"), "t1", alice(), backend="b1")
     h.http.add("GET", task_url("t1"), json=earlier())
-    submit(h, make_task("run-2"), "t2", alice(), backend="b2")
+    submit(h, make_task("run-2"), "t2", alice(), backend="b1")
     assert entry(h, make_task()) == {
         "tasks": [
             {
                 "id": "t2",
-                "backend": "b2",
+                "backend": "b1",
                 "source": "t1",
+                "copied": "t1",
                 "source_backend": "b1",
                 "core_seconds": 2400.0,
                 "reads": 1,
@@ -533,15 +536,15 @@ def test_copy_tasks_are_reused_with_their_source() -> None:
     assert payload["tags"] == {}
 
 
-def test_hit_without_backend() -> None:
-    """Entries without backend give hits without source backend."""
+def test_no_hit_without_backend() -> None:
+    """Without the backend that holds the outputs, a copy can't be pinned."""
     h = harness()
     submit(h, make_task(), "t1", alice())
     h.store.set(entry_key(h, make_task()), {"tasks": [{"id": "t1"}]})
     h.http.add("GET", task_url("t1"), json=earlier())
     payload, annotations = outcome(h, make_task("run-2"), alice())
-    assert "source_backend" not in annotations
-    assert "cache.source_backend" not in payload["tags"]
+    assert annotations == {"cache": "miss", "reason": "unknown_backend"}
+    assert payload["executors"] == make_task()["executors"]
 
 
 def test_custom_tag_prefix() -> None:
@@ -557,17 +560,189 @@ def test_custom_tag_prefix() -> None:
     }
 
 
-def test_failed_copies_fall_back_to_their_source() -> None:
-    """A failed copy task leaves the entry; its source is still reused."""
+def test_failed_copies_drop_their_source() -> None:
+    """A failed copy takes the task it copied out of the entry.
+
+    The retry runs the task anew instead of copying the same outputs again.
+    """
+    h = harness()
+    submit(h, make_task(), "t1", alice())
+    submit(h, make_task("run-0"), "t0", alice())
+    h.http.add("GET", task_url("t0"), json=earlier("t0", state="RUNNING"))
+    h.http.add("GET", task_url("t1"), json=earlier())
+    submit(h, make_task("run-2"), "t2", alice())
+    assert [item["id"] for item in entry(h, make_task())["tasks"]] == ["t2", "t0"]
+    h.store.set(
+        entry_key(h, make_task()),
+        {
+            "tasks": [
+                *entry(h, make_task())["tasks"],
+                {"id": "t1", "backend": "a"},
+            ]
+        },
+    )
+    h.http.add("GET", task_url("t2"), json=earlier("t2", state="SYSTEM_ERROR"))
+    payload, annotations = outcome(h, make_task("run-3"), alice())
+    assert annotations == {"reason": "invalidated", "cache": "miss"}
+    assert payload["executors"] == make_task()["executors"]
+    assert entry(h, make_task()) == {"tasks": [{"id": "t0", "backend": "a"}]}
+    assert task_url("t1") not in [call.url for call in h.http.calls[-2:]]
+
+
+def test_vanished_copies_keep_their_source() -> None:
+    """A copy that isn't the caller's any more says nothing of its source."""
     h = harness()
     submit(h, make_task(), "t1", alice())
     h.http.add("GET", task_url("t1"), json=earlier())
     submit(h, make_task("run-2"), "t2", alice())
-    h.http.add("GET", task_url("t2"), json=earlier("t2", state="SYSTEM_ERROR"))
+    h.http.add("GET", task_url("t2"), status=404)
     _, annotations = outcome(h, make_task("run-3"), alice())
     assert annotations["cache"] == "hit"
-    assert annotations["reason"] == "invalidated"
-    assert entry(h, make_task()) == {"tasks": [{"id": "t1", "backend": "a"}]}
+    assert [item["id"] for item in entry(h, make_task())["tasks"]] == ["t1"]
+
+
+def test_copies_are_pinned_to_the_backend_of_the_outputs() -> None:
+    """Only the backend that wrote the outputs gets the copy task."""
+    h = harness()
+    submit(h, make_task(), "t1", alice(), backend="b1")
+    h.http.add("GET", task_url("t1"), json=earlier())
+    routed = h.run_route(
+        [make_backend("b2"), make_backend("b1"), make_backend("b3")],
+        inbound=make_inbound(make_task("run-2")),
+        principal=alice(),
+    )
+    assert [backend.id for backend in routed] == ["b1"]
+    # tasks that are no copies keep their candidates
+    h.store.delete(entry_key(h, make_task()))
+    routed = h.run_route(
+        [make_backend("b2"), make_backend("b1")],
+        inbound=make_inbound(make_task("run-2")),
+        principal=alice(),
+    )
+    assert [backend.id for backend in routed] == ["b2", "b1"]
+
+
+def test_copies_to_other_backends_are_refused() -> None:
+    """The forward hook refuses other backends than the pin."""
+    h = harness()
+    submit(h, make_task(), "t1", alice(), backend="b1")
+    h.http.add("GET", task_url("t1"), json=earlier())
+    with pytest.raises(NoBackendAvailable):
+        submit(h, make_task("run-2"), "t2", alice(), backend="b2")
+    assert [item["id"] for item in entry(h, make_task())["tasks"]] == ["t1"]
+
+
+def test_tasks_run_anew_if_no_backend_took_their_copy() -> None:
+    """A retry of a copy that no backend accepted runs the task itself.
+
+    The pinned backend is no candidate, or refuses the copy; the entry stays.
+    """
+    h = harness()
+    submit(h, make_task(), "t1", alice(), backend="b1")
+    h.http.add("GET", task_url("t1"), json=earlier())
+    for candidates, kept, reasons in (
+        (["b2", "b3"], [], {"reason": "backend_unavailable"}),
+        (["b2", "b1"], ["b1"], {}),
+    ):
+        routed = h.run_route(
+            [make_backend(name) for name in candidates],
+            inbound=make_inbound(make_task("run-2")),
+            principal=alice(),
+        )
+        assert [backend.id for backend in routed] == kept
+        route = next(e for e in h.executions if e.phase == "route")
+        assert route.annotations == reasons
+        # the retry
+        payload, annotations = outcome(h, make_task("run-2"), alice())
+        assert annotations == {"reason": "copy_not_accepted", "cache": "miss"}
+        assert payload["executors"] == make_task()["executors"]
+        # once: the next task is copied again
+        _, annotations = outcome(h, make_task("run-3"), alice())
+        assert annotations["cache"] == "hit"
+
+
+def test_accepted_copies_clear_the_flag() -> None:
+    """After an accepted copy, the next task is looked up as usual."""
+    h = harness()
+    submit(h, make_task(), "t1", alice())
+    h.http.add("GET", task_url("t1"), json=earlier())
+    for number in (2, 3):
+        annotations = submit(h, make_task(f"run-{number}"), f"t{number}", alice())
+        assert annotations["request"]["cache"] == "hit"
+        done = earlier(
+            f"t{number}", outputs=make_task(f"run-{number}")["outputs"], logs=[]
+        )
+        h.http.add("GET", task_url(f"t{number}"), json=done)
+    assert "copying" not in entry(h, make_task())
+
+
+def test_misrouted_copies_are_not_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A copy accepted by another backend than its pin isn't recorded.
+
+    It gets no entry and gives no lineage (for example, if its route and
+    forward hooks timed out with `on_failure: skip`).
+
+    Args:
+        monkeypatch: Pytest fixture.
+    """
+    h = PluginHarness(
+        Tasks,
+        config=CONFIG,
+        params={},
+        plugin_id=PLUGIN_ID,
+        http=FakeHttp(),
+        on_failure="skip",
+    )
+    submit(h, make_task(), "t1", alice(), backend="b1")
+    h.http.add("GET", task_url("t1"), json=earlier())
+
+    def fail(*args: Any) -> None:
+        raise RuntimeError
+
+    monkeypatch.setattr(h.plugin.instance, "on_route", fail)
+    monkeypatch.setattr(h.plugin.instance, "on_forward", fail)
+    annotations = submit(h, make_task("run-2"), "t2", alice(), backend="b2")
+    assert annotations["request"]["cache"] == "hit"
+    assert annotations["response"] == {"backend_mismatch": True}
+    assert [item["id"] for item in entry(h, make_task())["tasks"]] == ["t1"]
+    # its outputs have no lineage either
+    monkeypatch.undo()
+    done = earlier("t2", outputs=make_task("run-2")["outputs"])
+    h.http.add("GET", task_url("t2"), json=done)
+    _, annotations = outcome(h, make_task(input_url="s3://bucket/run-2/b"), alice())
+    assert annotations["reason"] == "input_without_identity"
+
+
+def test_lineage_inputs_need_their_writers_backend() -> None:
+    """A task that read lineage inputs at another backend isn't recorded.
+
+    It may have read other data than the writer wrote.
+    """
+    h = harness()
+    submit(h, make_task("run-1"), "t1", alice(), backend="b1")
+    h.http.add("GET", task_url("t1"), json=earlier())
+    reader = make_task(input_url="s3://bucket/run-1/b", output="s3://bucket/{run}/c")
+    annotations = submit(h, reader, "r1", alice(), backend="b2")
+    assert annotations["request"] == {"cache": "miss"}
+    assert annotations["response"] == {"backend_mismatch": True}
+    # its outputs have no lineage either
+    h.http.add("GET", task_url("r1"), json=earlier("r1", outputs=reader["outputs"]))
+    next_step = make_task(input_url=reader["outputs"][0]["url"], output="s3://bucket/d")
+    _, annotations = outcome(h, next_step, alice())
+    assert annotations["reason"] == "input_without_identity"
+    annotations = submit(h, reader, "r2", alice(), backend="b1")
+    assert annotations["response"] == {"cache_stored": True}
+
+
+def test_lineage_inputs_need_a_known_writer_backend() -> None:
+    """Without the writer's entry, an input has no lineage identity."""
+    h = harness()
+    submit(h, make_task("run-1"), "t1", alice(), backend="b1")
+    h.store.delete(entry_key(h, make_task()))
+    h.http.add("GET", task_url("t1"), json=earlier())
+    reader = make_task(input_url="s3://bucket/run-1/b", output="s3://bucket/{run}/c")
+    annotations = submit(h, reader, "r1", alice(), backend="b1")
+    assert annotations["request"]["reason"] == "input_without_identity"
 
 
 def test_last_forwarded_backend_is_recorded(plugin: Tasks) -> None:
@@ -685,6 +860,31 @@ def test_clients_acting_for_users_are_cached_per_user() -> None:
     assert annotations["cache"] == "hit"
 
 
+def test_users_behind_one_client_are_kept_apart() -> None:
+    """Users behind one client share no hits, and the client asks for tasks.
+
+    As proTES passes them: the client is the caller and owns all tasks at the
+    gateway (which would thus serve it carol's task for dave), and the user is
+    named as stored there, with the issuer.
+    """
+    carol, dave = (f"{name}@https://issuer.example.org" for name in ("carol", "dave"))
+    h = harness()
+    submit(h, step(), "t1", client(carol))
+    h.http.add("GET", task_url("t1"), json=earlier("t1", outputs=step()["outputs"]))
+    _, annotations = outcome(h, make_task(output=MID), client(dave))
+    assert annotations["cache"] == "miss"
+    # neither by key, nor by lineage of what carol's task wrote
+    _, annotations = outcome(h, step(), client(dave))
+    assert annotations == {"cache": "miss"}
+    _, annotations = outcome(h, reader("run-a"), client(dave))
+    assert annotations["reason"] == "input_without_identity"
+    assert h.http.calls == []
+    _, annotations = outcome(h, step(), client(carol))
+    assert annotations["cache"] == "hit"
+    headers = {"Authorization": f"Bearer {client().token}"}
+    assert [call.headers for call in h.http.calls] == [headers]
+
+
 def test_unattributed_clients_can_be_opted_in() -> None:
     """With `cache_unattributed_clients`, a client is one owner."""
     h = harness(config={"cache_unattributed_clients": True})
@@ -794,7 +994,10 @@ def test_invalid_entries_are_ignored() -> None:
     """Stored items without string identifier are skipped."""
     h = harness()
     submit(h, make_task(), "t1", alice())
-    h.store.set(entry_key(h, make_task()), {"tasks": ["x", {"id": 1}, {"id": "t1"}]})
+    h.store.set(
+        entry_key(h, make_task()),
+        {"tasks": ["x", {"id": 1}, {"id": "t1", "backend": "a"}]},
+    )
     h.http.add("GET", task_url("t1"), json=earlier())
     _, annotations = outcome(h, make_task("run-2"), alice())
     assert annotations["cache"] == "hit"
@@ -1024,10 +1227,11 @@ def test_deep_urls_get_no_lineage() -> None:
     assert annotations["request"]["reason"] == "input_without_identity"
 
 
-def test_tasks_with_too_many_outputs_reset_lineage() -> None:
-    """Tasks with more than `max_outputs` outputs revoke all lineage."""
+def test_tasks_with_too_many_outputs_mark_their_directories() -> None:
+    """Tasks with more than `max_outputs` outputs revoke lineage there only."""
     h = harness(config={"max_outputs": 1})
-    submit(h, make_task(), "t1", alice())
+    submit(h, make_task("many"), "t1", alice())
+    submit(h, make_task("run-5"), "t4", alice())
     many = {
         **make_task(),
         "outputs": [
@@ -1036,14 +1240,12 @@ def test_tasks_with_too_many_outputs_reset_lineage() -> None:
     }
     annotations = submit(h, many, "t2", alice())
     assert annotations["request"] == {"cache": "skipped", "reason": "too_many_outputs"}
-    assert annotations["response"] == {"lineage_reset": True}
-    downstream = make_task(
-        input_url="s3://bucket/run-1/b", output="s3://bucket/{run}/c"
-    )
+    assert annotations["response"] == {}
+    h.http.add("GET", task_url("t1"), json=earlier("t1"))
+    downstream = make_task(input_url="s3://bucket/many/b", output="s3://bucket/{run}/c")
     annotations = submit(h, downstream, "t3", alice())
     assert annotations["request"]["reason"] == "input_without_identity"
-    # tasks after the reset have lineage again
-    submit(h, make_task("run-5"), "t4", alice())
+    # files elsewhere keep their lineage
     h.http.add("GET", task_url("t4"), json=earlier("t4"))
     downstream = make_task(
         input_url="s3://bucket/run-5/b", output="s3://bucket/{run}/c"
@@ -1437,6 +1639,83 @@ class FullBackend(MemoryStoreBackend):
         super().set(ns, key, value, *args, **kwargs)
 
 
+def test_unanswered_writers_revoke_lineage() -> None:
+    """A task whose backend didn't answer may have rewritten its outputs."""
+    h = harness()
+    submit(h, make_task(output=FIXED), "t1", alice())
+    h.http.add("GET", task_url("t1"), json=fixed("t1"))
+    new = make_task(output="s3://bucket/new/b")
+    _, annotations = outcome(h, new, alice())
+    assert annotations["cache"] == "hit"
+    h.run_forward(inbound=make_inbound(other_params()), principal=alice())
+    _, annotations = outcome(h, new, alice())
+    assert annotations == {"reason": "stale_outputs", "cache": "miss"}
+
+
+def test_failed_attempts_do_not_contest_the_accepted_one() -> None:
+    """The next backend's acceptance settles what an attempt announced."""
+    h = harness()
+    submit(h, make_task(output=FIXED), "t1", alice())
+    h.http.add("GET", task_url("t1"), json=fixed("t1"))
+    plugin = h.plugin.instance
+    assert isinstance(plugin, Tasks)
+    task = other_params()
+    ctx = make_context(store=h.store, original=task, principal=alice(), http=h.http)
+    plugin.on_request(make_inbound(task), ctx)
+    for name in ("a", "b"):
+        plugin.on_forward(make_outbound(backend=make_backend(name)), ctx)
+    plugin.on_response(make_response(client_payload={"id": "t2"}), ctx)
+    record = tasks_module._decode(h.store.get(h.store.key_for(LINEAGE_KEY, FIXED)))
+    assert record is not None
+    assert (record.task, record.contested) == ("t2", False)
+
+
+def test_full_stores_do_not_repeat_failing_copies() -> None:
+    """If the store has no room for the flag, the entry is deleted."""
+
+    class GrowthRefusing(MemoryStoreBackend):
+        """In-memory store backend that can refuse to grow."""
+
+        full = False
+
+        def set(self, ns: str, key: str, value: str, *args: Any, **kwargs: Any) -> None:
+            """Set a value, unless it needs more room than the one before.
+
+            Args:
+                ns: Namespace.
+                key: Key.
+                value: Value as compact JSON.
+                args: Further arguments.
+                kwargs: Further keyword arguments.
+
+            Raises:
+                StoreError: The store is full.
+            """
+            if self.full and "copying" in value:
+                raise StoreError("full")
+            super().set(ns, key, value, *args, **kwargs)
+
+    backend = GrowthRefusing()
+    h = PluginHarness(
+        Tasks,
+        config=CONFIG,
+        plugin_id=PLUGIN_ID,
+        http=FakeHttp(),
+        store_backend=backend,
+    )
+    submit(h, make_task(), "t1", alice(), backend="b1")
+    h.http.add("GET", task_url("t1"), json=earlier())
+    backend.full = True
+    routed = h.run_route(
+        [make_backend("b2")],
+        inbound=make_inbound(make_task("run-2")),
+        principal=alice(),
+    )
+    assert routed == []
+    _, annotations = outcome(h, make_task("run-2"), alice())
+    assert annotations == {"cache": "miss"}
+
+
 def test_full_stores_revoke_lineage() -> None:
     """A write that a full store refuses resets the lineage generation."""
     backend = FullBackend()
@@ -1454,7 +1733,7 @@ def test_full_stores_revoke_lineage() -> None:
         "outputs": [{"url": "s3://bucket/fixed", "path": "/d", "type": "DIRECTORY"}],
     }
     annotations = submit(h, writer, "t2", alice())
-    assert annotations["response"] == {"store_error": True, "lineage_reset": True}
+    assert annotations["forward"] == {"store_error": True, "lineage_reset": True}
     h.http.add("GET", task_url("t1"), json=fixed("t1"))
     _, annotations = outcome(h, make_task(output="s3://bucket/new/b"), alice())
     assert annotations == {"reason": "stale_outputs", "cache": "miss"}
@@ -1595,7 +1874,7 @@ def test_oversized_writers_mark_their_directories() -> None:
         ],
     }
     annotations = submit(h, many, "t1", alice())
-    assert annotations["response"] == {"lineage_reset": True}
+    assert annotations["response"] == {}
     submit(h, make_task(output=FIXED), "t2", alice())
     h.http.add("GET", task_url("t2"), json=fixed("t2"))
     _, annotations = outcome(h, make_task(output="s3://bucket/new/b"), alice())
@@ -1634,7 +1913,7 @@ def test_oversized_writers_across_locations_mark_them() -> None:
         ],
     }
     annotations = submit(h, many, "t1", alice())
-    assert annotations["response"]["lineage_reset"] is True
+    assert annotations["response"] == {}
     submit(h, make_task(output="s3://bucket-0/y"), "t2", alice())
     h.http.add(
         "GET",
@@ -1662,7 +1941,7 @@ def test_unmarkable_oversized_writers_are_annotated(
         ],
     }
     annotations = submit(h, many, "t1", alice())
-    assert annotations["response"] == {"lineage_reset": True, "lineage_unmarked": True}
+    assert annotations["forward"] == {"lineage_reset": True, "lineage_unmarked": True}
 
 
 def test_hits_read_the_generation_again(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2303,7 +2582,7 @@ def test_failed_revocations_are_recorded(plugin: Tasks) -> None:
     """
     plugin.setup(TasksConfig.model_validate({**CONFIG, "lineage": False}))
     ctx = make_context(store=FailingStore(), original=make_task())
-    plugin.on_response(make_response(client_payload={"id": "t1"}), ctx)
+    plugin.on_forward(make_outbound(), ctx)
     assert ctx.annotations == {"store_error": True}
 
 
@@ -2316,6 +2595,74 @@ def test_writer_items_are_found_among_others() -> None:
     h.http.add("GET", task_url("t1"), json=earlier("t1", outputs=step()["outputs"]))
     annotations = submit(h, reader("run-a"), "r1", alice())
     assert annotations["request"] == {"cache": "miss"}
+
+
+def test_route_without_store_pins_copies(plugin: Tasks) -> None:
+    """Without store, an unavailable pin still gets no backend.
+
+    Args:
+        plugin: Plugin.
+    """
+    ctx = make_context(state={"pin": "b1", "owner": list(ALICE), "key": "k"})
+    assert plugin.on_route([make_backend("b2")], ctx) == []
+    assert ctx.annotations == {"reason": "backend_unavailable"}
+
+
+def test_route_store_errors_are_recorded(plugin: Tasks) -> None:
+    """A store that fails while flagging the entry is recorded.
+
+    Args:
+        plugin: Plugin.
+    """
+    ctx = make_context(
+        store=FailingStore(),
+        state={"pin": "b1", "owner": list(ALICE), "key": "k"},
+    )
+    assert plugin.on_route([make_backend("b2")], ctx) == []
+    assert ctx.annotations == {"reason": "backend_unavailable", "store_error": True}
+
+
+def test_writer_backend_is_the_writers_own() -> None:
+    """Other tasks of the writer's entry don't lend it their backend."""
+    h = harness()
+    submit(h, step(), "t1", alice(), backend="b1")
+    key = entry_key(h, step())
+    h.store.set(
+        key,
+        {"tasks": [{"id": "t5", "backend": "b5"}, *h.store.get(key)["tasks"]]},
+    )
+    h.http.add("GET", task_url("t1"), json=earlier("t1", outputs=step()["outputs"]))
+    assert submit(h, reader("run-a"), "r1", alice(), backend="b5")["response"] == {
+        "backend_mismatch": True
+    }
+    annotations = submit(h, reader("run-a"), "r2", alice(), backend="b1")
+    assert annotations["response"] == {"cache_stored": True}
+
+
+def test_tags_of_the_plugin_cannot_be_forged() -> None:
+    """Callers' tags under the prefix are removed, on misses, hits and skips."""
+    h = harness()
+    forged = {"cache.source_task": "x", "cache.avoided_core_seconds": "9", "a": "b"}
+    payload, annotations = outcome(h, {**make_task(), "tags": forged}, alice())
+    assert annotations["cache"] == "miss"
+    assert payload["tags"] == {"a": "b"}
+    submit(h, make_task(), "t1", alice())
+    h.http.add("GET", task_url("t1"), json=earlier(logs=[]))
+    payload, annotations = outcome(h, {**make_task("run-2"), "tags": forged}, alice())
+    assert annotations["cache"] == "hit"
+    assert payload["tags"] == {
+        "a": "b",
+        "cache.source_task": "t1",
+        "cache.source_backend": "a",
+    }
+    payload, annotations = outcome(h, {"tags": forged}, alice())
+    assert annotations["cache"] == "skipped"
+    assert payload["tags"] == {"a": "b"}
+    payload, _ = outcome(h, {"tags": None}, alice())
+    assert payload["tags"] is None
+    h = harness(config={"tag_prefix": ""})
+    payload, _ = outcome(h, {**make_task(), "tags": forged}, alice())
+    assert payload["tags"] == forged
 
 
 def many_outputs(run: str, number: int) -> dict[str, Any]:
@@ -2504,3 +2851,49 @@ def test_outputs_rewritten_during_the_check_give_no_lineage(
     monkeypatch.setattr(plugin, "_check", late)
     _, annotations = outcome(h, reader("run-a"), alice())
     assert annotations == {"reason": "input_without_identity", "cache": "skipped"}
+
+
+def test_deep_urls_of_oversized_writers_are_cut() -> None:
+    """The work for an oversized writer doesn't grow with the URL's depth."""
+    deep = "s3://z" + "/a" * 100_000
+    assert _parents([deep], 1) == ["s3://z" + "/a" * 31]
+    assert _parents([deep, *(f"s3://h{n}/x" for n in range(64))], 64) is None
+
+
+def test_writes_to_odd_paths_revoke_lineage() -> None:
+    """An output path that isn't valid Unicode doesn't hide a write."""
+    h = harness()
+    submit(h, step(), "t1", alice())
+    h.http.add("GET", task_url("t1"), json=earlier("t1", outputs=step()["outputs"]))
+    other = step("other")
+    other["outputs"][0]["path"] = "/x\ud800"
+    annotations = submit(h, other, "t2", make_principal("bob", token=fake_token("b")))
+    assert "store_error" not in annotations["response"]
+    _, annotations = outcome(h, step(), alice())
+    assert annotations == {"reason": "stale_outputs", "cache": "miss"}
+    odd = {**step("\ud800"), "inputs": [{"content": "\ud800", "path": "/in"}]}
+    _, annotations = outcome(h, odd, alice())
+    assert annotations == {"cache": "miss"}
+
+
+def test_failed_recording_of_writes_revokes_all_lineage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Any error while writes are recorded starts a new generation.
+
+    Args:
+        monkeypatch: Pytest fixture.
+    """
+    h = harness()
+    submit(h, step(), "t1", alice())
+    h.http.add("GET", task_url("t1"), json=earlier("t1", outputs=step()["outputs"]))
+
+    def fail(*args: Any) -> None:
+        raise RuntimeError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(tasks_module, "_encode", fail)
+        annotations = submit(h, make_task("x"), "t2", alice())
+    assert annotations["response"]["lineage_reset"] is True
+    _, annotations = outcome(h, step(), alice())
+    assert annotations == {"reason": "stale_outputs", "cache": "miss"}
