@@ -18,6 +18,7 @@ from foca.plugins import Context, Principal, StoreError
 from foca.plugins.base import check_plugin_class
 from foca.plugins.config import PluginsConfig
 from foca.plugins.engine import PluginHost
+from foca.plugins.errors import NoBackendAvailable
 from foca.plugins.store import MemoryStoreBackend, StoreEntry
 from foca.plugins.testing import (
     FakeHttp,
@@ -399,7 +400,7 @@ def test_entry_point_is_registered() -> None:
 def test_plugin_class_is_valid() -> None:
     """FOCA accepts the class for TES, with its phases and title."""
     assert check_plugin_class(Tasks, PLUGIN_ID, "tes") is Tasks
-    assert Tasks.phases() == ("request", "forward", "response")
+    assert Tasks.phases() == ("request", "route", "forward", "response")
     assert Tasks.capabilities == frozenset({"task-result-caching"})
     title, description = Tasks.summary()
     assert title == "Reuse the outputs of the owner's identical earlier tasks."
@@ -499,12 +500,12 @@ def test_copy_tasks_are_reused_with_their_source() -> None:
     h = harness(config={"tag_prefix": ""})
     submit(h, make_task("run-1"), "t1", alice(), backend="b1")
     h.http.add("GET", task_url("t1"), json=earlier())
-    submit(h, make_task("run-2"), "t2", alice(), backend="b2")
+    submit(h, make_task("run-2"), "t2", alice(), backend="b1")
     assert entry(h, make_task()) == {
         "tasks": [
             {
                 "id": "t2",
-                "backend": "b2",
+                "backend": "b1",
                 "source": "t1",
                 "copied": "t1",
                 "reads": [["s3://bucket/run-1/b", "t1"]],
@@ -534,15 +535,15 @@ def test_copy_tasks_are_reused_with_their_source() -> None:
     assert payload["tags"] == {}
 
 
-def test_hit_without_backend() -> None:
-    """Entries without backend give hits without source backend."""
+def test_no_hit_without_backend() -> None:
+    """Without the backend that holds the outputs, a copy can't be pinned."""
     h = harness()
     submit(h, make_task(), "t1", alice())
     h.store.set(entry_key(h, make_task()), {"tasks": [{"id": "t1"}]})
     h.http.add("GET", task_url("t1"), json=earlier())
     payload, annotations = outcome(h, make_task("run-2"), alice())
-    assert "source_backend" not in annotations
-    assert "cache.source_backend" not in payload["tags"]
+    assert annotations == {"cache": "miss", "reason": "unknown_backend"}
+    assert payload["executors"] == make_task()["executors"]
 
 
 def test_custom_tag_prefix() -> None:
@@ -558,17 +559,146 @@ def test_custom_tag_prefix() -> None:
     }
 
 
-def test_failed_copies_fall_back_to_their_source() -> None:
-    """A failed copy task leaves the entry; its source is still reused."""
+def test_failed_copies_drop_their_source() -> None:
+    """A failed copy takes the task it copied out of the entry.
+
+    The retry runs the task anew instead of copying the same outputs again.
+    """
+    h = harness()
+    submit(h, make_task(), "t1", alice())
+    submit(h, make_task("run-0"), "t0", alice())
+    h.http.add("GET", task_url("t0"), json=earlier("t0", state="RUNNING"))
+    h.http.add("GET", task_url("t1"), json=earlier())
+    submit(h, make_task("run-2"), "t2", alice())
+    assert [item["id"] for item in entry(h, make_task())["tasks"]] == ["t2", "t0"]
+    h.store.set(
+        entry_key(h, make_task()),
+        {
+            "tasks": [
+                *entry(h, make_task())["tasks"],
+                {"id": "t1", "backend": "a"},
+            ]
+        },
+    )
+    h.http.add("GET", task_url("t2"), json=earlier("t2", state="SYSTEM_ERROR"))
+    payload, annotations = outcome(h, make_task("run-3"), alice())
+    assert annotations == {"reason": "invalidated", "cache": "miss"}
+    assert payload["executors"] == make_task()["executors"]
+    assert entry(h, make_task()) == {"tasks": [{"id": "t0", "backend": "a"}]}
+    assert task_url("t1") not in [call.url for call in h.http.calls[-2:]]
+
+
+def test_vanished_copies_keep_their_source() -> None:
+    """A copy that isn't the caller's any more says nothing of its source."""
     h = harness()
     submit(h, make_task(), "t1", alice())
     h.http.add("GET", task_url("t1"), json=earlier())
     submit(h, make_task("run-2"), "t2", alice())
-    h.http.add("GET", task_url("t2"), json=earlier("t2", state="SYSTEM_ERROR"))
+    h.http.add("GET", task_url("t2"), status=404)
     _, annotations = outcome(h, make_task("run-3"), alice())
     assert annotations["cache"] == "hit"
-    assert annotations["reason"] == "invalidated"
-    assert entry(h, make_task()) == {"tasks": [{"id": "t1", "backend": "a"}]}
+    assert [item["id"] for item in entry(h, make_task())["tasks"]] == ["t1"]
+
+
+def test_copies_are_pinned_to_the_backend_of_the_outputs() -> None:
+    """Only the backend that wrote the outputs gets the copy task."""
+    h = harness()
+    submit(h, make_task(), "t1", alice(), backend="b1")
+    h.http.add("GET", task_url("t1"), json=earlier())
+    routed = h.run_route(
+        [make_backend("b2"), make_backend("b1"), make_backend("b3")],
+        inbound=make_inbound(make_task("run-2")),
+        principal=alice(),
+    )
+    assert [backend.id for backend in routed] == ["b1"]
+    # tasks that are no copies keep their candidates
+    h.store.delete(entry_key(h, make_task()))
+    routed = h.run_route(
+        [make_backend("b2"), make_backend("b1")],
+        inbound=make_inbound(make_task("run-2")),
+        principal=alice(),
+    )
+    assert [backend.id for backend in routed] == ["b2", "b1"]
+
+
+def test_copies_to_other_backends_are_refused() -> None:
+    """The forward hook refuses other backends than the pin."""
+    h = harness()
+    submit(h, make_task(), "t1", alice(), backend="b1")
+    h.http.add("GET", task_url("t1"), json=earlier())
+    with pytest.raises(NoBackendAvailable):
+        submit(h, make_task("run-2"), "t2", alice(), backend="b2")
+    assert [item["id"] for item in entry(h, make_task())["tasks"]] == ["t1"]
+
+
+def test_unavailable_backends_drop_their_tasks() -> None:
+    """No backend gets a copy whose pinned backend is no candidate.
+
+    The entry's tasks at that backend are dropped: the retry runs anew.
+    """
+    h = harness()
+    submit(h, make_task(), "t1", alice(), backend="b1")
+    key = entry_key(h, make_task())
+    h.store.set(
+        key,
+        {"tasks": [*h.store.get(key)["tasks"], {"id": "t9", "backend": "b2"}]},
+    )
+    h.http.add("GET", task_url("t1"), json=earlier())
+    routed = h.run_route(
+        [make_backend("b2"), make_backend("b3")],
+        inbound=make_inbound(make_task("run-2")),
+        principal=alice(),
+    )
+    assert routed == []
+    route = next(e for e in h.executions if e.phase == "route")
+    assert route.annotations == {"reason": "backend_unavailable"}
+    assert entry(h, make_task()) == {"tasks": [{"id": "t9", "backend": "b2"}]}
+
+
+def test_misrouted_copies_are_not_recorded(plugin: Tasks) -> None:
+    """A copy accepted by another backend than its pin isn't recorded.
+
+    It gets no entry and gives no lineage (for example, if the route step
+    was skipped).
+
+    Args:
+        plugin: Plugin.
+    """
+    h = harness()
+    submit(h, make_task(), "t1", alice(), backend="b1")
+    ctx = make_context(principal=alice(), store=h.store, http=h.http)
+    ctx.state.update(
+        {"owner": list(ALICE), "key": "k" * 64, "pin": "b1", "backend": "b2"}
+    )
+    plugin.on_response(make_response(client_payload={"id": "t2"}), ctx)
+    assert ctx.annotations == {"backend_mismatch": True}
+
+
+def test_lineage_inputs_need_their_writers_backend() -> None:
+    """A task that read lineage inputs at another backend isn't recorded.
+
+    It may have read other data than the writer wrote.
+    """
+    h = harness()
+    submit(h, make_task("run-1"), "t1", alice(), backend="b1")
+    h.http.add("GET", task_url("t1"), json=earlier())
+    reader = make_task(input_url="s3://bucket/run-1/b", output="s3://bucket/{run}/c")
+    annotations = submit(h, reader, "r1", alice(), backend="b2")
+    assert annotations["request"] == {"cache": "miss"}
+    assert annotations["response"] == {"backend_mismatch": True}
+    annotations = submit(h, reader, "r2", alice(), backend="b1")
+    assert annotations["response"] == {"cache_stored": True}
+
+
+def test_lineage_inputs_need_a_known_writer_backend() -> None:
+    """Without the writer's entry, an input has no lineage identity."""
+    h = harness()
+    submit(h, make_task("run-1"), "t1", alice(), backend="b1")
+    h.store.delete(entry_key(h, make_task()))
+    h.http.add("GET", task_url("t1"), json=earlier())
+    reader = make_task(input_url="s3://bucket/run-1/b", output="s3://bucket/{run}/c")
+    annotations = submit(h, reader, "r1", alice(), backend="b1")
+    assert annotations["request"]["reason"] == "input_without_identity"
 
 
 def test_last_forwarded_backend_is_recorded(plugin: Tasks) -> None:
@@ -795,7 +925,10 @@ def test_invalid_entries_are_ignored() -> None:
     """Stored items without string identifier are skipped."""
     h = harness()
     submit(h, make_task(), "t1", alice())
-    h.store.set(entry_key(h, make_task()), {"tasks": ["x", {"id": 1}, {"id": "t1"}]})
+    h.store.set(
+        entry_key(h, make_task()),
+        {"tasks": ["x", {"id": 1}, {"id": "t1", "backend": "a"}]},
+    )
     h.http.add("GET", task_url("t1"), json=earlier())
     _, annotations = outcome(h, make_task("run-2"), alice())
     assert annotations["cache"] == "hit"
@@ -2313,3 +2446,45 @@ def test_writer_items_are_found_among_others() -> None:
     h.http.add("GET", task_url("t1"), json=earlier("t1", outputs=step()["outputs"]))
     annotations = submit(h, reader("run-a"), "r1", alice())
     assert annotations["request"] == {"cache": "miss"}
+
+
+def test_route_without_store_drops_nothing(plugin: Tasks) -> None:
+    """Without store, an unavailable pin still gets no backend.
+
+    Args:
+        plugin: Plugin.
+    """
+    ctx = make_context(state={"pin": "b1", "owner": list(ALICE), "key": "k"})
+    assert plugin.on_route([make_backend("b2")], ctx) == []
+    assert ctx.annotations == {"reason": "backend_unavailable"}
+
+
+def test_route_store_errors_are_recorded(plugin: Tasks) -> None:
+    """A store that fails while dropping tasks is recorded.
+
+    Args:
+        plugin: Plugin.
+    """
+    ctx = make_context(
+        store=FailingStore(),
+        state={"pin": "b1", "owner": list(ALICE), "key": "k"},
+    )
+    assert plugin.on_route([make_backend("b2")], ctx) == []
+    assert ctx.annotations == {"reason": "backend_unavailable", "store_error": True}
+
+
+def test_writer_backend_is_the_writers_own() -> None:
+    """Other tasks of the writer's entry don't lend it their backend."""
+    h = harness()
+    submit(h, step(), "t1", alice(), backend="b1")
+    key = entry_key(h, step())
+    h.store.set(
+        key,
+        {"tasks": [{"id": "t5", "backend": "b5"}, *h.store.get(key)["tasks"]]},
+    )
+    h.http.add("GET", task_url("t1"), json=earlier("t1", outputs=step()["outputs"]))
+    assert submit(h, reader("run-a"), "r1", alice(), backend="b5")["response"] == {
+        "backend_mismatch": True
+    }
+    annotations = submit(h, reader("run-a"), "r2", alice(), backend="b1")
+    assert annotations["response"] == {"cache_stored": True}

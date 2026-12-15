@@ -17,7 +17,7 @@ Design and limits: `DESIGN.md` of the plugin. The plugin API is documented
 in FOCA's `docs/plugins.md` (https://foca.readthedocs.io/en/latest/plugins/).
 """
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import hashlib
 import re
@@ -27,6 +27,7 @@ from urllib.parse import quote
 import uuid
 
 from foca.plugins import (
+    Backend,
     BackendResponse,
     Context,
     InboundRequest,
@@ -231,6 +232,10 @@ class TasksParams(BaseModel):
     reuse: bool = True
 
 
+class MisroutedCopy(Exception):
+    """A copy task was about to go to another backend than its pin."""
+
+
 class Tasks(Plugin[TasksConfig, TasksParams]):
     """Reuse the outputs of the owner's identical earlier tasks.
 
@@ -341,14 +346,21 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
             ctx.record("cache", "miss")
             return
         earlier, item, copy = found
+        pin = item.get("backend")
+        if not isinstance(pin, str) or not pin:
+            # the outputs to copy live at the storage of an unknown backend
+            ctx.record("cache", "miss")
+            ctx.record("reason", "unknown_backend")
+            return
         source = item.get("source", item["id"])
-        backend = item.get("source_backend", item.get("backend"))
+        backend = item.get("source_backend")
+        if not isinstance(backend, str):
+            backend = pin
         avoided = item.get("core_seconds", core_seconds(earlier))
         prefix = self.settings.tag_prefix
         if prefix:
             copy["tags"][f"{prefix}source_task"] = source
-            if isinstance(backend, str):
-                copy["tags"][f"{prefix}source_backend"] = backend
+            copy["tags"][f"{prefix}source_backend"] = backend
             if avoided is not None:
                 copy["tags"][f"{prefix}avoided_core_seconds"] = str(round(avoided))
         task.clear()
@@ -356,13 +368,44 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         ctx.state["source"] = source
         ctx.state["copied"] = item["id"]
         ctx.state["reads"] = [[source["url"], item["id"]] for source in copy["inputs"]]
+        ctx.state["pin"] = pin
         ctx.record("cache", "hit")
-        if isinstance(backend, str):
-            ctx.state["source_backend"] = backend
-            ctx.record("source_backend", backend)
+        ctx.state["source_backend"] = backend
+        ctx.record("source_backend", backend)
         if avoided is not None:
             ctx.state["core_seconds"] = avoided
             ctx.record("avoided_core_seconds", round(avoided, 3))
+
+    def on_route(self, candidates: Sequence[Backend], ctx: Context) -> list[Backend]:
+        """Pin a copy task to the backend that holds the outputs it copies.
+
+        The earlier outputs live at the storage of the backend that wrote
+        them, which other backends can't read (or, for URLs relative to a
+        backend's own storage, read as other objects). If that backend is
+        no candidate, no backend gets the copy, and the entry's tasks at
+        that backend are dropped, so that a retry runs the task anew.
+
+        Args:
+            candidates: Candidate backends, in order.
+            ctx: Context of the call.
+
+        Returns:
+            The candidates, unchanged if the task is no copy; else only the
+            pinned backend, or none.
+        """
+        pin = ctx.state.get("pin")
+        if pin is None:
+            return list(candidates)
+        kept = [backend for backend in candidates if backend.id == pin]
+        if not kept:
+            ctx.record("reason", "backend_unavailable")
+            store = ctx.store
+            if store is not None:
+                entry_key = store.key_for(
+                    ENTRY_KEY, *ctx.state["owner"], ctx.state["key"]
+                )
+                self._drop_backend(store, entry_key, str(pin), ctx)
+        return kept
 
     def on_forward(self, outbound: OutboundRequest, ctx: Context) -> None:
         """Note the backend and time of the attempt.
@@ -370,11 +413,19 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         The `response` phase runs for the attempt whose backend accepted
         the task, so the backend noted last is that one (for the entry of
         the task); the time orders writers of lineage (cf. `_contested()`).
+        Copy tasks go to their pinned backend only (cf. `on_route()`).
 
         Args:
             outbound: Outbound request to a backend (left unchanged).
             ctx: Context of the call.
+
+        Raises:
+            MisroutedCopy: The task is a copy, and the backend is not the
+                one it is pinned to (the attempt fails).
         """
+        pin = ctx.state.get("pin")
+        if pin is not None and outbound.backend.id != pin:
+            raise MisroutedCopy(f"copy task pinned to another backend: {pin}")
         ctx.state["forwarded"] = _now()
         if "owner" in ctx.state:
             ctx.state["backend"] = outbound.backend.id
@@ -403,6 +454,10 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         task_id = payload.get("id") if isinstance(payload, Mapping) else None
         owner = ctx.state.get("owner")
         key = ctx.state.get("key") if owner is not None else None
+        if key is not None and self._misplaced(ctx):
+            # outputs computed from, or copied from, data of another backend
+            ctx.record("backend_mismatch", True)
+            key = None
         if self.settings.lineage:
             outputs = ctx.state.get("outputs")
             if outputs is None:
@@ -423,6 +478,44 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
             ctx.record("cache_stored", True)
         except StoreError:
             ctx.record("store_error", True)
+
+    def _misplaced(self, ctx: Context) -> bool:
+        """Tell whether the accepted task read data of another backend.
+
+        Args:
+            ctx: Context of the call (state: the accepting `backend`, the
+                `pin` of a copy, the `lineage_backends` of the writers of
+                inputs with lineage).
+
+        Returns:
+            Whether a copy went to another backend than its pin, or a task
+            with lineage inputs to another backend than their writers.
+        """
+        backend = ctx.state.get("backend")
+        pin = ctx.state.get("pin")
+        if pin is not None:
+            return bool(backend != pin)
+        return any(other != backend for other in ctx.state.get("lineage_backends", []))
+
+    def _drop_backend(
+        self, store: Store, entry_key: str, backend: str, ctx: Context
+    ) -> None:
+        """Remove the tasks at a backend from an entry.
+
+        Args:
+            store: Plugin store.
+            entry_key: Key of the entry.
+            backend: Identifier of the backend.
+            ctx: Context of the call.
+        """
+        try:
+            items = _items(store.get(entry_key))
+        except StoreError:
+            ctx.record("store_error", True)
+            return
+        for item in items:
+            if item.get("backend") == backend:
+                self._remove(store, entry_key, item["id"], ctx)
 
     def _identify(
         self, item: Mapping[str, Any], owner: tuple[str, ...], ctx: Context
@@ -483,13 +576,19 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
                 )
                 holds = writer is not None and self._holds(store, own, writer, ctx)
             except StoreError:
-                record, holds = None, False
+                record, writer, holds = None, None, False
+            backend = None if writer is None else writer.get("backend")
             if (
                 record is not None
                 and holds
+                and isinstance(backend, str)
+                and backend
                 and self._task_state(record.task, ctx) == "complete"
             ):
                 ctx.state.setdefault("reads", []).append([url, record.task])
+                backends = ctx.state.setdefault("lineage_backends", [])
+                if backend not in backends:
+                    backends.append(backend)
                 return f"lineage:{record.key}:{record.path}"
         # the `ETag` of a directory URL says nothing about the files below
         if self.settings.probe_etags and is_file and url.startswith("https://"):
@@ -670,7 +769,10 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         except StoreError:
             ctx.record("reason", "store_error")
             return None
+        dropped: set[str] = set()
         for item in items:
+            if item["id"] in dropped:
+                continue
             verdict = self._check(item["id"], http, token)
             if verdict == "next":
                 continue
@@ -684,6 +786,11 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
             # `gone` or `ended`
             ctx.record("reason", "invalidated")
             self._remove(store, entry_key, item["id"], ctx)
+            copied = item.get("copied")
+            if verdict == "ended" and isinstance(copied, str):
+                # the copy couldn't read what it copied: don't copy it again
+                self._remove(store, entry_key, copied, ctx)
+                dropped.add(copied)
         return None
 
     def _reuse(
