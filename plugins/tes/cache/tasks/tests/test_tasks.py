@@ -632,47 +632,79 @@ def test_copies_to_other_backends_are_refused() -> None:
     assert [item["id"] for item in entry(h, make_task())["tasks"]] == ["t1"]
 
 
-def test_unavailable_backends_drop_their_tasks() -> None:
-    """No backend gets a copy whose pinned backend is no candidate.
+def test_tasks_run_anew_if_no_backend_took_their_copy() -> None:
+    """A retry of a copy that no backend accepted runs the task itself.
 
-    The entry's tasks at that backend are dropped: the retry runs anew.
+    The pinned backend is no candidate, or refuses the copy; the entry stays.
     """
     h = harness()
     submit(h, make_task(), "t1", alice(), backend="b1")
-    key = entry_key(h, make_task())
-    h.store.set(
-        key,
-        {"tasks": [*h.store.get(key)["tasks"], {"id": "t9", "backend": "b2"}]},
-    )
     h.http.add("GET", task_url("t1"), json=earlier())
-    routed = h.run_route(
-        [make_backend("b2"), make_backend("b3")],
-        inbound=make_inbound(make_task("run-2")),
-        principal=alice(),
-    )
-    assert routed == []
-    route = next(e for e in h.executions if e.phase == "route")
-    assert route.annotations == {"reason": "backend_unavailable"}
-    assert entry(h, make_task()) == {"tasks": [{"id": "t9", "backend": "b2"}]}
+    for candidates, kept, reasons in (
+        (["b2", "b3"], [], {"reason": "backend_unavailable"}),
+        (["b2", "b1"], ["b1"], {}),
+    ):
+        routed = h.run_route(
+            [make_backend(name) for name in candidates],
+            inbound=make_inbound(make_task("run-2")),
+            principal=alice(),
+        )
+        assert [backend.id for backend in routed] == kept
+        route = next(e for e in h.executions if e.phase == "route")
+        assert route.annotations == reasons
+        # the retry
+        payload, annotations = outcome(h, make_task("run-2"), alice())
+        assert annotations == {"reason": "copy_not_accepted", "cache": "miss"}
+        assert payload["executors"] == make_task()["executors"]
+        # once: the next task is copied again
+        _, annotations = outcome(h, make_task("run-3"), alice())
+        assert annotations["cache"] == "hit"
 
 
-def test_misrouted_copies_are_not_recorded(plugin: Tasks) -> None:
+def test_accepted_copies_clear_the_flag() -> None:
+    """After an accepted copy, the next task is looked up as usual."""
+    h = harness()
+    submit(h, make_task(), "t1", alice())
+    h.http.add("GET", task_url("t1"), json=earlier())
+    for number in (2, 3):
+        annotations = submit(h, make_task(f"run-{number}"), f"t{number}", alice())
+        assert annotations["request"]["cache"] == "hit"
+        done = earlier(
+            f"t{number}", outputs=make_task(f"run-{number}")["outputs"], logs=[]
+        )
+        h.http.add("GET", task_url(f"t{number}"), json=done)
+    assert "copying" not in entry(h, make_task())
+
+
+def test_misrouted_copies_are_not_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
     """A copy accepted by another backend than its pin isn't recorded.
 
-    It gets no entry and gives no lineage (for example, if the route step
-    was skipped).
+    It gets no entry and gives no lineage (for example, if its route and
+    forward hooks timed out with `on_failure: skip`).
 
     Args:
-        plugin: Plugin.
+        monkeypatch: Pytest fixture.
     """
-    h = harness()
-    submit(h, make_task(), "t1", alice(), backend="b1")
-    ctx = make_context(principal=alice(), store=h.store, http=h.http)
-    ctx.state.update(
-        {"owner": list(ALICE), "key": "k" * 64, "pin": "b1", "backend": "b2"}
+    h = PluginHarness(
+        Tasks,
+        config=CONFIG,
+        params={},
+        plugin_id=PLUGIN_ID,
+        http=FakeHttp(),
+        on_failure="skip",
     )
-    plugin.on_response(make_response(client_payload={"id": "t2"}), ctx)
-    assert ctx.annotations == {"backend_mismatch": True}
+    submit(h, make_task(), "t1", alice(), backend="b1")
+    h.http.add("GET", task_url("t1"), json=earlier())
+
+    def fail(*args: Any) -> None:
+        raise RuntimeError
+
+    monkeypatch.setattr(h.plugin.instance, "on_route", fail)
+    monkeypatch.setattr(h.plugin.instance, "on_forward", fail)
+    annotations = submit(h, make_task("run-2"), "t2", alice(), backend="b2")
+    assert annotations["request"]["cache"] == "hit"
+    assert annotations["response"] == {"backend_mismatch": True}
+    assert [item["id"] for item in entry(h, make_task())["tasks"]] == ["t1"]
 
 
 def test_lineage_inputs_need_their_writers_backend() -> None:
@@ -2448,7 +2480,7 @@ def test_writer_items_are_found_among_others() -> None:
     assert annotations["request"] == {"cache": "miss"}
 
 
-def test_route_without_store_drops_nothing(plugin: Tasks) -> None:
+def test_route_without_store_pins_copies(plugin: Tasks) -> None:
     """Without store, an unavailable pin still gets no backend.
 
     Args:
@@ -2460,7 +2492,7 @@ def test_route_without_store_drops_nothing(plugin: Tasks) -> None:
 
 
 def test_route_store_errors_are_recorded(plugin: Tasks) -> None:
-    """A store that fails while dropping tasks is recorded.
+    """A store that fails while flagging the entry is recorded.
 
     Args:
         plugin: Plugin.
@@ -2509,6 +2541,8 @@ def test_tags_of_the_plugin_cannot_be_forged() -> None:
     payload, annotations = outcome(h, {"tags": forged}, alice())
     assert annotations["cache"] == "skipped"
     assert payload["tags"] == {"a": "b"}
+    payload, _ = outcome(h, {"tags": None}, alice())
+    assert payload["tags"] is None
     h = harness(config={"tag_prefix": ""})
     payload, _ = outcome(h, {**make_task(), "tags": forged}, alice())
     assert payload["tags"] == forged
@@ -2700,3 +2734,49 @@ def test_outputs_rewritten_during_the_check_give_no_lineage(
     monkeypatch.setattr(plugin, "_check", late)
     _, annotations = outcome(h, reader("run-a"), alice())
     assert annotations == {"reason": "input_without_identity", "cache": "skipped"}
+
+
+def test_deep_urls_of_oversized_writers_are_cut() -> None:
+    """The work for an oversized writer doesn't grow with the URL's depth."""
+    deep = "s3://z" + "/a" * 100_000
+    assert _parents([deep], 1) == ["s3://z" + "/a" * 31]
+    assert _parents([deep, *(f"s3://h{n}/x" for n in range(64))], 64) is None
+
+
+def test_writes_to_odd_paths_revoke_lineage() -> None:
+    """An output path that isn't valid Unicode doesn't hide a write."""
+    h = harness()
+    submit(h, step(), "t1", alice())
+    h.http.add("GET", task_url("t1"), json=earlier("t1", outputs=step()["outputs"]))
+    other = step("other")
+    other["outputs"][0]["path"] = "/x\ud800"
+    annotations = submit(h, other, "t2", make_principal("bob", token=fake_token("b")))
+    assert "store_error" not in annotations["response"]
+    _, annotations = outcome(h, step(), alice())
+    assert annotations == {"reason": "stale_outputs", "cache": "miss"}
+    odd = {**step("\ud800"), "inputs": [{"content": "\ud800", "path": "/in"}]}
+    _, annotations = outcome(h, odd, alice())
+    assert annotations == {"cache": "miss"}
+
+
+def test_failed_recording_of_writes_revokes_all_lineage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Any error while writes are recorded starts a new generation.
+
+    Args:
+        monkeypatch: Pytest fixture.
+    """
+    h = harness()
+    submit(h, step(), "t1", alice())
+    h.http.add("GET", task_url("t1"), json=earlier("t1", outputs=step()["outputs"]))
+
+    def fail(*args: Any) -> None:
+        raise RuntimeError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(tasks_module, "_encode", fail)
+        annotations = submit(h, make_task("x"), "t2", alice())
+    assert annotations["response"]["lineage_reset"] is True
+    _, annotations = outcome(h, step(), alice())
+    assert annotations == {"reason": "stale_outputs", "cache": "miss"}

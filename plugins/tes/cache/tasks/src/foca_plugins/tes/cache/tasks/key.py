@@ -63,7 +63,7 @@ def canonical_hash(value: Any) -> str:
         Hexadecimal SHA-256 of the canonical JSON.
     """
     text = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    return hashlib.sha256(text.encode()).hexdigest()
+    return hashlib.sha256(text.encode(errors="surrogatepass")).hexdigest()
 
 
 def content_identity(content: str) -> str:
@@ -75,7 +75,8 @@ def content_identity(content: str) -> str:
     Returns:
         `sha256:` and the hexadecimal SHA-256 of the content (UTF-8).
     """
-    return "sha256:" + hashlib.sha256(content.encode()).hexdigest()
+    data = content.encode(errors="surrogatepass")
+    return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
 def check_image(image: Any, mutable_tags: Sequence[str], require_digest: bool) -> None:

@@ -131,17 +131,19 @@ A record gives lineage only if it fails none of these checks:
   (at most `max_outputs`, shortened towards the root as needed, or up to
   1024 top-level locations), so that files there have no lineage, and
   files that later writers write there are contested. Only if its outputs
-  lie in more locations does it start a new generation, so that no caller
-  can revoke everyone's lineage with one ordinary task. Any failed write
-  of lineage (for example, a full store) starts a new generation as well,
-  which revokes all lineage at once. If the store refuses that too, the
-  generation is deleted (a new one is made at the next read); if even that
-  fails, lineage is suspended in that gateway process (no lineage, no
-  hits) until a reset succeeds. Records have one size, and replacements
-  are written before new records, so they never grow the store; the
-  generation always exists, so a reset replaces it with a value of the
-  same size, which even a full store accepts. Without a stored generation
-  (a full store before the first write), nothing has lineage.
+  lie in more locations does it start a new generation, as it can't be
+  told otherwise where it writes: a caller can thus still revoke
+  everyone's lineage on purpose, which costs hits, not correctness. Any
+  failed write of lineage (for example, a full store) starts a new
+  generation as well, which revokes all lineage at once. If the store
+  refuses that too, the generation is deleted (a new one is made at the
+  next read); if even that fails, lineage is suspended in that gateway
+  process (no lineage, no hits) until a reset succeeds. Records have one
+  size, and replacements are written before new records, so they never
+  grow the store; the generation always exists, so a reset replaces it
+  with a value of the same size, which even a full store accepts. Without
+  a stored generation (a full store before the first write), nothing has
+  lineage.
 
 Writes from outside the gateway (uploads, tasks sent to backends directly)
 are not seen, so lineage is a trust assumption of the operator and off by
@@ -175,10 +177,14 @@ Remaining gaps, all needing writes that the gateway doesn't see in time:
   task that rewrites a URL that it read itself (such as a copy onto the
   same URL) stays valid if its record replaced that very writer's; if
   another task wrote in between, its record is contested.
-- A writer whose record couldn't be stored (a full store), or whose
-  `response` step failed, and that finishes after a later writer of the
-  same URL: the generation reset revokes the lineage before, but not the
-  later writer's.
+- A writer whose record couldn't be stored (for example, a full store),
+  and that finishes after a later writer of the same URL: the generation
+  reset revokes the lineage before, but not the later writer's.
+- A writer that the plugin never sees accepted: the backend accepted the
+  task, but the gateway didn't get its answer (a timeout, a lost
+  connection, a `5xx` status), so the `response` phase didn't run, or the
+  step timed out in that phase. The records of the URLs that it writes
+  still name their earlier writers.
 - Two writers of one URL whose `response` steps record it at the same
   moment: both read the earlier record before either writes, so neither
   marks the other as contested (the store has no compare-and-set), and
@@ -237,8 +243,10 @@ one (shared by processes and replicas), otherwise per process. Entries:
 
 - per owner and key, the identifiers of up to `entry_tasks` tasks at the
   gateway and of the backends that accepted them, with the number of
-  files that each read by lineage (`reads`), newest first, with a TTL
-  (`cache_ttl`, default 7 days);
+  files that each read by lineage (`reads`), for copy tasks also the task
+  they reuse, its backend and core-seconds, and the task they copied;
+  newest first, with a TTL (`cache_ttl`, default 7 days), and a flag
+  while a copy is on its way;
 - per file that a task read by lineage, hashes of its URL and the URL's
   prefixes, and its writer's identifier;
 - per output URL, for all owners, the last writer (task identifier, key,
@@ -313,20 +321,23 @@ while what it read still has the lineage of the task it read it from
 The copy task is pinned to the backend that accepted the task whose
 outputs it copies: those lie at that backend's storage, which other
 backends can't read, and a URL such as `s3://bucket/key` may name another
-object there, which a copy would take for the earlier output. The
-plugin's `route` hook keeps only that backend. If it is no candidate, no
-backend gets the copy, as the `route` phase can't turn the copy back into
-the original task: the request fails, the entry's tasks at that backend
-are dropped, and a retry runs the task anew. The `forward` hook refuses
+object at another backend, which a copy would take for the earlier
+output. The plugin's `route` hook keeps only that backend. If it is no
+candidate, or doesn't accept the copy, no backend gets it, as a copy
+can't be turned back into the original task after the `request` phase:
+the request fails. No hook runs then, so the `route` hook flags the entry
+before, and storing the accepted copy clears the flag: a lookup that
+finds it runs the task, once, instead of making another copy that may
+fail. Identical tasks submitted while a copy is on its way run for the
+same reason. The `forward` hook refuses
 any other backend, and the `response` hook doesn't record a copy that
 went elsewhere all the same. For the same reason, a task whose input has
 a lineage identity is only recorded if the backend that accepted it is
 the one that accepted the input's writer: elsewhere, it may have read
 another object than the writer wrote.
 
-The copy task itself
-becomes the newest task of the entry: once complete, it is reused as well,
-with fresher outputs (cf. retention below).
+The copy task itself becomes the newest task of the entry: once complete,
+it is reused as well, with fresher outputs (cf. retention below).
 
 ## Invalidation
 

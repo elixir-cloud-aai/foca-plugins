@@ -8,7 +8,8 @@ key is `COMPLETE` (checked with the gateway's own task endpoint and the
 caller's token) and its outputs still hold what it wrote (lineage), the
 task is rewritten into a copy task (cf. `copy`): the backend copies the
 earlier outputs to the new output URLs instead of running the task. The
-`forward` step notes the backend of each attempt; the `response` step
+`route` step pins the copy task to the backend that holds these outputs;
+the `forward` step notes the backend of each attempt; the `response` step
 records accepted tasks under their key, with the backend that accepted
 them, and the identities of their output URLs (lineage), so that tasks
 that read them can be cached, too, and hits can be checked.
@@ -152,7 +153,9 @@ class TasksConfig(BaseModel):
             cached. On by default: tags can move; turn it off only if the
             images' tags other than `mutable_image_tags` never move.
         tag_prefix: Prefix of the tags of copy tasks (`source_task`,
-            `source_backend`, `avoided_core_seconds`); empty: no tags.
+            `source_backend`, `avoided_core_seconds`); the caller's own
+            tags under it are removed from every task. Empty: no tags, and
+            none are removed.
         cache_unattributed_clients: Whether service clients that name no
             user they act for are cached, as one owner per client. Off by
             default, as the users behind such a client would share its
@@ -364,9 +367,7 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
             ctx.record("reason", "unknown_backend")
             return
         source = item.get("source", item["id"])
-        backend = item.get("source_backend")
-        if not isinstance(backend, str):
-            backend = pin
+        backend = item.get("source_backend") or pin
         avoided = item.get("core_seconds", core_seconds(earlier))
         prefix = self.settings.tag_prefix
         if prefix:
@@ -397,8 +398,11 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         The earlier outputs live at the storage of the backend that wrote
         them, which other backends can't read (or, for URLs relative to a
         backend's own storage, read as other objects). If that backend is
-        no candidate, no backend gets the copy, and the entry's tasks at
-        that backend are dropped, so that a retry runs the task anew.
+        no candidate, no backend gets the copy.
+
+        The entry is flagged until a backend accepts the copy, so that the
+        next lookup, such as that of a retry, runs the task anew if none
+        did (no hook runs for tasks that no backend accepts).
 
         Args:
             candidates: Candidate backends, in order.
@@ -411,15 +415,16 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         pin = ctx.state.get("pin")
         if pin is None:
             return list(candidates)
+        store = ctx.store
+        if store is not None:
+            entry_key = store.key_for(ENTRY_KEY, *ctx.state["owner"], ctx.state["key"])
+            try:
+                self._store_entry(store, entry_key, _items(store.get(entry_key)), True)
+            except (StoreError, ValueError):
+                ctx.record("store_error", True)
         kept = [backend for backend in candidates if backend.id == pin]
         if not kept:
             ctx.record("reason", "backend_unavailable")
-            store = ctx.store
-            if store is not None:
-                entry_key = store.key_for(
-                    ENTRY_KEY, *ctx.state["owner"], ctx.state["key"]
-                )
-                self._drop_backend(store, entry_key, str(pin), ctx)
         return kept
 
     def on_forward(self, outbound: OutboundRequest, ctx: Context) -> None:
@@ -512,26 +517,6 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         if pin is not None:
             return bool(backend != pin)
         return any(other != backend for other in ctx.state.get("lineage_backends", []))
-
-    def _drop_backend(
-        self, store: Store, entry_key: str, backend: str, ctx: Context
-    ) -> None:
-        """Remove the tasks at a backend from an entry.
-
-        Args:
-            store: Plugin store.
-            entry_key: Key of the entry.
-            backend: Identifier of the backend.
-            ctx: Context of the call.
-        """
-        try:
-            items = _items(store.get(entry_key))
-        except StoreError:
-            ctx.record("store_error", True)
-            return
-        for item in items:
-            if item.get("backend") == backend:
-                self._remove(store, entry_key, item["id"], ctx)
 
     def _identify(self, item: Mapping[str, Any]) -> str | None:
         """Get the cheap content identity of an input.
@@ -808,13 +793,8 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
             ctx.record("reason", "unverifiable")
             return None
         entry_key = store.key_for(ENTRY_KEY, *owner, key)
-        try:
-            items = _items(store.get(entry_key))
-        except StoreError:
-            ctx.record("reason", "store_error")
-            return None
         dropped: set[str] = set()
-        for item in items:
+        for item in self._candidates(store, entry_key, ctx):
             if item["id"] in dropped:
                 continue
             verdict = self._check(item["id"], http, token)
@@ -829,13 +809,39 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
                 )
             # `gone` or `ended`
             ctx.record("reason", "invalidated")
-            self._remove(store, entry_key, item["id"], ctx)
-            copied = item.get("copied")
-            if verdict == "ended" and isinstance(copied, str):
+            dropped.add(item["id"])
+            if verdict == "ended" and "copied" in item:
                 # the copy couldn't read what it copied: don't copy it again
-                self._remove(store, entry_key, copied, ctx)
-                dropped.add(copied)
+                dropped.add(item["copied"])
+            self._remove(store, entry_key, dropped, ctx)
         return None
+
+    def _candidates(
+        self, store: Store, entry_key: str, ctx: Context
+    ) -> list[dict[str, Any]]:
+        """Get the tasks of an entry that a lookup may reuse.
+
+        Args:
+            store: Plugin store.
+            entry_key: Key of the entry.
+            ctx: Context of the call.
+
+        Returns:
+            Tasks, newest first; none if the store failed, or if no backend
+            has accepted the last copy of one of them (yet): the task then
+            runs, and the next lookup may reuse them again.
+        """
+        try:
+            entry = store.get(entry_key)
+            items = _items(entry)
+            if not isinstance(entry, dict) or not entry.get("copying"):
+                return items
+            self._store_entry(store, entry_key, items)
+        except (StoreError, ValueError):
+            ctx.record("reason", "store_error")
+            return []
+        ctx.record("reason", "copy_not_accepted")
+        return []
 
     def _reuse(
         self,
@@ -900,7 +906,7 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
                 return None
             if not holds:
                 ctx.record("reason", "stale_outputs")
-                self._remove(store, entry_key, item["id"], ctx)
+                self._remove(store, entry_key, {item["id"]}, ctx)
                 return None
         return earlier, item, copy
 
@@ -1014,25 +1020,52 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
             return "ended"
         return "next"
 
-    def _remove(self, store: Store, entry_key: str, task_id: str, ctx: Context) -> None:
-        """Remove a task from its entry (the entry, if it was the last).
+    def _store_entry(
+        self,
+        store: Store,
+        entry_key: str,
+        items: list[dict[str, Any]],
+        copying: bool = False,
+    ) -> None:
+        """Store the tasks of an entry; delete the entry if there are none.
 
         Args:
             store: Plugin store.
             entry_key: Key of the entry.
-            task_id: Identifier of the task at the gateway.
+            items: Tasks.
+            copying: Whether to flag that a copy of one of them was sent to
+                its backend, and not accepted yet.
+
+        Raises:
+            StoreError: The store failed.
+            ValueError: The entry is larger than the store allows.
+        """
+        if not items:
+            store.delete(entry_key)
+            return
+        entry: dict[str, Any] = {"tasks": items}
+        if copying:
+            entry["copying"] = True
+        store.set(entry_key, entry, ttl=self.settings.cache_ttl)
+
+    def _remove(
+        self, store: Store, entry_key: str, task_ids: set[str], ctx: Context
+    ) -> None:
+        """Remove tasks from an entry.
+
+        Args:
+            store: Plugin store.
+            entry_key: Key of the entry.
+            task_ids: Identifiers of the tasks at the gateway.
             ctx: Context of the call.
         """
         try:
             items = [
-                other
-                for other in _items(store.get(entry_key))
-                if other["id"] != task_id
+                item
+                for item in _items(store.get(entry_key))
+                if item["id"] not in task_ids
             ]
-            if items:
-                store.set(entry_key, {"tasks": items}, ttl=self.settings.cache_ttl)
-            else:
-                store.delete(entry_key)
+            self._store_entry(store, entry_key, items)
         except StoreError:
             ctx.record("store_error", True)
 
@@ -1080,11 +1113,7 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         items = [item] + [
             other for other in _items(store.get(entry_key)) if other["id"] != task_id
         ]
-        store.set(
-            entry_key,
-            {"tasks": items[: self.settings.entry_tasks]},
-            ttl=self.settings.cache_ttl,
-        )
+        self._store_entry(store, entry_key, items[: self.settings.entry_tasks])
 
     def _record_writes(
         self,
@@ -1110,8 +1139,8 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
           never grow the store.
         - Each directory or wildcard output marks its URL as written (for
           all owners): files at or below it have no lineage.
-        - Tasks with more than `max_outputs` outputs start a new lineage
-          generation instead, which revokes all lineage at once.
+        - Tasks with more than `max_outputs` outputs mark the directories
+          that hold them instead (cf. `_mark_parents()`).
         - If any write fails (e.g., the store is full), the generation is
           reset as well (a replacement of the same size).
 
@@ -1178,7 +1207,8 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
                 if output["prefix"]:
                     marker = store.key_for(PREFIX_KEY, _directory(output["url"]))
                     store.set(marker, 1, ttl=ttl)
-        except StoreError:
+        except Exception:
+            # whatever failed: an unrecorded write must not leave lineage
             ctx.record("store_error", True)
             self._revoke(store, ctx)
 
@@ -1458,9 +1488,10 @@ def _sha(text: str) -> str:
         text: Text.
 
     Returns:
-        Hexadecimal SHA-256 of the text (UTF-8).
+        Hexadecimal SHA-256 of the text (UTF-8; lone surrogates, which
+        JSON allows, are kept).
     """
-    return hashlib.sha256(text.encode()).hexdigest()
+    return hashlib.sha256(text.encode(errors="surrogatepass")).hexdigest()
 
 
 def _normal(url: str) -> str:
@@ -1529,7 +1560,9 @@ def _parents(urls: list[str], limit: int) -> list[str] | None:
     """Get at most `limit` directories that hold all of some URLs.
 
     The URLs' parent directories, shortened while there are more than
-    `limit` of them.
+    `limit` of them. Directories with more than `MAX_URL_DEPTH` parts are
+    cut to that many first: it bounds the work, and files with more parts
+    have no lineage anyway.
 
     Args:
         urls: URLs.
@@ -1545,7 +1578,8 @@ def _parents(urls: list[str], limit: int) -> list[str] | None:
         if not separator:
             scheme, rest = "", _directory(url)
         parts = tuple(rest.split("/"))
-        paths.add((f"{scheme}{separator}", parts[:-1] or parts))
+        directory = parts[:-1] or parts
+        paths.add((f"{scheme}{separator}", directory[:MAX_URL_DEPTH]))
     while len(paths) > limit:
         shorter = {(head, parts[:-1] or parts) for head, parts in paths}
         if shorter == paths:

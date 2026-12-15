@@ -15,7 +15,7 @@ outputs still hold what they wrote.
 | Distribution | `foca-plugin-tes-cache-tasks` |
 | Import path | `foca_plugins.tes.cache.tasks` |
 | APIs | `tes` |
-| Phases | `request`, `forward`, `response` |
+| Phases | `request`, `route`, `forward`, `response` |
 | Capabilities | `task-result-caching` |
 | Maturity | experimental |
 | Data transfers | none by default; with `probe_etags`, `HEAD` requests to the hosts of task inputs (see [Data transfers](#data-transfers)) |
@@ -83,10 +83,13 @@ The design, its limits and how to show the savings are in
      may have), and the same for each URL that it read by lineage (for a
      copy task, the outputs that it copied): a **hit**; otherwise the
      task runs, and an earlier task with rewritten files leaves the entry;
-   - `QUEUED`, `INITIALIZING`, `RUNNING`, `PAUSED` or `UNKNOWN`: the next
-     task of the entry;
-   - another state, or `401`, `403` or `404`: the task leaves the entry,
-     and the next is read;
+   - `QUEUED`, `INITIALIZING`, `RUNNING`, `PAUSED`, `CANCELING` or
+     `UNKNOWN`: the next task of the entry;
+   - another state (the task failed or was canceled): the task leaves the
+     entry, for a copy task with the task that it copied, and the next is
+     read;
+   - `401`, `403` or `404`: the task leaves the entry, and the next is
+     read;
    - other answers or errors: the task runs, the entry stays.
 
    Without `lineage`, earlier outputs can't be checked, so there are no
@@ -108,10 +111,11 @@ In every task, the caller's own tags under `tag_prefix` are removed.
 `route`: **pins** a copy task to the backend that holds the outputs it
 copies, as other backends can't read them, or would read other objects
 at the same URL (`s3://bucket/key` names an object of each backend's own
-storage). If that backend is no candidate, no backend gets the copy, the
-request fails (`503`), and the entry's tasks at that backend are dropped
-(`backend_unavailable`), so that a retry runs the task anew. Candidates
-of other tasks are left unchanged.
+storage). If that backend is no candidate (`backend_unavailable`), or
+doesn't accept the copy, no other backend gets it, and the request fails
+(`503`). The entry is therefore flagged until a backend accepts the copy:
+a retry finds the flag and runs the task itself (`copy_not_accepted`).
+Candidates of other tasks are left unchanged.
 
 `forward` (each attempt): refuses to send a copy task to another backend
 than its pin, and notes the identifier of the backend (FOCA's
@@ -153,8 +157,10 @@ lineage, `backend_mismatch`):
      fails as well, lineage is suspended in this gateway process until a
      reset succeeds (`lineage_suspended`).
 
-Store errors are recorded, never raised. The plugin fails a request only
-if the backend that a copy task is pinned to can't take it.
+Store errors are recorded, never raised. A request fails because of the
+plugin only if the backend that a copy task is pinned to doesn't take it
+(`503`; a retry runs the task), or if one of its hooks times out (`500`,
+see [Configuration](#configuration)).
 
 ### Annotations
 
@@ -189,6 +195,7 @@ pinned to is no candidate.
 | `lookup_failed` | `miss` | The gateway's answer for an earlier task was unusable |
 | `outputs_mismatch` | `miss` | The complete earlier task lacks a requested output path |
 | `stale_outputs` | `miss` | An output URL of the complete earlier task was (or may have been) rewritten since, by any caller, or a URL that it read by lineage was (for a copy task, an output that it copied); it leaves the entry |
+| `copy_not_accepted` | `miss` | No backend has accepted the last copy of the entry's tasks (it was refused, or is still on its way): this task runs, the next may hit again |
 | `unknown_backend` | `miss` | The backend that holds the earlier outputs isn't known, so a copy task can't be pinned to it |
 | `invalidated` | `miss` or `hit` | An earlier task failed or is not the caller's; it left the entry, for a failed copy task with the task that it copied (the next may still hit) |
 
@@ -310,7 +317,12 @@ trusted:
   the same key accepted at the same time may lose one entry (a miss, never
   a wrong hit). A lookup reads one store entry per prefix of each output
   URL to check its lineage; `max_inputs` and `max_outputs` bound the
-  reads per task.
+  reads per task. With `lineage`, a task adds a record per output (about
+  0.3 KB) and an entry per input read by lineage (about 70 bytes per part
+  of its URL), all owners in one namespace. Once that is full
+  (`plugins.defaults.store.max_namespace_size`), each task that writes a
+  new URL revokes all lineage, so there are hardly any hits until entries
+  expire: size it for the tasks of one `cache_ttl`.
 - **Source backend:** FOCA doesn't tell hooks which attempt they serve.
   With `on_failure: skip` on the step, an attempt whose `forward` hook
   timed out is sent anyway, and the backend of an earlier attempt is
@@ -345,8 +357,16 @@ plugins:
 The step runs in all four phases; put it before the routing steps, which
 then rank only the backend that a copy task is pinned to. Don't set
 `on_failure: skip`: if a hook timed out, a copy task could go to a backend
-that can't read the outputs, or reads others at the same URLs. Pin
+that can't read the outputs, or reads others at the same URLs. The price
+is that a timeout of the step fails the request (`500`), so give the step
+a `timeout` that fits its calls to the gateway, and the gateway enough
+threads for them (see "Self-calls" under [Limits](#limits)). Pin
 `copy_image` by digest in production.
+
+As the plugin implements `route`, FOCA doesn't add its default routing step
+(`if_missing_phase: route`) to presets and client pipelines that contain
+the plugin: give them a routing step of their own, or put the cache step
+into `plugins.client_pipelines.prepend`, which doesn't count.
 
 | Setting | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -365,7 +385,7 @@ that can't read the outputs, or reads others at the same URLs. Pin
 | `max_lineage_checks` | integer | `4` | Most earlier tasks read from the gateway per phase to check lineage (0 to 64); beyond, inputs have no lineage identity and outputs' records are contested |
 | `mutable_image_tags` | list of strings | `["latest"]` | Image tags that are not cached; has an effect only with `require_image_digest: false` |
 | `require_image_digest` | boolean | `true` | Cache only images pinned by digest; turn it off only if image tags other than `mutable_image_tags` never move |
-| `tag_prefix` | string | `cache.` | Prefix of the tags of copy tasks; empty for none |
+| `tag_prefix` | string | `cache.` | Prefix of the tags of copy tasks; callers' own tags under it are removed from every task; empty: no tags, and none are removed |
 | `cache_unattributed_clients` | boolean | `false` | Cache service clients that name no user they act for, as one owner per client (see [Limits](#limits)) |
 
 | Parameter | Type | Default | Description |
