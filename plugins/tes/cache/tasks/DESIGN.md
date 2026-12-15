@@ -58,8 +58,8 @@ gives one, the task is not cached (fail closed). An input has one if:
 2. its URL matches a pattern of `immutable_urls` (e.g., content-addressed
    or versioned stores, DRS URIs), which the operator vouches for: the URL
    itself; URLs that clients may resolve to another location than they
-   read as (dot segments, backslashes, percent-encoded dots, slashes or
-   backslashes, user information) never match;
+   read as (for example, with dot segments; listed in the README) never
+   match;
 3. `probe_etags` is on and an `https` URL of a file answers a `HEAD`
    request with a strong `ETag`: URL and ETag (the `ETag` of a directory
    URL says nothing about the files below it);
@@ -151,7 +151,8 @@ prefix per run, and nothing rewrites them). By default, the plugin thus
 only records tasks. While lineage is off, every task with outputs deletes
 the lineage generation, so that records from before can't give lineage
 once it is turned on again (also across replicas whose settings differ
-for a while).
+for a while). Tasks accepted while it was off leave no other trace, so
+operators turn it on only once these have ended.
 
 An input's lineage identity also needs the writer's item in its entry
 (it may have been evicted or have expired), and the writer's own `reads`
@@ -163,11 +164,15 @@ Remaining gaps, all needing writes that the gateway doesn't see in time:
 - Between the check and the read: a URL that a task reads by lineage
   (an input with a lineage identity, or an earlier output that a copy
   task copies) and that another task rewrites after the check, while the
-  reader waits or runs, is read as it is then. The reader's item keeps
-  what it read by lineage and from which writer (`reads`); the reader is
-  reused, and its outputs give lineage, only while each of these URLs
-  still has the lineage of that writer. A rewrite thus reaches the
-  reader's own outputs, but no later hit and no reader of them.
+  reader waits or runs, is read as it is then. The store keeps what the
+  reader read by lineage and from which writer (`reads`: one small entry
+  per file, with hashes instead of URLs, as these may hold credentials);
+  the reader is reused, and its outputs give lineage, only while each of
+  these URLs still has the lineage of that writer. A rewrite thus reaches
+  the reader's own outputs, but no later hit and no reader of them. A
+  task that rewrites a URL that it read itself (such as a copy onto the
+  same URL) stays valid if its record replaced that very writer's; if
+  another task wrote in between, its record is contested.
 - A writer whose record couldn't be stored (a full store), or whose
   `response` step failed, and that finishes after a later writer of the
   same URL: the generation reset revokes the lineage before, but not the
@@ -183,6 +188,9 @@ Remaining gaps, all needing writes that the gateway doesn't see in time:
   one that recorded the newer writer by more than the delay.
 - A failed write whose reset and delete fail as well, in other gateway
   processes than the one that suspends lineage.
+- Tasks accepted while `lineage` was off that still run when it is turned
+  on (see above), or a generation that couldn't be deleted then
+  (annotation `store_error`).
 - A writer with more than `max_outputs` outputs in more than 1024
   top-level locations (annotation `lineage_unmarked`), or whose marks
   can't be stored.
@@ -229,12 +237,14 @@ one (shared by processes and replicas), otherwise per process. Entries:
   gateway and of the backends that accepted them, with the URLs that each
   read by lineage and their writers (`reads`), newest first, with a TTL
   (`cache_ttl`, default 7 days);
+- per file that a task read by lineage, hashes of its URL and the URL's
+  prefixes, and its writer's identifier;
 - per output URL, for all owners, the last writer (task identifier, key,
   hashes of owner and output path), or a mark that a directory or
   wildcard output wrote it, and one lineage generation, with the same
   TTL.
 
-No task payloads, outputs or tokens are stored; the gateway keeps the
+No task payloads, URLs, outputs or tokens are stored; the gateway keeps the
 tasks themselves. Entries are written in the `response` phase, when a
 backend has accepted the task (so the gateway's task identifier is known),
 and checked at the next lookup (below).
@@ -293,9 +303,9 @@ change and is left for later):
   copies), `<tag_prefix>source_backend` (the backend that ran it) and
   `<tag_prefix>avoided_core_seconds`, which the owner sees.
 
-A complete copy task is reused only while the outputs it copied still
-have the lineage of the task it copied from (its `reads`, cf. "Remaining
-gaps").
+Like any task with lineage inputs, a complete copy task is reused only
+while what it read still has the lineage of the task it read it from
+(its `reads`, see "Remaining gaps" above).
 
 The routing steps after the cache then choose the backend of the copy task
 as for any task (e.g., the closest to the data). The copy task itself
