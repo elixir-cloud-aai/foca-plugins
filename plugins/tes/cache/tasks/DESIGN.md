@@ -63,13 +63,13 @@ gives one, the task is not cached (fail closed). An input has one if:
 3. `probe_etags` is on and an `https` URL of a file answers a `HEAD`
    request with a strong `ETag`: URL and ETag (the `ETag` of a directory
    URL says nothing about the files below it);
-4. `lineage` is on (off by default) and the input is a file at a URL
-   that is an output of an earlier task of the same owner that went
-   through the plugin: the key of that task and the output's path
-   (provenance-based identity, as in Galaxy's job cache). This is what
-   makes caches of whole workflows work: the outputs of a cached step
-   have the identity of the step that made them, wherever they were
-   copied to.
+4. the input is a file at a URL in one of the operator's
+   `lineage_locations` (none by default) that is an output of an earlier
+   task of the same owner that went through the plugin: the key of that
+   task and the output's path (provenance-based identity, as in Galaxy's
+   job cache). This is what makes caches of whole workflows work: the
+   outputs of a cached step have the identity of the step that made them,
+   wherever they were copied to.
 
 A task with any other input is not cached. Cheap identities (content,
 lineage, immutable URLs) are taken for all inputs, after the cheap checks
@@ -78,11 +78,9 @@ probed, so that tasks that can't be cached cause no requests.
 
 ### Lineage
 
-Lineage follows the writes of output URLs by tasks through the gateway,
-of **all** callers: one record per URL (keyed by a hash of the URL, with
-lowercase scheme and host; user information, path, query and trailing
-slashes keep their case, and `http` and `https` URLs lose their fragment,
-which servers never see), replaced whenever any
+Lineage follows the writes of output URLs by tasks through the gateway, of
+**all** callers: one record per URL (keyed by a hash of the URL, with
+lowercase scheme and host and without default port), replaced whenever any
 accepted task writes the URL, also tasks that the plugin skips (callers
 without identity, unattributed service clients, tasks that can't be
 cached) and tasks whose `request` step failed (their outputs are read from
@@ -90,7 +88,19 @@ the original request). A record holds the writer's task identifier, its
 cache key, and hashes of its owner and output path; owners see nothing of
 each other's records, which only ever tell them "no lineage".
 
+Only **plain** URLs get records: those with one spelling, which the README
+lists. A write to any other URL (for example, `/x/../a`, `/%61` or
+`/a?versionId=1`) may change a file that has a record under its plain URL.
+So it marks the file that it may name as written, like a directory output
+(see below), or the whole host if its path may lead elsewhere.
+
 A record gives lineage only if it fails none of these checks:
+
+- **The location is listed.** The URL or one of its prefixes is one of
+  `lineage_locations`, compared by the hashes of the prefixes, so that
+  it also works for URLs that earlier tasks read, of which only hashes
+  are stored. Writes are recorded everywhere, so that a location that is
+  added to others has its history.
 
 - **The writer completed.** A record is written when a backend accepts
   the task, before it writes anything, so it only counts once its writer
@@ -146,17 +156,17 @@ A record gives lineage only if it fails none of these checks:
   lineage.
 
 Writes from outside the gateway (uploads, tasks sent to backends directly)
-are not seen, so lineage is a trust assumption of the operator and off by
-default: operators turn it on only if nothing but tasks through the
-gateway writes the URLs that tasks write. Without lineage, earlier outputs
-can't be checked: there are no hits, unless the operator asserts
-`unique_output_urls` (every task writes URLs of its own, for example, one
-prefix per run, and nothing rewrites them). By default, the plugin thus
-only records tasks. While lineage is off, every task with outputs deletes
-the lineage generation, so that records from before can't give lineage
-once it is turned on again (also across replicas whose settings differ
-for a while). Tasks accepted while it was off leave no other trace, so
-operators turn it on only once these have ended.
+are not seen, so lineage is a trust assumption of the operator. It is made
+per location, not for the whole gateway, as it is rarely true for all the
+storage that tasks write to: operators list a location only if nothing but
+tasks through the gateway writes there. Elsewhere, earlier outputs can't
+be checked, and there are no hits. By default, no location is listed, and
+the plugin only records tasks. As long as none is, lineage is off, and
+every task with outputs deletes the lineage generation, so that records
+from before can't give lineage once a location is listed again (also
+across replicas whose settings differ for a while). Tasks accepted while
+it was off leave no other trace, so operators list the first location only
+once these have ended.
 
 An input's lineage identity also needs the writer's item in its entry
 (it may have been evicted or have expired), and the writer's own `reads`
@@ -198,8 +208,8 @@ Remaining gaps, all needing writes that the gateway doesn't see in time:
   one that recorded the newer writer by more than the delay.
 - A failed write whose reset and delete fail as well, in other gateway
   processes than the one that suspends lineage.
-- Tasks accepted while `lineage` was off that still run when it is turned
-  on (see above), or a generation that couldn't be deleted then
+- Tasks accepted while no location was listed that still run when the
+  first one is (see above), or a generation that couldn't be deleted then
   (annotation `store_error`).
 - A writer with more than `max_outputs` outputs in more than 1024
   top-level locations (annotation `lineage_unmarked`), or whose marks
@@ -406,14 +416,14 @@ content identity (for example, a work directory per run) need `immutable_urls`,
 
 Identity comes from content the plugin checks (inline content, image
 digests) or from an operator's explicit trust (`immutable_urls`,
-`probe_etags`, `lineage`, `unique_output_urls`, `require_image_digest`
-off); everything else fails closed. What each of these still trusts is
-listed once, in the README ("Trust assumptions"), for the operators who
-choose them.
+`probe_etags`, `lineage_locations`, `require_image_digest` off);
+everything else fails closed. What each of these still trusts is listed
+once, in the README ("Trust assumptions"), for the operators who choose
+them.
 
-Checksums of inputs and outputs (a TES specification change) would
-replace the `ETag`, lineage and `unique_output_urls` assumptions with
-checks. A task-finished event of the gateway
+Checksums of inputs and outputs (a TES specification change) would replace
+the `ETag` and lineage assumptions with checks. A task-finished event of
+the gateway
 ([proTES#594](https://github.com/elixir-cloud-aai/proTES/issues/594))
 narrows lineage's gaps (see "Learning outcomes").
 

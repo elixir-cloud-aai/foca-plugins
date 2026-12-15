@@ -14,10 +14,10 @@ docs).
 - Add the plugin `tes.cache.tasks`: an owner-scoped job cache that rewrites a
   repeated task into a copy of the earlier outputs, pinned to the backend that
   holds them. It fails closed on inputs whose identity can't be verified:
-  images need a well-formed digest by default (`require_image_digest`),
-  `lineage` is off by default (it trusts that only the gateway's tasks write
-  output URLs), `ETag`s identify files only, ambiguous URLs never match
-  `immutable_urls`, and tasks (copies included) are not reused once a file that
-  they read by lineage was rewritten, or may have been by a task whose backend
-  didn't answer; the remaining trust assumptions are
-  documented (#107, #112, #123, #124, #125, #128, #130).
+  images need a well-formed digest by default (`require_image_digest`), outputs
+  are reused only in the storage locations that the operator lists
+  (`lineage_locations`, none by default), `ETag`s identify files only,
+  ambiguous URLs never match `immutable_urls`, and tasks (copies included) are
+  not reused once a file that they read by lineage was rewritten, or may have
+  been by a task whose backend didn't answer; the remaining trust assumptions
+  are documented (#107, #112, #123, #124, #125, #128, #130, #131).

@@ -44,7 +44,8 @@ from foca_plugins.tes.cache.tasks import (
     TasksConfig,
     TasksParams,
     _ambiguous,
-    _normal,
+    _location,
+    _mark,
     _parents,
     _prefixes,
 )
@@ -59,7 +60,11 @@ MINIMAL: dict[str, Any] = {
 }
 # most tests run with the operator's trust assumptions that the defaults
 # don't make: images' tags don't move, and only the gateway writes outputs
-CONFIG: dict[str, Any] = {**MINIMAL, "lineage": True, "require_image_digest": False}
+CONFIG: dict[str, Any] = {
+    **MINIMAL,
+    "lineage_locations": ["s3://bucket", "https://store.example.org/out/"],
+    "require_image_digest": False,
+}
 DIGEST = "sha256:" + "0" * 64
 INPUT = "https://data.example.org/v1/reads.fq"
 ALICE = ("https://login.example.org", "user", "alice", "")
@@ -231,6 +236,23 @@ def entry_key(h: PluginHarness, task: dict[str, Any]) -> str:
     assert isinstance(plugin, Tasks)
     key = task_key(task, plugin._identify)
     return h.store.key_for(ENTRY_KEY, *ALICE, key)
+
+
+def entry_key_of(h: PluginHarness, task_id: str) -> str:
+    """Get the store key of the entry that holds a task of alice.
+
+    Args:
+        h: Harness.
+        task_id: Identifier of a task that wrote `s3://bucket/r/c`.
+
+    Returns:
+        Key.
+    """
+    record = tasks_module._decode(
+        h.store.get(h.store.key_for(LINEAGE_KEY, "s3://bucket/r/c"))
+    )
+    assert record is not None and record.task == task_id
+    return h.store.key_for(ENTRY_KEY, *ALICE, record.key)
 
 
 def entry(h: PluginHarness, task: dict[str, Any]) -> Any:
@@ -417,10 +439,9 @@ def test_settings_have_defaults(plugin: Tasks) -> None:
     assert plugin.settings.copy_command == ["true"]
     assert TasksParams().reuse is True
     defaults = TasksConfig.model_validate(MINIMAL)
-    assert defaults.lineage is False
+    assert defaults.lineage_locations == []
     assert defaults.require_image_digest is True
     assert defaults.probe_etags is False
-    assert defaults.unique_output_urls is False
 
 
 @pytest.mark.parametrize(
@@ -1254,15 +1275,15 @@ def test_tasks_with_too_many_outputs_mark_their_directories() -> None:
     assert annotations["request"]["cache"] == "miss"
 
 
-def test_hits_need_lineage_or_unique_urls() -> None:
-    """Without lineage, outputs can't be checked: no hits, unless unique."""
-    h = harness(config={"lineage": False})
+def test_hits_need_locations() -> None:
+    """Without listed locations, outputs can't be checked: no hits."""
+    h = harness(config={"lineage_locations": []})
     submit(h, make_task(), "t1", alice())
     h.http.add("GET", task_url("t1"), json=earlier())
     _, annotations = outcome(h, make_task("run-2"), alice())
     assert annotations == {"reason": "unverifiable", "cache": "miss"}
     assert h.http.calls == []
-    h = harness(config={"lineage": False, "unique_output_urls": True})
+    h = harness(config={"lineage_locations": ["s3://bucket"]})
     submit(h, make_task(), "t1", alice())
     h.http.add("GET", task_url("t1"), json=earlier())
     _, annotations = outcome(h, make_task("run-2"), alice())
@@ -1761,25 +1782,182 @@ def test_full_stores_without_generation_give_no_lineage() -> None:
 
 
 @pytest.mark.parametrize(
-    ("url", "expected"),
+    ("url", "location", "mark"),
     [
-        ("S3://Bucket.Example/Run/X/", "s3://bucket.example/Run/X/"),
-        ("S3://Bucket/Run/X", "s3://bucket/Run/X"),
-        ("HTTPS://Host", "https://host"),
-        ("HTTPS://User:Key@Host:8443/A#Part", "https://User:Key@host:8443/A"),
-        ("http://host/a?b=1#c", "http://host/a?b=1"),
-        ("s3://bucket/key#part", "s3://bucket/key#part"),
-        ("Data/X/", "Data/X/"),
+        ("S3://Bucket/Run/x", "s3://bucket/Run/x", "s3://bucket/Run/x"),
+        ("s3://bucket", "s3://bucket", "s3://bucket"),
+        ("https://H.example:443/a", "https://h.example/a", "https://h.example/a"),
+        ("http://h.example.:80/a", "http://h.example/a", "http://h.example/a"),
+        ("https://h.:08443/a", "https://h:8443/a", "https://h:8443/a"),
+        ("https://h:/a", "https://h/a", "https://h/a"),
+        ("https://[::1]:443/a", "https://[::1]/a", "https://[::1]/a"),
+        ("https://h:8443/a@b", "https://h:8443/a@b", "https://h:8443/a@b"),
+        ("file:///data/f", "file:///data/f", "file:///data/f"),
+        # other spellings of a file
+        ("https://u:p@h/a/b", None, "https://h/a/b"),
+        ("https://h/a/b?sig=%2F..", None, "https://h/a/b"),
+        ("https://h/a/b#part", None, "https://h/a/b"),
+        ("https://h/%61/b", None, "https://h/a/b"),
+        ("https://h/a//b/", None, "https://h/a/b"),
+        ("https://h/a;v=1/b", None, "https://h/a/b"),
+        ("https://%68/a", None, "https://h/a"),
+        ("https://h?x", None, "https://h"),
+        # may name any file of the host
+        ("https://h/x/../a/b", None, "https://h"),
+        ("https://h/x/%2e%2e/a", None, "https://h"),
+        ("https://h/x/..;v/a", None, "https://h"),
+        ("https://h/x%2Fa", None, "https://h"),
+        ("https://h/x\\a", None, "https://h"),
+        ("https://h/a b", None, "https://h"),
+        ("/data/f", None, "/data/f"),
     ],
 )
-def test_normal(url: str, expected: str) -> None:
-    """Scheme and host are lowercased; HTTP fragments are dropped.
+def test_locations(url: str, location: str | None, mark: str) -> None:
+    """Only plain URLs are locations; others are marked where they may write.
 
     Args:
         url: URL.
-        expected: Normalized URL.
+        location: Its location.
+        mark: What a write of it may change.
     """
-    assert _normal(url) == expected
+    assert _location(url) == location
+    assert _mark(url) == mark
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "s3://",
+        "bucket/a",
+        "s3://bucket/a/../b",
+        "s3://bucket/%61",
+        "https://u@h/a",
+        "https://h/a?x",
+        "s3://bucket//a",
+        "s3://bucket" + "/a" * 32,
+    ],
+)
+def test_unclear_locations_are_refused(location: str) -> None:
+    """Locations that could never match, or other files, are config errors.
+
+    Args:
+        location: Location.
+    """
+    with pytest.raises(ValidationError, match=r"lineage_locations\.1 "):
+        TasksConfig.model_validate(
+            {**CONFIG, "lineage_locations": ["s3://bucket", location]}
+        )
+
+
+@pytest.mark.parametrize(
+    ("locations", "covered"),
+    [
+        (["s3://bucket/w"], True),
+        (["S3://Bucket/w/"], True),
+        (["s3://other", "s3://bucket"], True),
+        (["s3://bucket/w/mid"], True),
+        (["s3://bucket/w/mi"], False),
+        (["s3://bucket/w/mid/x"], False),
+        (["s3://bucket/W"], False),
+        (["s3://buck"], False),
+        (["https://bucket/w"], False),
+    ],
+)
+def test_reuse_needs_listed_locations(locations: list[str], covered: bool) -> None:
+    """Outputs and lineage inputs count only in listed locations.
+
+    Args:
+        locations: Setting `lineage_locations`.
+        covered: Whether they hold `MID`, by whole path segments.
+    """
+    h = harness(config={"lineage_locations": locations})
+    submit(h, step(), "t1", alice())
+    h.http.add("GET", task_url("t1"), json=earlier("t1", outputs=step()["outputs"]))
+    _, annotations = outcome(h, step(), alice())
+    assert annotations["cache"] == ("hit" if covered else "miss")
+    if not covered:
+        assert annotations["reason"] == "unverifiable"
+        # nothing is wrong with the task: it stays for another setting
+        assert entry(h, step())["tasks"][0]["id"] == "t1"
+    _, annotations = outcome(h, reader("run-a"), alice())
+    assert annotations.get("reason") != "input_without_identity" or not covered
+    assert (annotations["cache"] == "skipped") is not covered
+
+
+def test_reuse_needs_locations_for_all_outputs() -> None:
+    """One output outside the listed locations prevents a hit."""
+    h = harness(config={"lineage_locations": ["s3://bucket/a"]})
+    task = make_task(output="s3://bucket/a/x")
+    task["outputs"].append({"url": "s3://bucket/ab/y", "path": "/out/y"})
+    submit(h, task, "t1", alice())
+    h.http.add("GET", task_url("t1"), json=earlier("t1", outputs=task["outputs"]))
+    _, annotations = outcome(h, task, alice())
+    assert annotations == {"reason": "unverifiable", "cache": "miss"}
+
+
+def test_removed_locations_end_reuse() -> None:
+    """Tasks that read in a location that is no longer listed aren't reused."""
+    h = harness()
+    submit(h, step(), "t1", alice())
+    h.http.add("GET", task_url("t1"), json=earlier("t1", outputs=step()["outputs"]))
+    task = make_task(input_url=MID, output="s3://bucket/r/c")
+    submit(h, task, "r1", alice())
+    h.http.add("GET", task_url("r1"), json=earlier("r1", outputs=task["outputs"]))
+    plugin = h.plugin.instance
+    assert isinstance(plugin, Tasks)
+    ctx = make_context(store=h.store)
+    (item,) = h.store.get(entry_key_of(h, "r1"))["tasks"]
+    assert plugin._holds(h.store, ALICE, item, ctx)
+    config = {**CONFIG, "lineage_locations": ["s3://bucket/r"]}
+    plugin.setup(TasksConfig.model_validate(config))
+    assert not plugin._holds(h.store, ALICE, item, ctx)
+
+
+@pytest.mark.parametrize(
+    "alias",
+    [
+        "https://store.example.org:443/out/f",
+        "https://STORE.example.org/out/f",
+        "https://u@store.example.org/out/f",
+        "https://store.example.org/out/f?versionId=1",
+        "https://store.example.org/out/f#part",
+        "https://store.example.org/out/%66",
+        "https://store.example.org/out//f",
+        "https://store.example.org/x/../out/f",
+        "https://store.example.org/x/%2e%2e/out/f",
+    ],
+)
+def test_writes_by_other_spellings_revoke_lineage(alias: str) -> None:
+    """A write of another spelling of an output's URL makes it unknown.
+
+    Args:
+        alias: URL that names the same file.
+    """
+    h = harness()
+    task = make_task(output="https://store.example.org/out/f")
+    submit(h, task, "t1", alice())
+    h.http.add("GET", task_url("t1"), json=earlier("t1", outputs=task["outputs"]))
+    new = make_task(output="s3://bucket/new")
+    _, annotations = outcome(h, new, alice())
+    assert annotations["cache"] == "hit"
+    submit(h, other_params(alias), "t2", make_principal("bob", token=fake_token("b")))
+    _, annotations = outcome(h, new, alice())
+    assert annotations == {"reason": "stale_outputs", "cache": "miss"}
+
+
+@pytest.mark.parametrize("extra", ["?sig=1", "#a", "/../f", "/%66"])
+def test_unclear_urls_are_not_reused(extra: str) -> None:
+    """Signed and other unclear output URLs in a location give no hits.
+
+    Args:
+        extra: What makes the URL unclear.
+    """
+    h = harness()
+    task = make_task(output="https://store.example.org/out/f" + extra)
+    submit(h, task, "t1", alice())
+    h.http.add("GET", task_url("t1"), json=earlier("t1", outputs=task["outputs"]))
+    _, annotations = outcome(h, task, alice())
+    assert annotations == {"reason": "unverifiable", "cache": "miss"}
 
 
 def test_writers_are_read_once_per_phase() -> None:
@@ -1832,20 +2010,6 @@ def test_canceling_tasks_stay_in_the_entry(state: str | None) -> None:
     assert [item["id"] for item in entry(h, make_task())["tasks"]] == ["t1"]
 
 
-def test_http_fragments_name_one_resource() -> None:
-    """Writes of an HTTP URL with another fragment revoke its lineage."""
-    h = harness()
-    submit(h, make_task(output="https://host/fixed#old"), "t1", alice())
-    submit(h, other_params(output="https://host/fixed#new"), "t2", alice())
-    h.http.add(
-        "GET",
-        task_url("t1"),
-        json=earlier(outputs=[{"url": "https://host/fixed#old", "path": "/out/b"}]),
-    )
-    _, annotations = outcome(h, make_task(output="https://host/new"), alice())
-    assert annotations == {"reason": "stale_outputs", "cache": "miss"}
-
-
 def test_files_below_live_markers_are_contested() -> None:
     """Files written below a marked directory stay contested.
 
@@ -1887,7 +2051,6 @@ def test_oversized_writers_mark_their_directories() -> None:
         (["s3://b/r/x", "s3://b/r/y", "s3://b/q/z"], 2, ["s3://b/q", "s3://b/r"]),
         (["s3://b/r/x", "s3://b/r/y", "s3://b/q/z"], 1, ["s3://b"]),
         (["s3://a/x", "s3://b/y", "s3://c/z"], 2, None),
-        (["S3://B/r/x/", "s3://b/r/y"], 1, ["s3://b/r"]),
         (["s3://b"], 1, ["s3://b"]),
         (["data/x", "data/y/z"], 1, ["data"]),
     ],
@@ -1905,7 +2068,8 @@ def test_parents(urls: list[str], limit: int, expected: list[str] | None) -> Non
 
 def test_oversized_writers_across_locations_mark_them() -> None:
     """Oversized writers mark their top-level locations if need be."""
-    h = harness(config={"max_outputs": 1})
+    locations = ["s3://bucket", "s3://bucket-0"]
+    h = harness(config={"max_outputs": 1, "lineage_locations": locations})
     many = {
         **make_task(),
         "outputs": [
@@ -2080,12 +2244,12 @@ def test_failed_resets_fail_closed(deletes_fail: bool) -> None:
 
 def test_lineage_can_be_turned_off() -> None:
     """Without lineage, outputs of earlier tasks have no identity."""
-    h = harness(config={"lineage": False})
+    h = harness(config={"lineage_locations": []})
     submit(h, make_task(), "t1", alice())
     downstream = make_task(input_url="s3://bucket/run-1/b")
     annotations = submit(h, downstream, "t2", alice())
     assert annotations["request"]["reason"] == "input_without_identity"
-    url = _normal("s3://bucket/run-1/b")
+    url = "s3://bucket/run-1/b"
     assert h.store.get(h.store.key_for(LINEAGE_KEY, url)) is None
 
 
@@ -2222,7 +2386,7 @@ def test_response_without_request_state(plugin: Tasks) -> None:
     ctx = make_context(store=FailingStore())
     plugin.on_response(make_response(client_payload={"id": "t1"}), ctx)
     assert ctx.annotations == {}
-    plugin.setup(TasksConfig.model_validate({**CONFIG, "lineage": False}))
+    plugin.setup(TasksConfig.model_validate({**CONFIG, "lineage_locations": []}))
     ctx = make_context(
         store=FailingStore(),
         state={"owner": list(ALICE), "outputs": [], "key": "k"},
@@ -2557,7 +2721,7 @@ def test_writes_without_lineage_revoke_earlier_lineage() -> None:
     )
     off = PluginHarness(
         Tasks,
-        config={**CONFIG, "lineage": False},
+        config={**CONFIG, "lineage_locations": []},
         params={},
         plugin_id=PLUGIN_ID,
         http=FakeHttp(),
@@ -2580,7 +2744,7 @@ def test_failed_revocations_are_recorded(plugin: Tasks) -> None:
     Args:
         plugin: Plugin.
     """
-    plugin.setup(TasksConfig.model_validate({**CONFIG, "lineage": False}))
+    plugin.setup(TasksConfig.model_validate({**CONFIG, "lineage_locations": []}))
     ctx = make_context(store=FailingStore(), original=make_task())
     plugin.on_forward(make_outbound(), ctx)
     assert ctx.annotations == {"store_error": True}
@@ -2745,7 +2909,9 @@ def test_urls_are_stored_by_hash_only() -> None:
         http=FakeHttp(),
         store_backend=Spy(),
     )
-    url = "https://s.example.org/PRIVATE/b?X-Amz-Signature=SECRET"
+    signed = "https://s.example.org/PRIVATE/b?X-Amz-Signature=SECRET"
+    submit(h, make_task(output=signed), "t0", alice())
+    url = "https://store.example.org/out/PRIVATE/b"
     submit(h, make_task(output=url), "t1", alice())
     done = earlier("t1", outputs=make_task(output=url)["outputs"])
     h.http.add("GET", task_url("t1"), json=done)
