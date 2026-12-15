@@ -50,7 +50,7 @@ The design, its limits and how to show the savings are in
      URLs with dot segments in their path (also with path parameters,
      `..;x`), user information, or, anywhere, backslashes, control
      characters, whitespace, or percent-encoded dots, slashes,
-     backslashes or percent signs);
+     semicolons, backslashes or percent signs);
    - **lineage** (files only; `lineage`, off by default): an output URL
      of an earlier task of the same owner through the plugin that is
      `COMPLETE` (read from the gateway, at most `max_lineage_checks`

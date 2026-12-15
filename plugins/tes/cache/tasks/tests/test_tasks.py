@@ -2105,6 +2105,10 @@ def test_ambiguous_urls_never_match_immutable_urls(url: str) -> None:
         ("https://h.example.org/a b", True),
         ("https://h.example.org/a/..;x/b", True),
         ("https://h.example.org/a/b;x", False),
+        ("https://h.example.org/a/..%3Bx/b", True),
+        ("//u@h.example.org/a", True),
+        ("//h.example.org/a", False),
+        ("a//b@c", False),
     ],
 )
 def test_ambiguous_urls(url: str, ambiguous: bool) -> None:

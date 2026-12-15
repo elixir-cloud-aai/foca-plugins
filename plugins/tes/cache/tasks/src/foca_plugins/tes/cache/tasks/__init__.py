@@ -1359,7 +1359,7 @@ def _normal(url: str) -> str:
     return f"{scheme}://{userinfo}{at}{host.lower()}{slash}{path}"
 
 
-AMBIGUOUS = re.compile(r"%2e|%2f|%5c|%25|\\|[\x00-\x20\x7f]", re.IGNORECASE)
+AMBIGUOUS = re.compile(r"%2e|%2f|%3b|%5c|%25|\\|[\x00-\x20\x7f]", re.IGNORECASE)
 """Parts of URLs that clients may resolve to other paths than they read."""
 
 
@@ -1373,13 +1373,16 @@ def _ambiguous(url: str) -> bool:
         Whether it has user information or dot segments (also with path
         parameters) in its path, or, anywhere (also in its query),
         backslashes, control characters, whitespace, or percent-encoded
-        dots, slashes, backslashes or percent signs (double encoding).
+        dots, slashes, semicolons, backslashes or percent signs (double
+        encoding).
     """
     if AMBIGUOUS.search(url):
         return True
-    _, separator, rest = url.partition("://")
-    path = re.split(r"[?#]", rest if separator else url, maxsplit=1)[0]
-    if separator:
+    # `//host/path` (without scheme) has an authority, too
+    scheme, separator, rest = url.partition("//")
+    has_authority = separator and (not scheme or scheme.endswith(":"))
+    path = re.split(r"[?#]", rest if has_authority else url, maxsplit=1)[0]
+    if has_authority:
         authority, _, path = path.partition("/")
         if "@" in authority:
             return True
