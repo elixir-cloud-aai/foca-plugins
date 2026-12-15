@@ -46,22 +46,29 @@ The design, its limits and how to show the savings are in
    request), so that tasks that can't be cached cause no `HEAD` requests.
    Inputs are identified by:
    - inline `content`: its SHA-256;
-   - a URL that matches a pattern of `immutable_urls`: the URL;
-   - **lineage** (files only): an output URL of an earlier task of the
-     same owner through the plugin (`lineage`) that is `COMPLETE` (read
+   - a URL that matches a pattern of `immutable_urls`: the URL (never
+     URLs with dot segments, backslashes, percent-encoded dots, slashes
+     or backslashes, or user information);
+   - **lineage** (files only; `lineage`, off by default): an output URL
+     of an earlier task of the same owner through the plugin that is
+     `COMPLETE` (read
      from the gateway, at most `max_lineage_checks` tasks per phase):
      that task's key and output path, unless the URL was rewritten since,
      or may have been (see the `response` phase);
-   - with `probe_etags`, an `https` URL whose `HEAD` answers with a strong
-     `ETag`: URL and `ETag`.
+   - with `probe_etags`, an `https` file URL whose `HEAD` answers with a
+     strong `ETag`: URL and `ETag`.
+
+   Any other input has no identity, and the task is not cached: when
+   identity can't be verified, there is no hit. What each identity still
+   trusts is listed in [Trust assumptions](#trust-assumptions).
 
    Tasks that can't be cached run as they are (see
    [Annotations](#annotations) for the reasons): tasks without outputs,
    with wildcard output paths, with outputs of type `DIRECTORY`, with
    more than `max_outputs` outputs or `max_inputs` inputs, with an input
-   without identity, or
-   with an image of a mutable tag (`mutable_image_tags`, also images
-   without tag; with `require_image_digest`, every image without digest).
+   without identity, with an image with a malformed digest, or with an
+   image without digest (by default; with `require_image_digest: false`,
+   only images of a tag of `mutable_image_tags`, and images without tag).
 3. Looks up the owner's entry of the key: up to `entry_tasks` task
    identifiers at the gateway, newest first. Each is read from the
    gateway's own task endpoint (`GET <gateway_url>/tasks/{id}?view=BASIC`,
@@ -148,16 +155,56 @@ mark) and `store_error`.
 | `wildcard_output` | `skipped` | An output path has a wildcard (TES 1.1) |
 | `directory_output` | `skipped` | An output is of type `DIRECTORY` |
 | `mutable_image_tag` | `skipped` | An image has a tag of `mutable_image_tags`, or no tag |
-| `image_without_digest` | `skipped` | `require_image_digest` is on and an image has no digest |
+| `image_without_digest` | `skipped` | An image has no digest (`require_image_digest`, on by default) |
+| `invalid_image_digest` | `skipped` | An image's digest is no `sha256:` (64) or `sha512:` (128 lowercase hexadecimal digits) digest |
 | `input_without_identity` | `skipped` | An input has no content identity |
 | `reuse_off` | `miss` | The step's parameter `reuse` is `false`: the task is only recorded |
 | `no_lookup` | `miss` | No token of the caller, or no store or HTTP client |
-| `unverifiable` | `miss` | `lineage` is off and `unique_output_urls` is not set |
+| `unverifiable` | `miss` | `lineage` is off and `unique_output_urls` is not set (the default): earlier outputs can't be checked |
 | `store_error` | `miss` | The store failed during the lookup |
 | `lookup_failed` | `miss` | The gateway's answer for an earlier task was unusable |
 | `outputs_mismatch` | `miss` | The complete earlier task lacks a requested output path |
-| `stale_outputs` | `miss` | An output URL of the complete earlier task was (or may have been) rewritten since, by any caller; it leaves the entry |
+| `stale_outputs` | `miss` | An output URL of the complete earlier task was (or may have been) rewritten since, by any caller, or, for a copy task, an output it copied was; it leaves the entry |
 | `invalidated` | `miss` or `hit` | An earlier task failed or is not the caller's; it left the entry (the next may still hit) |
+
+### Trust assumptions
+
+The plugin treats an input, or an earlier output, as unchanged only where
+it can check that, or where the operator vouches for it. What remains
+trusted:
+
+- **Inline content** (SHA-256): nothing; the task carries the content.
+- **Images by digest**: that the backend's container runtime checks the
+  digest (registries serve content by digest). With
+  `require_image_digest: false`, also that no image tag other than those
+  of `mutable_image_tags` ever moves (e.g., `:dev`, `:main`, `:3` do).
+- **`immutable_urls`**: the operator's word that the content behind every
+  matching URL never changes, and is the same for every backend (a URL
+  such as `s3://bucket/key` names another object at each backend's own
+  storage).
+- **`ETag`s** (`probe_etags`): that the server gives a strong `ETag` that
+  changes whenever the content does, and the same content to the
+  gateway's `HEAD` request and to the backend (no content negotiation or
+  credentials that change it); and that the content didn't change between
+  the earlier task's `HEAD` request and its backend's download, and back
+  again. The plugin can't see what the backend downloaded.
+- **`lineage`**: that nothing but tasks through the gateway writes the
+  URLs that tasks write: no uploads, no tasks sent to backends directly,
+  no other writers with access to the storage, no deletion and
+  recreation. The plugin sees only the writes of tasks through the
+  gateway. Writes in the gaps listed under "Lineage" below are not seen
+  either.
+- **`unique_output_urls`**: the operator's word that every task writes
+  URLs of its own and nothing ever rewrites them.
+- **Determinism**: that a task's outputs depend only on what the key
+  holds (executors, input identities, output paths, volumes); tasks that
+  read the network, the clock or random sources, or whose outputs depend
+  on resources, must not be cached (`reuse: false`).
+- **Copy time**: an earlier output rewritten after the lookup checked it,
+  while the copy task waits or runs, is copied as it is then; with
+  `lineage`, a later lookup no longer reuses that copy.
+
+See "Trust assumptions" in [`DESIGN.md`](DESIGN.md).
 
 ### Limits
 
@@ -170,18 +217,19 @@ mark) and `store_error`.
   and **all users behind it share its cache**: turn it on only for
   clients that act for one user, or whose users may see each other's
   outputs.
-- **Inputs need an identity.** TES has no checksums of inputs, so URLs of
-  mutable storage aren't trusted. Workflow engines that place each run's
-  scripts at new URLs without identity (e.g., one work directory per run)
-  get hits only for tasks whose inputs have one; send scripts as inline
-  content, or declare immutable URLs.
-- **Lineage** assumes that output URLs are written by tasks through the
-  gateway only, and compares URLs as strings, with lowercase scheme and
+- **Inputs need an identity.** TES has no checksums of inputs, and the
+  content behind a URL can change, so URLs of mutable storage aren't
+  trusted. Workflow engines that place each run's scripts at new URLs
+  without identity (e.g., one work directory per run) get hits only for
+  tasks whose inputs have one; send scripts as inline content, or declare
+  immutable URLs.
+- **No hits by default.** Earlier outputs can only be checked with
+  `lineage` or `unique_output_urls`, which are trust assumptions of the
+  operator (below), so both are off by default and the plugin only
+  records tasks until the operator turns one on.
+- **Lineage** compares URLs as strings, with lowercase scheme and
   host and without fragments of `http` and `https` URLs (two other
-  spellings of one location are two URLs). Turn `lineage`
-  off if users write them otherwise (uploads, tasks sent to backends
-  directly); then there are no hits, unless every task writes URLs of its
-  own (`unique_output_urls`). A URL that two tasks wrote at overlapping
+  spellings of one location are two URLs). A URL that two tasks wrote at overlapping
   times, or that another owner or a skipped caller wrote, has no lineage
   until its record expires (`cache_ttl` after its last write). Remaining
   gaps: an output URL rewritten while a copy task copies it; a writer
@@ -207,11 +255,6 @@ mark) and `store_error`.
   empty directories that executors of one task share ("initialized as
   empty directories by the system when the task starts", TES 1.1), not
   inputs.
-- **ETags** (`probe_etags`) identify an input as the `HEAD` request found
-  it: if the URL changes after that, before the task would have read it,
-  the hit reuses outputs of the content that the `HEAD` request saw. Turn
-  `probe_etags` on only for URLs that change rarely, or use
-  `immutable_urls`.
 - **Retention:** set `cache_ttl` below the retention of the storage of
   outputs. If outputs are deleted before, the copy task fails, its failure
   removes it from the entry at the next lookup, and a retry runs the task
@@ -252,6 +295,10 @@ plugins:
         cache_ttl: 259200  # 3 days, below the retention of the output storage
         immutable_urls:
           - "https://zenodo\\.org/records/[0-9]+/files/.*"
+        # only if nothing but tasks through the gateway writes output URLs
+        # (see "Trust assumptions"); without it, or `unique_output_urls`,
+        # there are no hits
+        lineage: true
   pipeline:
     - id: cache
       alternatives:
@@ -276,13 +323,13 @@ fails. Pin `copy_image` by digest in production.
 | `entry_tasks` | integer | `2` | Tasks kept per key (1 to 8), and so the most `GET` requests to the gateway per lookup |
 | `max_outputs` | integer | `64` | Most outputs of a cached task (1 to 1024); tasks with more reset all lineage |
 | `max_inputs` | integer | `64` | Most inputs of a cached task (1 to 1024) |
-| `immutable_urls` | list of regular expressions | `[]` | Input URLs whose content never changes (whole match) |
-| `probe_etags` | boolean | `false` | Identify `https` inputs by a strong `ETag` (`HEAD` request) |
-| `lineage` | boolean | `true` | Identify inputs by the earlier tasks that wrote them, and check at hits that earlier outputs weren't rewritten |
+| `immutable_urls` | list of regular expressions | `[]` | Input URLs whose content never changes, as the operator vouches (whole match; never URLs with dot segments, backslashes, percent-encoded dots, slashes or backslashes, or user information) |
+| `probe_etags` | boolean | `false` | Identify `https` file inputs by a strong `ETag` (`HEAD` request) |
+| `lineage` | boolean | `false` | Identify inputs by the earlier tasks that wrote them, and check at hits that earlier outputs weren't rewritten; turn it on only if nothing but tasks through the gateway writes the URLs that tasks write (see [Trust assumptions](#trust-assumptions)) |
 | `unique_output_urls` | boolean | `false` | Assert that every task writes output URLs of its own, which nothing rewrites: allows hits without `lineage` |
 | `max_lineage_checks` | integer | `4` | Most earlier tasks read from the gateway per phase to check lineage (0 to 64); beyond, inputs have no lineage identity and outputs' records are contested |
 | `mutable_image_tags` | list of strings | `["latest"]` | Image tags that are not cached |
-| `require_image_digest` | boolean | `false` | Cache only images pinned by digest |
+| `require_image_digest` | boolean | `true` | Cache only images pinned by digest; turn it off only if image tags other than `mutable_image_tags` never move |
 | `tag_prefix` | string | `cache.` | Prefix of the tags of copy tasks; empty for none |
 | `cache_unattributed_clients` | boolean | `false` | Cache service clients that name no user they act for, as one owner per client (see [Limits](#limits)) |
 

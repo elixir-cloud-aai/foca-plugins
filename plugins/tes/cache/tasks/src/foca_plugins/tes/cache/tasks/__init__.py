@@ -119,12 +119,18 @@ class TasksConfig(BaseModel):
         max_outputs: Most outputs of a task that is cached.
         max_inputs: Most inputs of a task that is cached.
         immutable_urls: Regular expressions (whole match) of input URLs
-            whose content never changes; the URL is their identity.
-        probe_etags: Whether to identify `https` inputs by a strong `ETag`
-            of a `HEAD` request (to the input's host).
+            whose content never changes, as the operator vouches; the URL
+            is their identity. URLs with dot segments, backslashes,
+            percent-encoded dots, slashes or backslashes, or user
+            information never match.
+        probe_etags: Whether to identify `https` file inputs by a strong
+            `ETag` of a `HEAD` request (to the input's host).
         lineage: Whether output URLs of tasks through the plugin identify
             the inputs that read them, and are checked at hits (that the
-            earlier outputs weren't rewritten since).
+            earlier outputs weren't rewritten since). Off by default: turn
+            it on only if nothing but tasks through the gateway writes the
+            URLs that tasks write (no uploads, no tasks sent to backends
+            directly), which the plugin can't verify.
         unique_output_urls: Whether every task writes output URLs of its
             own, which nothing rewrites; only then are there hits without
             `lineage`, whose outputs can't be checked otherwise.
@@ -136,7 +142,8 @@ class TasksConfig(BaseModel):
         mutable_image_tags: Image tags that move; images with them (or
             without tag) are not cached.
         require_image_digest: Whether only images pinned by digest are
-            cached.
+            cached. On by default: tags can move; turn it off only if the
+            images' tags other than `mutable_image_tags` never move.
         tag_prefix: Prefix of the tags of copy tasks (`source_task`,
             `source_backend`, `avoided_core_seconds`); empty: no tags.
         cache_unattributed_clients: Whether service clients that name no
@@ -158,11 +165,11 @@ class TasksConfig(BaseModel):
     max_inputs: int = Field(default=64, ge=1, le=1024)
     immutable_urls: list[str] = []
     probe_etags: bool = False
-    lineage: bool = True
+    lineage: bool = False
     unique_output_urls: bool = False
     max_lineage_checks: int = Field(default=4, ge=0, le=64)
     mutable_image_tags: list[str] = ["latest"]
-    require_image_digest: bool = False
+    require_image_digest: bool = True
     tag_prefix: str = Field(default="cache.", max_length=64)
     cache_unattributed_clients: bool = False
 
@@ -346,6 +353,7 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         task.clear()
         task.update(copy)
         ctx.state["source"] = source
+        ctx.state["copied"] = item["id"]
         ctx.record("cache", "hit")
         if isinstance(backend, str):
             ctx.state["source_backend"] = backend
@@ -431,7 +439,9 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         url = item.get("url")
         if not isinstance(url, str) or not url:
             raise NotCacheable("input_without_identity")
-        if any(pattern.fullmatch(url) for pattern in self.patterns):
+        if not _ambiguous(url) and any(
+            pattern.fullmatch(url) for pattern in self.patterns
+        ):
             return f"url:{url}"
         return None
 
@@ -455,18 +465,16 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         """
         url = str(item["url"])
         store = ctx.store
-        if (
-            self.settings.lineage
-            and store is not None
-            and (item.get("type") or "FILE") == "FILE"
-        ):
+        is_file = (item.get("type") or "FILE") == "FILE"
+        if self.settings.lineage and store is not None and is_file:
             try:
                 record = self._lineage(store, self._owner_hash(store, owner), url, ctx)
             except StoreError:
                 record = None
             if record is not None and self._task_state(record.task, ctx) == "complete":
                 return f"lineage:{record.key}:{record.path}"
-        if self.settings.probe_etags and url.startswith("https://"):
+        # the `ETag` of a directory URL says nothing about the files below
+        if self.settings.probe_etags and is_file and url.startswith("https://"):
             etag = _etag(url, ctx)
             if etag is not None:
                 return f"etag:{etag}:{url}"
@@ -715,6 +723,8 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
                     ):
                         holds = False
                         break
+                if holds and "source" in item:
+                    holds = self._copied(store, own, key, earlier, item, ctx)
             except StoreError:
                 ctx.record("reason", "store_error")
                 return None
@@ -723,6 +733,49 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
                 self._remove(store, entry_key, item["id"], ctx)
                 return None
         return earlier, item, copy
+
+    def _copied(
+        self,
+        store: Store,
+        own: str,
+        key: str,
+        earlier: Mapping[str, Any],
+        item: Mapping[str, Any],
+        ctx: Context,
+    ) -> bool:
+        """Tell whether a copy task copied what the task it reused wrote.
+
+        The copy's inputs (the outputs of the task it reused, `copied`)
+        must still have that task's lineage: a rewrite since, also one
+        while the copy waited to run, makes the copy's outputs unknown.
+
+        Args:
+            store: Plugin store.
+            own: Hash of the owner.
+            key: Cache key.
+            earlier: The complete copy task, as the gateway serves it.
+            item: Its item of the entry.
+            ctx: Context of the call.
+
+        Returns:
+            Whether every input of the copy still has the lineage of the
+            task it reused; `False` if that task isn't known.
+
+        Raises:
+            StoreError: The store failed.
+        """
+        copied = item.get("copied")
+        inputs = earlier.get("inputs")
+        if not isinstance(copied, str) or not isinstance(inputs, list) or not inputs:
+            return False
+        for source in inputs:
+            url = source.get("url") if isinstance(source, Mapping) else None
+            if not isinstance(url, str):
+                return False
+            record = self._lineage(store, own, url, ctx)
+            if record is None or record.key != key or record.task != copied:
+                return False
+        return True
 
     def _check(
         self, task_id: str, http: GuardedClient, token: str
@@ -806,7 +859,7 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         """
         entry_key = store.key_for(ENTRY_KEY, *owner, key)
         item: dict[str, Any] = {"id": task_id}
-        for name in ("backend", "source", "source_backend", "core_seconds"):
+        for name in ("backend", "source", "copied", "source_backend", "core_seconds"):
             if name in ctx.state:
                 item[name] = ctx.state[name]
         items = [item] + [
@@ -1188,6 +1241,32 @@ def _normal(url: str) -> str:
     authority, slash, path = rest.partition("/")
     userinfo, at, host = authority.rpartition("@")
     return f"{scheme}://{userinfo}{at}{host.lower()}{slash}{path}"
+
+
+AMBIGUOUS = re.compile(r"%2e|%2f|%5c|\\", re.IGNORECASE)
+"""Parts of URLs that clients may resolve to other paths than they read."""
+
+
+def _ambiguous(url: str) -> bool:
+    """Tell whether a URL may name another location than it reads as.
+
+    Args:
+        url: URL.
+
+    Returns:
+        Whether it has user information, dot segments in its path,
+        backslashes, or percent-encoded dots, slashes or backslashes.
+    """
+    if AMBIGUOUS.search(url):
+        return True
+    _, separator, rest = url.partition("://")
+    if not separator:
+        rest = url
+    rest = re.split(r"[?#]", rest, maxsplit=1)[0]
+    authority, _, path = rest.partition("/")
+    if separator and "@" in authority:
+        return True
+    return any(segment in (".", "..") for segment in path.split("/"))
 
 
 def _directory(url: str) -> str:
