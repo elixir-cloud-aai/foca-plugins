@@ -9,17 +9,14 @@ docs).
 
 ## Unreleased
 
-### Security
-
-- Fail closed on inputs whose identity can't be verified: images need a
-  well-formed digest by default (`require_image_digest`), `lineage` is off
-  by default (it trusts that only the gateway's tasks write output URLs),
-  `ETag`s identify files only, ambiguous URLs never match
-  `immutable_urls`, and copies whose copied outputs were rewritten are not
-  reused; the remaining trust assumptions are documented (#123).
-
 ### Features
 
 - Add the plugin `tes.cache.tasks`: an owner-scoped job cache that
-  rewrites a repeated task into a copy of the earlier outputs (#107,
-  #112).
+  rewrites a repeated task into a copy of the earlier outputs. It fails
+  closed on inputs whose identity can't be verified: images need a
+  well-formed digest by default (`require_image_digest`), `lineage` is
+  off by default (it trusts that only the gateway's tasks write output
+  URLs), `ETag`s identify files only, ambiguous URLs never match
+  `immutable_urls`, and copies whose copied outputs were rewritten are
+  not reused; the remaining trust assumptions are documented (#107,
+  #112, #123, #128).

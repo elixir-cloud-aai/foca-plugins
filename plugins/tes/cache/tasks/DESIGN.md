@@ -66,9 +66,10 @@ gives one, the task is not cached (fail closed). An input has one if:
 4. `lineage` is on (off by default) and the input is a file at a URL
    that is an output of an earlier task of the same owner that went
    through the plugin: the key of that task and the output's path
-   (provenance-based identity, as in Galaxy's job cache). This is what makes caches of whole workflows work:
-   the outputs of a cached step have the identity of the step that made
-   them, wherever they were copied to.
+   (provenance-based identity, as in Galaxy's job cache). This is what
+   makes caches of whole workflows work: the outputs of a cached step
+   have the identity of the step that made them, wherever they were
+   copied to.
 
 A task with any other input is not cached. Cheap identities (content,
 lineage, immutable URLs) are taken for all inputs, after the cheap checks
@@ -145,9 +146,9 @@ are not seen, so lineage is a trust assumption of the operator and off by
 default: operators turn it on only if nothing but tasks through the
 gateway writes the URLs that tasks write. Without lineage, earlier outputs
 can't be checked: there are no hits, unless the operator asserts
-`unique_output_urls` (every task writes URLs of its own, e.g., one prefix
-per run, and nothing rewrites them). By default, the plugin thus only
-records tasks.
+`unique_output_urls` (every task writes URLs of its own, for example, one
+prefix per run, and nothing rewrites them). By default, the plugin thus
+only records tasks.
 
 Remaining gaps, all needing writes that the gateway doesn't see in time:
 

@@ -52,10 +52,9 @@ The design, its limits and how to show the savings are in
      or percent signs);
    - **lineage** (files only; `lineage`, off by default): an output URL
      of an earlier task of the same owner through the plugin that is
-     `COMPLETE` (read
-     from the gateway, at most `max_lineage_checks` tasks per phase):
-     that task's key and output path, unless the URL was rewritten since,
-     or may have been (see the `response` phase);
+     `COMPLETE` (read from the gateway, at most `max_lineage_checks`
+     tasks per phase): that task's key and output path, unless the URL
+     was rewritten since, or may have been (see the `response` phase);
    - with `probe_etags`, an `https` file URL whose `HEAD` answers with a
      strong `ETag`: URL and `ETag`.
 
@@ -178,7 +177,7 @@ trusted:
 - **Images by digest**: that the backend's container runtime checks the
   digest (registries serve content by digest). With
   `require_image_digest: false`, also that no image tag other than those
-  of `mutable_image_tags` ever moves (e.g., `:dev`, `:main`, `:3` do).
+  of `mutable_image_tags` ever moves (for example, `:dev`, `:main`, `:3` do).
 - **`immutable_urls`**: the operator's word that the content behind every
   matching URL never changes, and is the same for every backend (a URL
   such as `s3://bucket/key` names another object at each backend's own
@@ -221,9 +220,9 @@ trusted:
 - **Inputs need an identity.** TES has no checksums of inputs, and the
   content behind a URL can change, so URLs of mutable storage aren't
   trusted. Workflow engines that place each run's scripts at new URLs
-  without identity (e.g., one work directory per run) get hits only for
-  tasks whose inputs have one; send scripts as inline content, or declare
-  immutable URLs.
+  without identity (for example, one work directory per run) get hits
+  only for tasks whose inputs have one; send scripts as inline content,
+  or declare immutable URLs.
 - **No hits by default.** Earlier outputs can only be checked with
   `lineage` or `unique_output_urls`, which are trust assumptions of the
   operator (below), so both are off by default and the plugin only
@@ -232,8 +231,8 @@ trusted:
   and without fragments of `http` and `https` URLs (two other spellings
   of one location are two URLs). A URL that two tasks wrote at
   overlapping times, or that another owner or a skipped caller wrote,
-  has no lineage
-  until its record expires (`cache_ttl` after its last write). Remaining
+  has no lineage until its record expires (`cache_ttl` after its last
+  write). Remaining
   gaps: an output URL rewritten while a copy task copies it; a writer
   whose record couldn't be stored, or whose `response` step failed, and
   that finishes after a later writer of the same URL; two writers of one
