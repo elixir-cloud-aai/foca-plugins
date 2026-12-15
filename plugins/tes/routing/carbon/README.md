@@ -66,7 +66,8 @@ and `unrated` (backends with and without known carbon intensity),
 estimated emissions in gCO2e per hour of the first 16 rated backends, in
 the new order), and the estimates `chosen_rate_estimate` and
 `default_rate_estimate` (see [Savings against default
-routing](#savings-against-default-routing)). The order is in the
+routing](#savings-against-default-routing)); `rates` and the estimates are
+absent where the plugin raises `NotApplicable`. The order is in the
 provenance of each request (`route.candidates_out`), so the plugin doesn't
 record it again.
 
@@ -97,11 +98,16 @@ The **default backend** is the first candidate that the plugin receives:
 the backend that the route phase would have tried first had the carbon
 step been left out. With the plugin in the first (or only) routing step,
 as in the preset [below](#a-preset-that-clients-choose), that is the first
-backend of the gateway's list (`route.candidates_in[0]` of the provenance),
-the backend that FOCA's `foca.routing.ordered` tries first. If the
-gateway's default pipeline routes otherwise, e.g., at random, put that
-routing in a step of its own before the carbon step, so that the backend
-it would have picked is the first candidate:
+backend of the gateway's list (the first of `route.candidates_in` in the
+provenance that isn't at the gateway's own URL, which FOCA removes before
+routing), the backend that FOCA's `foca.routing.ordered` tries first. If
+the gateway's default pipeline routes otherwise, for example at random,
+put that routing in a step of its own before the carbon step: the steps of
+a phase run in turn, each on the order of the one before, so the backend
+that the earlier step put first is the default backend. The provenance
+doesn't record the order between two steps (`route.candidates_in` is the
+order before the whole phase), so read the estimate from
+`default_rate_estimate`, not from `rates`:
 
 ```yaml
 plugins:
@@ -118,7 +124,7 @@ plugins:
 ```
 
 The route step only orders the candidates: the gateway forwards the task
-to the first that accepts it. A consumer (e.g., the gateway's usage
+to the first that accepts it. A consumer (for example, the gateway's usage
 reports) estimates the savings of a task as `default_rate_estimate` minus
 the estimate at the backend the task went to, times the hours it ran:
 
@@ -133,8 +139,8 @@ the estimate at the backend the task went to, times the hours it ran:
   client chose backends (`selection`), which may filter or reorder them.
   Count such tasks rather than adding them as 0.
 
-Summed over all tasks routed with the plugin (e.g., those with the
-`green` preset), these differences give an estimate of the emissions
+Summed over all tasks routed with the plugin (for example, those with
+the `green` preset), these differences give an estimate of the emissions
 avoided against the default routing. Like the ranking, they rest on
 requested resources and static average values: they show the effect of the
 routing under those values, not measured emissions. The plugin records

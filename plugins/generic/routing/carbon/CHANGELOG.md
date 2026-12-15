@@ -19,4 +19,4 @@ in the docs).
   and at the default backend (`chosen_rate_estimate`,
   `default_rate_estimate`), so that the savings against the default
   routing can be estimated from the requests routed, without a second run
-  (#122).
+  (#122, #126).
