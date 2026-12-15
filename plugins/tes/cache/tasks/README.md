@@ -96,14 +96,30 @@ The design, its limits and how to show the savings are in
    `<tag_prefix>source_task` (the task whose outputs are reused),
    `<tag_prefix>source_backend` (the backend that ran it) and
    `<tag_prefix>avoided_core_seconds`. The backend's filer copies the
-   data, with the backend's own credentials. Later routing steps route the
-   copy task like any task.
+   data, with the backend's own credentials. A hit needs the backend
+   that holds the outputs to copy (that accepted the task they come
+   from); if it isn't known, the task runs (`unknown_backend`).
 
-`forward` (each attempt): notes the identifier of the backend (FOCA's
+In every task, the caller's own tags under `tag_prefix` are removed.
+
+`route`: **pins** a copy task to the backend that holds the outputs it
+copies, as other backends can't read them, or would read other objects
+at the same URL (`s3://bucket/key` names an object of each backend's own
+storage). If that backend is no candidate, no backend gets the copy, the
+request fails (`503`), and the entry's tasks at that backend are dropped
+(`backend_unavailable`), so that a retry runs the task anew. Candidates
+of other tasks are left unchanged.
+
+`forward` (each attempt): refuses to send a copy task to another backend
+than its pin, and notes the identifier of the backend (FOCA's
 `Backend.id`), so that the `response` phase knows which backend accepted
 the task. The outbound request is left unchanged.
 
-`response` (the backend accepted the task):
+`response` (the backend accepted the task; a task that read an input
+with a lineage identity at another backend than the input's writer, or a
+copy at another backend than its pin, may have read other data: it is
+recorded without key, so that it is never reused and its outputs give no
+lineage, `backend_mismatch`):
 
 1. Adds the gateway's identifier of the task (`client_payload.id`) and
    the backend that accepted it to the entry of its key, newest first;
@@ -124,16 +140,18 @@ the task. The outbound request is left unchanged.
      forwarded; or if a directory output marked the URL or a prefix;
    - directory and wildcard outputs: their URL is marked as written, and
      files at or below it have no lineage any more;
-   - a task with more than `max_outputs` outputs: a new lineage
-     generation, which revokes all lineage at once (`lineage_reset`),
-     and marks on the directories that hold its outputs;
+   - a task with more than `max_outputs` outputs: marks on the
+     directories that hold its outputs, instead of one record per
+     output; if they lie in too many locations to mark
+     (`lineage_unmarked`), a new lineage generation, which revokes all
+     lineage at once (`lineage_reset`);
    - any failed write of lineage (e.g., a full store): a new generation
      too; if the store refuses that, the generation is deleted; if that
      fails as well, lineage is suspended in this gateway process until a
      reset succeeds (`lineage_suspended`).
 
-Store errors are recorded, never raised: the plugin never fails a task.
-It never rejects a request.
+Store errors are recorded, never raised. The plugin fails a request only
+if the backend that a copy task is pinned to can't take it.
 
 ### Annotations
 
@@ -141,9 +159,11 @@ Codes and numbers only: `cache` (`hit`, `miss`, `skipped`), `reason`
 (below), `source_backend` (hits: identifier of the backend that ran the
 reused task), `avoided_core_seconds` (hits: requested CPU cores of the
 earlier task times its run time) and, in the `response` phase,
-`cache_stored`, `lineage_reset`, `lineage_suspended`,
-`lineage_unmarked` (a task with too many outputs in too many locations to
-mark) and `store_error`.
+`cache_stored`, `backend_mismatch`, `lineage_reset`,
+`lineage_suspended`, `lineage_unmarked` (a task with too many outputs in
+too many locations to mark) and `store_error`. In the `route` phase,
+`reason` is `backend_unavailable` if the backend that a copy task is
+pinned to is no candidate.
 
 | `reason` | `cache` | Meaning |
 | --- | --- | --- |
@@ -166,7 +186,8 @@ mark) and `store_error`.
 | `lookup_failed` | `miss` | The gateway's answer for an earlier task was unusable |
 | `outputs_mismatch` | `miss` | The complete earlier task lacks a requested output path |
 | `stale_outputs` | `miss` | An output URL of the complete earlier task was (or may have been) rewritten since, by any caller, or, for a copy task, an output it copied was; it leaves the entry |
-| `invalidated` | `miss` or `hit` | An earlier task failed or is not the caller's; it left the entry (the next may still hit) |
+| `unknown_backend` | `miss` | The backend that holds the earlier outputs isn't known, so a copy task can't be pinned to it |
+| `invalidated` | `miss` or `hit` | An earlier task failed or is not the caller's; it left the entry, for a failed copy task with the task that it copied (the next may still hit) |
 
 ### Trust assumptions
 
@@ -194,10 +215,10 @@ trusted:
   no other writers with access to the storage, no deletion and
   recreation. Also that the plugin's step runs for every task that the
   gateway accepts: in every pipeline and preset that clients can choose
-  (for example, in `plugins.client_pipelines.prepend`), not skipped by
-  `on_failure: skip` or a timeout in its `response` phase. The plugin sees only the writes of tasks through the
-  gateway. Writes in the gaps listed under "Lineage" below are not seen
-  either.
+  (for example, in `plugins.client_pipelines.prepend`), without a
+  timeout in its `response` phase. The plugin sees only the writes of
+  tasks through the gateway. Writes in the gaps listed under "Lineage"
+  below are not seen either.
 - **`unique_output_urls`**: the operator's word that every task writes
   URLs of its own and nothing ever rewrites them.
 - **Determinism**: that a task's outputs depend only on what the key
@@ -263,9 +284,14 @@ trusted:
   empty directories by the system when the task starts", TES 1.1), not
   inputs.
 - **Retention:** set `cache_ttl` below the retention of the storage of
-  outputs. If outputs are deleted before, the copy task fails, its failure
-  removes it from the entry at the next lookup, and a retry runs the task
-  anew.
+  outputs. If outputs are deleted before, the copy task fails; at the next
+  lookup, the failure removes it and the task that it copied from the
+  entry, so that a retry runs the task anew.
+- **Backends' storage:** a copy task reads the earlier outputs at their
+  URLs, so the backend that wrote them must be able to read them there,
+  too. Output URLs that only allow writing, or that expire (presigned
+  URLs), make every copy fail once before the task runs anew: don't use
+  the plugin with them.
 - **Gateway endpoint:** `gateway_url` must be the gateway's public `https`
   URL, as `ctx.http` connects to public addresses only (unless the
   operator allows private ones in `plugins.defaults.http`).
@@ -285,9 +311,9 @@ trusted:
   URL to check its lineage; `max_inputs` and `max_outputs` bound the
   reads per task.
 - **Source backend:** FOCA doesn't tell hooks which attempt they serve.
-  If the plugin's `forward` hook failed for the attempt that the backend
-  accepted (it can only time out), `source_backend` names the backend of
-  an earlier attempt, which refused the task.
+  With `on_failure: skip` on the step, an attempt whose `forward` hook
+  timed out is sent anyway, and the backend of an earlier attempt is
+  recorded, to which later copy tasks would be pinned: don't set it.
 
 ## Configuration
 
@@ -310,15 +336,16 @@ plugins:
     - id: cache
       alternatives:
         - plugin: tes.cache.tasks
-      on_failure: skip
     - id: route
       alternatives:
         - plugin: generic.routing.random
 ```
 
-Put the cache step before the routing steps, so that copy tasks are routed
-like other tasks; `on_failure: skip` keeps tasks running if the plugin
-fails. Pin `copy_image` by digest in production.
+The step runs in all four phases; put it before the routing steps, which
+then rank only the backend that a copy task is pinned to. Don't set
+`on_failure: skip`: if a hook timed out, a copy task could go to a backend
+that can't read the outputs, or reads others at the same URLs. Pin
+`copy_image` by digest in production.
 
 | Setting | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -328,7 +355,7 @@ fails. Pin `copy_image` by digest in production.
 | `copy_resources` | object | `{cpu_cores: 1, ram_gb: 0.5}` | Resources of copy tasks (plus the task's `disk_gb`) |
 | `cache_ttl` | number | `604800` (7 days) | Seconds that cache entries and lineage records are kept, at most the store's `max_ttl`; above the longest run time of tasks |
 | `entry_tasks` | integer | `2` | Tasks kept per key (1 to 8), and so the most `GET` requests to the gateway per lookup |
-| `max_outputs` | integer | `64` | Most outputs of a cached task (1 to 1024); tasks with more reset all lineage |
+| `max_outputs` | integer | `64` | Most outputs of a cached task (1 to 1024); tasks with more revoke the lineage of all files in the directories they write to |
 | `max_inputs` | integer | `64` | Most inputs of a cached task (1 to 1024) |
 | `immutable_urls` | list of regular expressions | `[]` | Input URLs whose content never changes, as the operator vouches (whole match; never URLs with dot segments in their path, user information, backslashes, or percent-encoded dots, slashes, backslashes or percent signs) |
 | `probe_etags` | boolean | `false` | Identify `https` file inputs by a strong `ETag` (`HEAD` request) |

@@ -22,7 +22,7 @@ from dataclasses import dataclass
 import hashlib
 import re
 import time
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import quote
 import uuid
 
@@ -158,7 +158,9 @@ class TasksConfig(BaseModel):
 
     gateway_url: HttpUrl
     copy_image: str = Field(min_length=1, max_length=512)
-    copy_command: list[str] = Field(default=["true"], min_length=1)
+    copy_command: list[Annotated[str, Field(min_length=1)]] = Field(
+        default=["true"], min_length=1
+    )
     copy_resources: CopyResources = CopyResources()
     cache_ttl: float = Field(default=7 * 86400, gt=0)
     entry_tasks: int = Field(default=2, ge=1, le=8)
@@ -295,13 +297,16 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
 
         Never fails a request for the cache: tasks that can't be cached, and
         lookups that fail, run as they are (annotation `cache`: `skipped`
-        or `miss`).
+        or `miss`). Tags under `tag_prefix` are the plugin's: those of
+        the caller are removed from every task.
 
         Args:
             request: Inbound request with the task (a copy).
             ctx: Context of the call.
         """
         task = request.payload
+        if isinstance(task, dict):
+            _strip_tags(task, self.settings.tag_prefix)
         owner = _owner(ctx.principal)
         reason = None
         if owner is None:
@@ -323,7 +328,7 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         try:
             key = task_key(
                 task,
-                lambda item: self._identify(item, owner, ctx),
+                self._identify,
                 (lambda item: self._probe(item, owner, ctx))
                 if self.settings.probe_etags or self.settings.lineage
                 else None,
@@ -517,15 +522,11 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
             if item.get("backend") == backend:
                 self._remove(store, entry_key, item["id"], ctx)
 
-    def _identify(
-        self, item: Mapping[str, Any], owner: tuple[str, ...], ctx: Context
-    ) -> str | None:
+    def _identify(self, item: Mapping[str, Any]) -> str | None:
         """Get the cheap content identity of an input.
 
         Args:
             item: Input of the task.
-            owner: Owner of the task.
-            ctx: Context of the call.
 
         Returns:
             Identity: of inline content, or of an immutable URL; `None` if
@@ -1064,7 +1065,6 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
             return
         try:
             if len(outputs) > self.settings.max_outputs:
-                self._reset(store, ctx)
                 self._mark_parents(store, outputs, ctx)
                 return
             generation = self._generation(store, ctx)
@@ -1131,6 +1131,7 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         )
         if directories is None:
             ctx.record("lineage_unmarked", True)
+            self._reset(store, ctx)
             return
         for directory in directories:
             store.set(
@@ -1249,6 +1250,22 @@ def _owner(principal: Principal) -> tuple[str, ...] | None:
         principal.subject,
         principal.acting_for or "",
     )
+
+
+def _strip_tags(task: dict[str, Any], prefix: str) -> None:
+    """Remove the caller's tags under the plugin's prefix from a task.
+
+    Args:
+        task: TES task, changed in place.
+        prefix: Prefix of the plugin's tags; empty: nothing is removed.
+    """
+    tags = task.get("tags")
+    if prefix and isinstance(tags, Mapping):
+        task["tags"] = {
+            name: value
+            for name, value in tags.items()
+            if not str(name).startswith(prefix)
+        }
 
 
 def _written(task: Mapping[str, Any]) -> list[dict[str, Any]]:

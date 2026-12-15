@@ -229,8 +229,7 @@ def entry_key(h: PluginHarness, task: dict[str, Any]) -> str:
     """
     plugin = h.plugin.instance
     assert isinstance(plugin, Tasks)
-    ctx = make_context()
-    key = task_key(task, lambda item: plugin._identify(item, ALICE, ctx))
+    key = task_key(task, plugin._identify)
     return h.store.key_for(ENTRY_KEY, *ALICE, key)
 
 
@@ -433,6 +432,8 @@ def test_settings_have_defaults(plugin: Tasks) -> None:
         (TasksConfig, {**CONFIG, "gateway_url": "https://gw.example.org/#a"}),
         (TasksConfig, {**CONFIG, "immutable_urls": ["("]}),
         (TasksConfig, {**CONFIG, "entry_tasks": 0}),
+        (TasksConfig, {**CONFIG, "copy_command": []}),
+        (TasksConfig, {**CONFIG, "copy_command": ["true", ""]}),
         (TasksConfig, {**CONFIG, "other": 1}),
         (TasksParams, {"other": 1}),
     ],
@@ -1158,10 +1159,11 @@ def test_deep_urls_get_no_lineage() -> None:
     assert annotations["request"]["reason"] == "input_without_identity"
 
 
-def test_tasks_with_too_many_outputs_reset_lineage() -> None:
-    """Tasks with more than `max_outputs` outputs revoke all lineage."""
+def test_tasks_with_too_many_outputs_mark_their_directories() -> None:
+    """Tasks with more than `max_outputs` outputs revoke lineage there only."""
     h = harness(config={"max_outputs": 1})
-    submit(h, make_task(), "t1", alice())
+    submit(h, make_task("many"), "t1", alice())
+    submit(h, make_task("run-5"), "t4", alice())
     many = {
         **make_task(),
         "outputs": [
@@ -1170,14 +1172,12 @@ def test_tasks_with_too_many_outputs_reset_lineage() -> None:
     }
     annotations = submit(h, many, "t2", alice())
     assert annotations["request"] == {"cache": "skipped", "reason": "too_many_outputs"}
-    assert annotations["response"] == {"lineage_reset": True}
-    downstream = make_task(
-        input_url="s3://bucket/run-1/b", output="s3://bucket/{run}/c"
-    )
+    assert annotations["response"] == {}
+    h.http.add("GET", task_url("t1"), json=earlier("t1"))
+    downstream = make_task(input_url="s3://bucket/many/b", output="s3://bucket/{run}/c")
     annotations = submit(h, downstream, "t3", alice())
     assert annotations["request"]["reason"] == "input_without_identity"
-    # tasks after the reset have lineage again
-    submit(h, make_task("run-5"), "t4", alice())
+    # files elsewhere keep their lineage
     h.http.add("GET", task_url("t4"), json=earlier("t4"))
     downstream = make_task(
         input_url="s3://bucket/run-5/b", output="s3://bucket/{run}/c"
@@ -1729,7 +1729,7 @@ def test_oversized_writers_mark_their_directories() -> None:
         ],
     }
     annotations = submit(h, many, "t1", alice())
-    assert annotations["response"] == {"lineage_reset": True}
+    assert annotations["response"] == {}
     submit(h, make_task(output=FIXED), "t2", alice())
     h.http.add("GET", task_url("t2"), json=fixed("t2"))
     _, annotations = outcome(h, make_task(output="s3://bucket/new/b"), alice())
@@ -1768,7 +1768,7 @@ def test_oversized_writers_across_locations_mark_them() -> None:
         ],
     }
     annotations = submit(h, many, "t1", alice())
-    assert annotations["response"]["lineage_reset"] is True
+    assert annotations["response"] == {}
     submit(h, make_task(output="s3://bucket-0/y"), "t2", alice())
     h.http.add(
         "GET",
@@ -2488,3 +2488,27 @@ def test_writer_backend_is_the_writers_own() -> None:
     }
     annotations = submit(h, reader("run-a"), "r2", alice(), backend="b1")
     assert annotations["response"] == {"cache_stored": True}
+
+
+def test_tags_of_the_plugin_cannot_be_forged() -> None:
+    """Callers' tags under the prefix are removed, on misses, hits and skips."""
+    h = harness()
+    forged = {"cache.source_task": "x", "cache.avoided_core_seconds": "9", "a": "b"}
+    payload, annotations = outcome(h, {**make_task(), "tags": forged}, alice())
+    assert annotations["cache"] == "miss"
+    assert payload["tags"] == {"a": "b"}
+    submit(h, make_task(), "t1", alice())
+    h.http.add("GET", task_url("t1"), json=earlier(logs=[]))
+    payload, annotations = outcome(h, {**make_task("run-2"), "tags": forged}, alice())
+    assert annotations["cache"] == "hit"
+    assert payload["tags"] == {
+        "a": "b",
+        "cache.source_task": "t1",
+        "cache.source_backend": "a",
+    }
+    payload, annotations = outcome(h, {"tags": forged}, alice())
+    assert annotations["cache"] == "skipped"
+    assert payload["tags"] == {"a": "b"}
+    h = harness(config={"tag_prefix": ""})
+    payload, _ = outcome(h, {**make_task(), "tags": forged}, alice())
+    assert payload["tags"] == forged

@@ -126,12 +126,13 @@ A record gives lineage only if it fails none of these checks:
   lineage either, until the mark expires, nor after it (their records
   are contested).
 - **The current generation.** Records carry the lineage generation they
-  were written in. A task with more than `max_outputs` outputs starts a
-  new generation instead of one store call per output, and marks the
-  directories that hold its outputs (at most `max_outputs`, shortened
-  towards the root as needed, or up to 1024 top-level locations), so that
-  files that later writers write there are contested while it may still
-  write. Any failed write of lineage (e.g., a full store) starts a new
+  were written in. A task with more than `max_outputs` outputs marks the
+  directories that hold its outputs, instead of one store call per output
+  (at most `max_outputs`, shortened towards the root as needed, or up to
+  1024 top-level locations), so that files there have no lineage, and
+  files that later writers write there are contested. Only if its outputs
+  lie in more locations does it start a new generation, so that no caller
+  can revoke everyone's lineage with one ordinary task. Any failed write of lineage (e.g., a full store) starts a new
   generation as well, which revokes all lineage at once. If the store
   refuses that too, the generation is deleted (a new one is made at the
   next read); if even that fails, lineage is suspended in that gateway
@@ -187,10 +188,10 @@ Remaining gaps, all needing writes that the gateway doesn't see in time:
   top-level locations (annotation `lineage_unmarked`), or whose marks
   can't be stored.
 
-Tasks without outputs, with wildcard output paths (TES 1.1) or with
-directory outputs are not cached: the first may exist for their side
-effects; the others can't be mapped to the earlier outputs, and checked,
-file by file yet.
+Tasks without outputs are not cached, as they may exist for their side
+effects. Tasks with wildcard output paths (TES 1.1) or directory outputs
+are not cached either: which files they wrote isn't known, so the plugin
+can't check each of them at a hit.
 
 ## Owner scoping
 
@@ -259,8 +260,9 @@ with the caller's token):
 | `COMPLETE`, all requested output paths among its outputs, their URLs still with the lineage of the key and path | hit |
 | `COMPLETE`, an output URL rewritten since | the task leaves the entry: miss |
 | `COMPLETE`, a requested output path missing | miss |
-| `QUEUED`, `INITIALIZING`, `RUNNING`, `PAUSED`, `UNKNOWN` | next task of the entry |
-| `EXECUTOR_ERROR`, `SYSTEM_ERROR`, `CANCELED`, `CANCELING`, `PREEMPTED`, or `401`, `403`, `404` | the task leaves the entry; next task of the entry |
+| `QUEUED`, `INITIALIZING`, `RUNNING`, `PAUSED`, `CANCELING`, `UNKNOWN` | next task of the entry |
+| `EXECUTOR_ERROR`, `SYSTEM_ERROR`, `CANCELED`, `PREEMPTED` | the task leaves the entry, for a copy task with the task that it copied; next task of the entry |
+| `401`, `403`, `404` | the task leaves the entry; next task of the entry |
 | other answers, network errors | miss; the entry stays |
 
 The first complete task decides, so a lookup reads at most `entry_tasks`
@@ -297,8 +299,21 @@ A complete copy task is reused only while the outputs it copied still
 have the lineage of the task it copied from (its `reads`, cf. "Remaining
 gaps").
 
-The routing steps after the cache then choose the backend of the copy task
-as for any task (e.g., the closest to the data). The copy task itself
+The copy task is pinned to the backend that accepted the task whose
+outputs it copies: those lie at that backend's storage, which other
+backends can't read, and a URL such as `s3://bucket/key` may name another
+object there, which a copy would take for the earlier output. The
+plugin's `route` hook keeps only that backend. If it is no candidate, no
+backend gets the copy, as the `route` phase can't turn the copy back into
+the original task: the request fails, the entry's tasks at that backend
+are dropped, and a retry runs the task anew. The `forward` hook refuses
+any other backend, and the `response` hook doesn't record a copy that
+went elsewhere all the same. For the same reason, a task whose input has
+a lineage identity is only recorded if the backend that accepted it is
+the one that accepted the input's writer: elsewhere, it may have read
+another object than the writer wrote.
+
+The copy task itself
 becomes the newest task of the entry: once complete, it is reused as well,
 with fresher outputs (cf. retention below).
 
@@ -310,9 +325,10 @@ with fresher outputs (cf. retention below).
 - Failed, canceled or vanished tasks, and tasks whose outputs were
   rewritten, leave their entry (table above).
 - Outputs deleted before the TTL: the copy task fails at the backend
-  (`SYSTEM_ERROR`), its failure removes it from the entry at the next
-  lookup, and a retry runs the task anew. Clients see one failed task: engines that
-  retry failed tasks recover on their own.
+  (`SYSTEM_ERROR`); at the next lookup, its failure removes it and the
+  task that it copied (`copied`) from the entry, and a retry runs the
+  task anew. Clients see one failed task: engines that retry failed tasks
+  recover on their own.
 - Entries are lists updated by read, change and write: two tasks of one
   owner with the same key accepted at the same time may lose one entry,
   which costs a miss, not a wrong hit.
@@ -333,9 +349,11 @@ the `forward` phase notes the backend of each attempt (`Backend.id`), and
 the `response` phase, which runs for the attempt that the backend
 accepted, stores it with the task's item of the entry; copy tasks keep the
 backend of the task they reuse. FOCA doesn't tell hooks which attempt
-they serve, so if the plugin's `forward` hook failed for the accepted
-attempt (it can only time out), the backend of an earlier attempt that
-refused the task is recorded instead.
+they serve, so the step must not have `on_failure: skip`: an attempt
+whose `forward` hook timed out would be sent anyway, and the backend of
+an earlier attempt recorded. Callers can't set the plugin's tags (those
+under `tag_prefix` are removed from every task), but the provenance
+records are the evidence, the tags a convenience for the owner.
 
 What to show:
 
