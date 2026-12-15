@@ -120,9 +120,9 @@ class TasksConfig(BaseModel):
         max_inputs: Most inputs of a task that is cached.
         immutable_urls: Regular expressions (whole match) of input URLs
             whose content never changes, as the operator vouches; the URL
-            is their identity. URLs with dot segments, backslashes,
-            percent-encoded dots, slashes or backslashes, or user
-            information never match.
+            is their identity. URLs with dot segments in their path, user
+            information, backslashes, or percent-encoded dots, slashes,
+            backslashes or percent signs never match.
         probe_etags: Whether to identify `https` file inputs by a strong
             `ETag` of a `HEAD` request (to the input's host).
         lineage: Whether output URLs of tasks through the plugin identify
@@ -1243,7 +1243,7 @@ def _normal(url: str) -> str:
     return f"{scheme}://{userinfo}{at}{host.lower()}{slash}{path}"
 
 
-AMBIGUOUS = re.compile(r"%2e|%2f|%5c|\\", re.IGNORECASE)
+AMBIGUOUS = re.compile(r"%2e|%2f|%5c|%25|\\", re.IGNORECASE)
 """Parts of URLs that clients may resolve to other paths than they read."""
 
 
@@ -1254,18 +1254,18 @@ def _ambiguous(url: str) -> bool:
         url: URL.
 
     Returns:
-        Whether it has user information, dot segments in its path,
-        backslashes, or percent-encoded dots, slashes or backslashes.
+        Whether it has user information or dot segments in its path, or,
+        anywhere (also in its query), backslashes or percent-encoded
+        dots, slashes, backslashes or percent signs (double encoding).
     """
     if AMBIGUOUS.search(url):
         return True
     _, separator, rest = url.partition("://")
-    if not separator:
-        rest = url
-    rest = re.split(r"[?#]", rest, maxsplit=1)[0]
-    authority, _, path = rest.partition("/")
-    if separator and "@" in authority:
-        return True
+    path = re.split(r"[?#]", rest if separator else url, maxsplit=1)[0]
+    if separator:
+        authority, _, path = path.partition("/")
+        if "@" in authority:
+            return True
     return any(segment in (".", "..") for segment in path.split("/"))
 
 

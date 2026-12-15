@@ -42,6 +42,7 @@ from foca_plugins.tes.cache.tasks import (
     Tasks,
     TasksConfig,
     TasksParams,
+    _ambiguous,
     _normal,
     _parents,
     _prefixes,
@@ -2081,6 +2082,33 @@ def test_ambiguous_urls_never_match_immutable_urls(url: str) -> None:
     h = harness()
     annotations = submit(h, make_task(input_url=url), "t1", alice())
     assert annotations["request"]["reason"] == "input_without_identity"
+
+
+@pytest.mark.parametrize(
+    ("url", "ambiguous"),
+    [
+        ("https://h.example.org/a/b", False),
+        ("https://h.example.org/a/b?x=..&y=a@b", False),
+        ("https://h.example.org/a@b", False),
+        ("https://h.example.org/a/b#..", False),
+        ("a/b", False),
+        ("a/../b", True),
+        ("./b", True),
+        ("https://u@h.example.org/a", True),
+        ("https://h.example.org/a/..", True),
+        ("https://h.example.org/a?x=%2f", True),
+        ("https://h.example.org/a%252e%252e/b", True),
+        ("https://h.example.org/a%2E", True),
+    ],
+)
+def test_ambiguous_urls(url: str, ambiguous: bool) -> None:
+    """Which URLs may name another location than they read as.
+
+    Args:
+        url: URL.
+        ambiguous: Whether it is ambiguous.
+    """
+    assert _ambiguous(url) is ambiguous
 
 
 def test_dot_segments_in_queries_are_fine() -> None:

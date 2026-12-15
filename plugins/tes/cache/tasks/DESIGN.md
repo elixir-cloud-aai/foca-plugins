@@ -63,10 +63,10 @@ gives one, the task is not cached (fail closed). An input has one if:
 3. `probe_etags` is on and an `https` URL of a file answers a `HEAD`
    request with a strong `ETag`: URL and ETag (the `ETag` of a directory
    URL says nothing about the files below it);
-4. `lineage` is on (off by default) and the input is a file at a URL that is an output of
-   an earlier task of the same owner that went through the plugin: the key
-   of that task and the output's path (provenance-based identity, as in
-   Galaxy's job cache). This is what makes caches of whole workflows work:
+4. `lineage` is on (off by default) and the input is a file at a URL
+   that is an output of an earlier task of the same owner that went
+   through the plugin: the key of that task and the output's path
+   (provenance-based identity, as in Galaxy's job cache). This is what makes caches of whole workflows work:
    the outputs of a cached step have the identity of the step that made
    them, wherever they were copied to.
 
@@ -343,34 +343,18 @@ content identity (e.g., a work directory per run) need `immutable_urls`,
 
 ## Trust assumptions
 
-What the plugin can't verify, and so trusts, stated plainly:
+Identity comes from content the plugin checks (inline content, image
+digests) or from an operator's explicit trust (`immutable_urls`,
+`probe_etags`, `lineage`, `unique_output_urls`, `require_image_digest`
+off); everything else fails closed. What each of these still trusts is
+listed once, in the README ("Trust assumptions"), for the operators who
+choose them.
 
-- **Images**: by default, that the backend's container runtime checks
-  digests. With `require_image_digest` off, that tags other than
-  `mutable_image_tags` never move.
-- **`immutable_urls`**: that the content behind a matching URL never
-  changes and is the same at every backend (`s3://bucket/key` names an
-  object of each backend's own storage).
-- **`ETag`s**: that a server's strong `ETag` changes whenever the content
-  does; that the gateway's `HEAD` request sees what the backend downloads
-  (no content negotiation, no credentials that change the answer); and
-  that the content didn't change between the earlier task's probe and its
-  backend's download and then back.
-- **Lineage**: that nothing but tasks through the gateway writes the URLs
-  that tasks write, and none of the "Remaining gaps" above happens.
-- **`unique_output_urls`**: that every task writes URLs of its own, and
-  nothing rewrites them.
-- **Determinism**: that a task's outputs depend only on what its key
-  holds. Tasks that read the network, the clock or random sources are
-  cached as if they didn't.
-- **The gateway**: that its `GET /tasks/{id}` answers only for the
-  caller's own tasks, with their true state and outputs.
-
-Checksums of inputs and outputs (a TES specification change) would replace
-the `ETag`, lineage and `unique_output_urls` assumptions with checks; a
-task-finished event of the gateway
-([proTES#594](https://github.com/elixir-cloud-aai/proTES/issues/594)) narrows lineage's gaps
-(see "Learning outcomes").
+Checksums of inputs and outputs (a TES specification change) would
+replace the `ETag`, lineage and `unique_output_urls` assumptions with
+checks. A task-finished event of the gateway
+([proTES#594](https://github.com/elixir-cloud-aai/proTES/issues/594))
+narrows lineage's gaps (see "Learning outcomes").
 
 ## Not in this version
 

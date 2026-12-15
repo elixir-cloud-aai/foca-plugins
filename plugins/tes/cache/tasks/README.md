@@ -47,8 +47,9 @@ The design, its limits and how to show the savings are in
    Inputs are identified by:
    - inline `content`: its SHA-256;
    - a URL that matches a pattern of `immutable_urls`: the URL (never
-     URLs with dot segments, backslashes, percent-encoded dots, slashes
-     or backslashes, or user information);
+     URLs with dot segments in their path, user information, or,
+     anywhere, backslashes or percent-encoded dots, slashes, backslashes
+     or percent signs);
    - **lineage** (files only; `lineage`, off by default): an output URL
      of an earlier task of the same owner through the plugin that is
      `COMPLETE` (read
@@ -203,8 +204,8 @@ trusted:
 - **Copy time**: an earlier output rewritten after the lookup checked it,
   while the copy task waits or runs, is copied as it is then; with
   `lineage`, a later lookup no longer reuses that copy.
-
-See "Trust assumptions" in [`DESIGN.md`](DESIGN.md).
+- **The gateway**: that its `GET /tasks/{id}` answers only for the
+  caller's own tasks, with their true state and outputs.
 
 ### Limits
 
@@ -227,10 +228,11 @@ See "Trust assumptions" in [`DESIGN.md`](DESIGN.md).
   `lineage` or `unique_output_urls`, which are trust assumptions of the
   operator (below), so both are off by default and the plugin only
   records tasks until the operator turns one on.
-- **Lineage** compares URLs as strings, with lowercase scheme and
-  host and without fragments of `http` and `https` URLs (two other
-  spellings of one location are two URLs). A URL that two tasks wrote at overlapping
-  times, or that another owner or a skipped caller wrote, has no lineage
+- **Lineage** compares URLs as strings, with lowercase scheme and host
+  and without fragments of `http` and `https` URLs (two other spellings
+  of one location are two URLs). A URL that two tasks wrote at
+  overlapping times, or that another owner or a skipped caller wrote,
+  has no lineage
   until its record expires (`cache_ttl` after its last write). Remaining
   gaps: an output URL rewritten while a copy task copies it; a writer
   whose record couldn't be stored, or whose `response` step failed, and
@@ -323,7 +325,7 @@ fails. Pin `copy_image` by digest in production.
 | `entry_tasks` | integer | `2` | Tasks kept per key (1 to 8), and so the most `GET` requests to the gateway per lookup |
 | `max_outputs` | integer | `64` | Most outputs of a cached task (1 to 1024); tasks with more reset all lineage |
 | `max_inputs` | integer | `64` | Most inputs of a cached task (1 to 1024) |
-| `immutable_urls` | list of regular expressions | `[]` | Input URLs whose content never changes, as the operator vouches (whole match; never URLs with dot segments, backslashes, percent-encoded dots, slashes or backslashes, or user information) |
+| `immutable_urls` | list of regular expressions | `[]` | Input URLs whose content never changes, as the operator vouches (whole match; never URLs with dot segments in their path, user information, backslashes, or percent-encoded dots, slashes, backslashes or percent signs) |
 | `probe_etags` | boolean | `false` | Identify `https` file inputs by a strong `ETag` (`HEAD` request) |
 | `lineage` | boolean | `false` | Identify inputs by the earlier tasks that wrote them, and check at hits that earlier outputs weren't rewritten; turn it on only if nothing but tasks through the gateway writes the URLs that tasks write (see [Trust assumptions](#trust-assumptions)) |
 | `unique_output_urls` | boolean | `false` | Assert that every task writes output URLs of its own, which nothing rewrites: allows hits without `lineage` |
