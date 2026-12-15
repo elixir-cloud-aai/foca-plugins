@@ -47,6 +47,7 @@ from .live import (
     LiveIntensities,
     Zone,
     normalize_zone,
+    refuse_bool,
 )
 
 __all__ = [
@@ -100,25 +101,6 @@ SystemRandom = random.SystemRandom
 can replace it here without patching the `random` module)."""
 
 
-def _refuse_bool(value: object) -> object:
-    """Refuse booleans where numbers are expected.
-
-    Pydantic would read `true` as 1 and `false` as 0; integers stay valid.
-
-    Args:
-        value: Value of a numeric setting, before validation.
-
-    Returns:
-        The value, unchanged.
-
-    Raises:
-        ValueError: The value is a boolean.
-    """
-    if isinstance(value, bool):
-        raise ValueError("Input should be a number, not a boolean")
-    return value
-
-
 class CarbonConfig(BaseModel):
     """Admin settings of a carbon routing plugin.
 
@@ -152,7 +134,7 @@ class CarbonConfig(BaseModel):
 
     @field_validator("pue", "power_per_core", "power_per_gb", mode="before")
     @classmethod
-    def _refuse_bools(cls, value: object) -> object:
+    def refuse_bools(cls, value: object) -> object:
         """Refuse booleans as numbers.
 
         Args:
@@ -161,7 +143,7 @@ class CarbonConfig(BaseModel):
         Returns:
             The value, unchanged.
         """
-        return _refuse_bool(value)
+        return refuse_bool(value)
 
     @field_validator("intensities", mode="before")
     @classmethod
@@ -186,7 +168,7 @@ class CarbonConfig(BaseModel):
             key = normalize_zone(zone) if isinstance(zone, str) else zone
             if key in normalized:
                 raise ValueError(f"Zone {zone!r} is listed twice")
-            normalized[key] = _refuse_bool(intensity)
+            normalized[key] = refuse_bool(intensity)
         return normalized
 
 
@@ -212,7 +194,7 @@ class CarbonParams(BaseModel):
 
     @field_validator("cores", "memory_gb", "tolerance", mode="before")
     @classmethod
-    def _refuse_bools(cls, value: object) -> object:
+    def refuse_bools(cls, value: object) -> object:
         """Refuse booleans as numbers.
 
         Args:
@@ -221,7 +203,7 @@ class CarbonParams(BaseModel):
         Returns:
             The value, unchanged.
         """
-        return _refuse_bool(value)
+        return refuse_bool(value)
 
 
 @dataclass(frozen=True)
@@ -525,7 +507,8 @@ class CarbonRouting(Plugin[CarbonConfig, CarbonParams]):
     capabilities = frozenset({"routing-by-carbon-emissions"})
     # Listed in FOCA's plugin listing
     data_transfers = (
-        "Wattnet (api.wattnet.eu, auth.wattnet.eu): the grid zones whose"
+        "Wattnet (by default api.wattnet.eu and auth.wattnet.eu; the admin"
+        " may set other URLs): the grid zones whose"
         " carbon intensity is refreshed, with the operator's API credentials;"
         " no data of requests; only if the admin configures live intensities",
     )

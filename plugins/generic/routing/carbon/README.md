@@ -330,7 +330,7 @@ plugins:
 | `config.live.provider` | `wattnet` | `wattnet` | source of the values |
 | `config.live.zones` | list of 1 to 32 zones | (required) | zones to refresh, as in `carbon.zone` and with the provider's codes; compared without regard to case |
 | `config.live.refresh_interval` | number, 60 to 86400 | `900` | seconds between refreshes |
-| `config.live.max_age` | number, 7200 to 86400 | `10800` | seconds after the time of a value up to which it is used; at least 1.1 times `refresh_interval` plus 3600, as the newest data are about 1 hour old or more |
+| `config.live.max_age` | number, 7200 to 86400 | `10800` | seconds after the time of a value up to which it is used; at least 1.1 times `refresh_interval` plus 3600, plus `request_interval` per zone after the first, as the newest data are about 1 hour old or more |
 | `config.live.request_interval` | number, 0 to 60 | `1.0` | least seconds between two requests of a refresh |
 | `config.live.wattnet.scope` | `life-cycle` or `operational` | `life-cycle` | scope of Wattnet's carbon footprint |
 | `config.live.wattnet.client_id_env` | name of an environment variable | `WATTNET_CLIENT_ID` | variable with the client ID |

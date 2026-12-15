@@ -211,6 +211,15 @@ def test_live_config_defaults_and_normalizes() -> None:
         {"zones": ["FI"], "max_age": 7199},
         {"zones": ["FI"], "max_age": 86401},
         {"zones": ["FI"], "refresh_interval": 6600},
+        {
+            "zones": [f"Z{i}" for i in range(32)],
+            "request_interval": 60,
+            "max_age": 7200,
+            "refresh_interval": 1800,
+        },
+        {"zones": ["FI"], "request_interval": False},
+        {"zones": ["FI"], "refresh_interval": True},
+        {"zones": ["FI"], "wattnet": {"timeout": True}},
         {"zones": ["FI"], "provider": "other"},
         {"zones": ["FI"], "client_secret": SECRET},
         {"zones": ["FI"], "wattnet": {"api_url": "http://api.example.org"}},
@@ -434,6 +443,24 @@ def test_wattnet_needs_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
         ([TOKEN, response(429, retry_after="5")], "zone FI: HTTP 429", 5.0, True),
         ([TOKEN, response(429, retry_after="\u00b2")], "HTTP 429", None, True),
         ([TOKEN, response(429)], "zone FI: HTTP 429", None, True),
+        (
+            [TOKEN, response(429, retry_after="Tue, 15 Dec 2026 11:07:00 GMT")],
+            "HTTP 429",
+            120.0,
+            True,
+        ),
+        (
+            [TOKEN, response(503, retry_after="Tue, 15 Dec 2026 11:00:00 GMT")],
+            "HTTP 503",
+            0.0,
+            True,
+        ),
+        (
+            [TOKEN, response(503, retry_after="Tue, 15 Dec 2026 11:07:00")],
+            "HTTP 503",
+            120.0,
+            True,
+        ),
         ([TOKEN, response(401)], "zone FI: HTTP 401", None, True),
         ([TOKEN, response(503, retry_after="7")], "HTTP 503", 7.0, True),
         ([TOKEN, response(500)], "zone FI: HTTP 500", None, False),
@@ -462,13 +489,21 @@ def test_wattnet_errors(
 
 
 @pytest.mark.usefixtures("credentials")
-def test_wattnet_accepts_any_token_lifetime() -> None:
-    """A lifetime beyond what a float can hold is capped, not an error."""
-    wattnet, _ = provider(
-        response(body={"access_token": "tok", "expires_in": 10**400}),
+@pytest.mark.parametrize("lifetime", [10**400, float("nan"), float("inf"), -1])
+def test_wattnet_reuses_token_with_odd_lifetime(lifetime: float) -> None:
+    """Huge lifetimes are capped and invalid ones replaced: one token request.
+
+    Args:
+        lifetime: `expires_in` of the token.
+    """
+    wattnet, client = provider(
+        response(body={"access_token": "tok", "expires_in": lifetime}),
+        response(body=footprints()),
         response(body=footprints()),
     )
     assert wattnet.fetch("FI").intensity == 75.5
+    assert wattnet.fetch("FI").intensity == 75.5
+    assert [request[0] for request in client.requests] == ["POST", "GET", "GET"]
 
 
 def test_wattnet_default_client_is_guarded(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -728,22 +763,29 @@ def test_closed_cache_never_starts() -> None:
 def test_start_without_free_threads_is_tried_again(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """If no thread can start, routing goes on without live values.
+    """If no thread can start, the next try and warning come a minute later.
 
     Args:
         monkeypatch: Pytest fixture.
         caplog: Pytest fixture.
     """
+    now = [0.0]
+    tries: list[float] = []
 
     def fail(self: threading.Thread) -> None:
+        tries.append(now[0])
         raise RuntimeError("can't start new thread")
 
     intensities = cache(FakeProvider({"FI": Reading(1, T0, "fake")}), ["FI"])
     with monkeypatch.context() as patch:
+        patch.setattr(live.time, "monotonic", lambda: now[0])
         patch.setattr(threading.Thread, "start", fail)
-        intensities.start()
+        for now[0] in (0.0, 1.0, 59.0, 60.0):
+            intensities.start()
     assert intensities._thread is None
-    assert "can't start" in caplog.text
+    assert tries == [0.0, 60.0]
+    assert caplog.text.count("can't start") == 2
+    intensities._start_after = 0.0
     intensities.start()
     thread = intensities._thread
     assert thread is not None

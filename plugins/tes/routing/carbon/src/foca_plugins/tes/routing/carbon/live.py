@@ -21,6 +21,7 @@ Kubernetes Secret), never from the settings, and are never logged.
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
 import logging
 import os
 from pathlib import Path
@@ -98,6 +99,25 @@ def normalize_zone(zone: str) -> str:
         The zone, stripped and upper-cased.
     """
     return zone.strip().upper()
+
+
+def refuse_bool(value: object) -> object:
+    """Refuse booleans where numbers are expected.
+
+    Pydantic would read `true` as 1 and `false` as 0; integers stay valid.
+
+    Args:
+        value: Value of a numeric setting, before validation.
+
+    Returns:
+        The value, unchanged.
+
+    Raises:
+        ValueError: The value is a boolean.
+    """
+    if isinstance(value, bool):
+        raise ValueError("Input should be a number, not a boolean")
+    return value
 
 
 @dataclass(frozen=True)
@@ -203,6 +223,8 @@ class WattnetConfig(BaseModel):
     client_secret_file: str | None = Field(default=None, min_length=1)
     timeout: float = Field(default=10.0, gt=0, le=60)
 
+    _no_bool = field_validator("timeout", mode="before")(refuse_bool)
+
 
 class LiveConfig(BaseModel):
     """Settings of live carbon intensities.
@@ -216,8 +238,9 @@ class LiveConfig(BaseModel):
             data come in 15-minute steps).
         max_age: Seconds after the time that a value refers to up to which
             it is used; older values give way to the static ones. At
-            least 1.1 times `refresh_interval` plus 1 hour (`DATA_AGE`), so
-            that a value lasts until the next refresh.
+            least 1.1 times `refresh_interval` plus 1 hour (`DATA_AGE`) plus
+            `request_interval` per zone after the first, so that a value
+            lasts until the next refresh.
         request_interval: Least seconds between two requests of a refresh,
             to stay below the provider's rate limits.
         wattnet: Settings of the Wattnet provider.
@@ -231,6 +254,10 @@ class LiveConfig(BaseModel):
     max_age: float = Field(default=10800.0, ge=2 * DATA_AGE, le=86400)
     request_interval: float = Field(default=1.0, ge=0, le=60)
     wattnet: WattnetConfig = WattnetConfig()
+
+    _no_bool = field_validator(
+        "refresh_interval", "max_age", "request_interval", mode="before"
+    )(refuse_bool)
 
     @field_validator("zones", mode="before")
     @classmethod
@@ -266,9 +293,11 @@ class LiveConfig(BaseModel):
         Raises:
             ValueError: `max_age` is too short for `refresh_interval`.
         """
-        if self.max_age < self.refresh_interval * (1 + JITTER) + DATA_AGE:
+        sweep = (len(self.zones) - 1) * self.request_interval
+        least = self.refresh_interval * (1 + JITTER) + DATA_AGE + sweep
+        if self.max_age < least:
             raise ValueError(
-                "max_age must be at least 1.1 times refresh_interval plus 3600"
+                f"max_age must be at least {least:g} with these zones and intervals"
             )
         return self
 
@@ -296,20 +325,27 @@ def read_credential(env: str, file: str | None) -> str | None:
     return value.strip() or None
 
 
-def _retry_after(response: HttpResponse) -> float | None:
+def _retry_after(response: HttpResponse, now: float) -> float | None:
     """Get the seconds that a response asks to wait.
 
     Args:
         response: Response.
+        now: Current time (POSIX time), for HTTP dates.
 
     Returns:
-        Seconds of `Retry-After` (seconds only, not HTTP dates), at most
-        `MAX_RETRY_AFTER`, or `None`.
+        Seconds of `Retry-After` (a number or an HTTP date), from 0 to
+        `MAX_RETRY_AFTER`, or `None` if there is none or it is invalid.
     """
     text = response.headers.get("retry-after", "").strip()
-    if not (text.isascii() and text.isdigit()):
+    if text.isascii() and text.isdigit():
+        return min(float(text), MAX_RETRY_AFTER)
+    try:
+        at = parsedate_to_datetime(text)
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=UTC)  # HTTP dates are in GMT
+        return min(max(at.timestamp() - now, 0.0), MAX_RETRY_AFTER)
+    except (ValueError, OverflowError):
         return None
-    return min(float(text), MAX_RETRY_AFTER)
 
 
 def _parse_time(text: object) -> datetime | None:
@@ -485,7 +521,7 @@ class WattnetProvider:
         if response.status != 200:
             raise ProviderError(
                 f"Wattnet token request failed: HTTP {response.status}",
-                _retry_after(response),
+                _retry_after(response, self._wall_clock()),
                 stop=True,
             )
         body = _json(response, stop=True)
@@ -493,9 +529,13 @@ class WattnetProvider:
         lifetime = body.get("expires_in") if isinstance(body, dict) else None
         if not isinstance(token, str) or not token:
             raise ProviderError("Wattnet token response has no access token", stop=True)
-        if isinstance(lifetime, bool) or not isinstance(lifetime, int | float):
+        if (
+            isinstance(lifetime, bool)
+            or not isinstance(lifetime, int | float)
+            or not lifetime >= 0  # also NaN
+        ):
             lifetime = 300.0
-        lifetime = float(min(max(lifetime, 0.0), 86400.0))
+        lifetime = float(min(lifetime, 86400.0))
         self._token = token
         self._expires = self._clock() + max(lifetime - TOKEN_MARGIN, 0.0)
         return token
@@ -533,7 +573,7 @@ class WattnetProvider:
         if response.status != 200:
             raise ProviderError(
                 f"Wattnet footprints of zone {zone}: HTTP {response.status}",
-                _retry_after(response),
+                _retry_after(response, self._wall_clock()),
                 stop=response.status in (401, 429),
             )
         return parse_footprints(_json(response), zone, self.config.scope, end)
@@ -602,7 +642,8 @@ def _reset_after_fork() -> None:
         instance._reset()
 
 
-os.register_at_fork(after_in_child=_reset_after_fork)
+if hasattr(os, "register_at_fork"):  # pragma: no branch (not on Windows)
+    os.register_at_fork(after_in_child=_reset_after_fork)
 
 
 class LiveIntensities:
@@ -666,6 +707,7 @@ class LiveIntensities:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._start_after = 0.0  # monotonic time of the next try to start
 
     @classmethod
     def from_config(cls, config: LiveConfig) -> "LiveIntensities":
@@ -708,10 +750,14 @@ class LiveIntensities:
         """Start the refreshing thread of this process, unless it runs.
 
         Nothing happens after `close()`, also in processes forked later. If
-        no thread can be started, this is logged; the next call tries again.
+        no thread can be started, this is logged, and calls try again after
+        `BACKOFF_BASE` seconds.
         """
         with self._lock:
             if self._closed or (self._thread is not None and self._thread.is_alive()):
+                return
+            now = time.monotonic()
+            if now < self._start_after:
                 return
             thread = threading.Thread(
                 target=self._run,
@@ -723,6 +769,7 @@ class LiveIntensities:
                 thread.start()
             except RuntimeError as error:  # e.g., a limit on threads
                 logger.warning("Live carbon intensity: %s", error)
+                self._start_after = now + BACKOFF_BASE
                 return
             self._thread = thread
 
