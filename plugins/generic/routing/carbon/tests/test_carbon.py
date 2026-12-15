@@ -86,13 +86,17 @@ def test_plugin_class_is_valid(api: str) -> None:
 
 
 def test_plugin_class_describes_itself() -> None:
-    """The class routes only, describes itself, sends and stores nothing."""
+    """The class routes only, describes itself, stores nothing.
+
+    It sends nothing but grid zones to a live provider, if configured.
+    """
     assert Carbon.phases() == ("route",)
     title, description = Carbon.summary()
     assert title == "Route to the backends with the lowest estimated emissions first."
     assert description.startswith("Orders the candidate backends")
     assert Carbon.capabilities == frozenset({"routing-by-carbon-emissions"})
-    assert Carbon.data_transfers == ()
+    (transfer,) = Carbon.data_transfers
+    assert transfer.startswith("Wattnet")
     assert Carbon.data_stored == ()
 
 
