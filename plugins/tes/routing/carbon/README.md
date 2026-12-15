@@ -64,8 +64,12 @@ Annotations: `cores` and `memory_gb` (the workload compared),
 and `unrated` (backends with and without known carbon intensity),
 `invalid_labels` (backends with an invalid label) and `rates` (the
 estimated emissions in gCO2e per hour of the first 16 rated backends, in
-the new order). The order is in the provenance of each request
-(`route.candidates_out`), so the plugin doesn't record it again.
+the new order), and the estimates `chosen_rate_estimate` and
+`default_rate_estimate` (see [Savings against default
+routing](#savings-against-default-routing)); `rates` and the estimates are
+absent where the plugin raises `NotApplicable`. The order is in the
+provenance of each request (`route.candidates_out`), so the plugin doesn't
+record it again.
 
 The numbers are **estimates for ranking**, based on requested (not
 measured) resources and static, average values: they say which backend is
@@ -75,6 +79,76 @@ countries (e.g., hydro and nuclear versus coal), not the daily ones. The
 ranking ignores data transfers and queues: combine it with distance routing
 in a pipeline of your own, or keep `tolerance` above 0 and FOCA's failover
 to other backends.
+
+### Savings against default routing
+
+So that the emissions that carbon-aware routing avoids can be estimated
+from the tasks it routed, without a second run with the default routing,
+the plugin records two more annotations for each task it ranks (not for
+those it raises `NotApplicable` for). Both are **estimates** in gCO2e per
+hour of the task's workload, with the same model and values as the
+ranking (whatever carbon intensities the operator configured), rounded to
+3 decimals like `rates`:
+
+- `chosen_rate_estimate`: at the backend that the plugin ranks first;
+- `default_rate_estimate`: at the default backend; `null` if its carbon
+  intensity is unknown or one of its labels is invalid.
+
+The **default backend** is the first candidate that the plugin receives:
+the backend that the route phase would have tried first had the carbon
+step been left out. With the plugin in the first (or only) routing step,
+as in the preset [below](#a-preset-that-clients-choose), that is the first
+backend of the gateway's list (the first of `route.candidates_in` in the
+provenance that isn't at the gateway's own URL, which FOCA removes before
+routing). For configured backends, that is the backend that FOCA's
+`foca.routing.ordered` tries first; backends discovered in a service
+registry, though, come in the registry's order, which
+`foca.routing.ordered` shuffles. If the gateway's default pipeline routes
+otherwise (for example at random), or the list holds discovered backends,
+put the default routing in a step of its own before the carbon step: the
+steps of a phase run in turn, each on the order of the one before, so the
+backend that the earlier step put first is the default backend. The
+provenance doesn't record the order between two steps
+(`route.candidates_in` is the order before the whole phase), so read the
+estimate from `default_rate_estimate`, not from `rates`:
+
+```yaml
+plugins:
+  presets:
+    green:
+      - id: default-order  # the default pipeline's routing
+        alternatives:
+          - plugin: generic.routing.random
+      - id: route
+        alternatives:
+          - plugin: tes.routing.carbon
+            params: {tolerance: 0.1}
+          - plugin: foca.routing.ordered
+```
+
+The route step only orders the candidates: the gateway forwards the task
+to the first that accepts it. A consumer (for example, the gateway's usage
+reports) estimates the savings of a task as `default_rate_estimate` minus
+the estimate at the backend the task went to, times the hours it ran:
+
+- If it went to the backend ranked first, that estimate is
+  `chosen_rate_estimate`.
+- Otherwise (failover), it is the element of `rates` at the backend's
+  position in `route.candidates_out` (in the provenance, the backend of
+  the accepted attempt in `attempts`). It is unknown if the backend is not among the first 16
+  rated ones (unrated backends follow the rated ones).
+- The savings of a task are unknown if `default_rate_estimate` is `null`,
+  if a later routing step may have reordered the candidates (known from
+  the pipeline configuration), or if the client chose backends
+  (`selection`), which may filter or reorder them. Count such tasks rather
+  than adding them as 0.
+
+Summed over all tasks routed with the plugin (for example, those with
+the `green` preset), these differences give an estimate of the emissions
+avoided against the default routing. Like the ranking, they rest on
+requested resources and static average values: they show the effect of the
+routing under those values, not measured emissions. The plugin records
+numbers only, no backend names.
 
 ## Labels of backends
 

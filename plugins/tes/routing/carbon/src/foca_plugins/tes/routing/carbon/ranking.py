@@ -18,6 +18,11 @@ every backend, so the ranking uses the emissions per hour. The values per
 backend come from its labels in the backend list (public in the gateway's
 service info) and from the admin settings: static values, e.g., yearly
 averages per country, never live data from third parties.
+
+For an estimate of the savings without a second run, the ranking also
+records the estimated emissions per hour at the backend that it ranks
+first and at the first candidate it was given (the "default backend": the
+backend that the route phase would have tried first without this step).
 """
 
 from collections.abc import Mapping, Sequence
@@ -350,6 +355,12 @@ def rank(
     shuffled; ties otherwise keep the candidates' order. Backends with
     unknown intensity or invalid labels follow, in their order.
 
+    Records the estimated emissions per hour at the backend ranked first
+    (`chosen_rate_estimate`) and at the first candidate, the default
+    backend (`default_rate_estimate`, `None` if its carbon intensity is
+    unknown or a label of it is invalid), so that sums over requests give
+    an estimate of the savings against the order of the candidates.
+
     Args:
         candidates: Candidate backends, in order.
         config: Admin settings.
@@ -366,7 +377,8 @@ def rank(
     rated: list[tuple[float, Backend]] = []
     unrated: list[Backend] = []
     invalid = 0
-    for backend in candidates:
+    default_rate: float | None = None
+    for position, backend in enumerate(candidates):
         try:
             found = factors(backend, config)
         except InvalidLabel as error:
@@ -376,7 +388,10 @@ def rank(
         if found is None:
             unrated.append(backend)
         else:
-            rated.append((found.rate(workload), backend))
+            rate = found.rate(workload)
+            rated.append((rate, backend))
+            if position == 0:
+                default_rate = rate
     ctx.record("cores", workload.cores)
     ctx.record("memory_gb", workload.memory_gb)
     ctx.record("from_request", workload.from_request)
@@ -387,8 +402,25 @@ def rank(
         raise NotApplicable("No candidate has a known carbon intensity")
     rated.sort(key=lambda item: item[0])
     ordered = _spread(rated, tolerance)
-    ctx.record("rates", [round(rate, 3) for rate, _ in ordered[:MAX_RATES]])
+    ctx.record("rates", [_round(rate) for rate, _ in ordered[:MAX_RATES]])
+    ctx.record(
+        "default_rate_estimate", None if default_rate is None else _round(default_rate)
+    )
+    ctx.record("chosen_rate_estimate", _round(ordered[0][0]))
     return [backend for _, backend in ordered] + unrated
+
+
+def _round(rate: float) -> float:
+    """Round an estimate of emissions for the annotations.
+
+    Args:
+        rate: Emissions, in gCO2e per hour.
+
+    Returns:
+        The emissions, rounded to 3 decimals (mg per hour), the same for
+        every annotation, so that equal estimates compare equal.
+    """
+    return round(rate, 3)
 
 
 def _spread(
