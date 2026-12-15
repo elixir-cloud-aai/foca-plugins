@@ -251,7 +251,7 @@ def test_read_credential_from_file(
     with caplog.at_level(logging.WARNING):
         assert read_credential("MY_SECRET", str(path)) is None
         assert read_credential("MY_SECRET", str(tmp_path / "missing")) is None
-    assert "can't be read" in caplog.text
+    assert "Can't read" in caplog.text
 
 
 # Parsing

@@ -246,9 +246,8 @@ def read_credential(env: str, file: str | None) -> str | None:
         try:
             value = Path(file).read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as error:
-            logger.warning(
-                "Credential file %r can't be read: %s", file, type(error).__name__
-            )
+            # the path and the type of the error only, never the content
+            logger.warning("Can't read %r: %s", file, type(error).__name__)
             return None
     else:
         value = os.environ.get(env, "")
