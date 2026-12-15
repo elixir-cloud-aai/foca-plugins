@@ -20,4 +20,4 @@ docs).
   ambiguous URLs never match `immutable_urls`, and tasks (copies included) are
   not reused once a file that they read by lineage was rewritten, or may have
   been by a task whose backend didn't answer; the remaining trust assumptions
-  are documented (#107, #112, #123, #124, #125, #128, #130, #131).
+  are documented (#107, #112, #123, #124, #125, #128, #130, #131, #132).
