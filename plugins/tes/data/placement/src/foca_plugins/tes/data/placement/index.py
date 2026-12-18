@@ -487,6 +487,22 @@ class LocationIndex:
         self._cache: dict[str, tuple[str, bool] | None] = {}
         self.stale = 0
 
+    def within_budget(self, writes: int, limit: int) -> bool:
+        """Check, without taking them, whether the owner's budget allows writes.
+
+        Args:
+            writes: Number of entries to be written.
+            limit: Most entries per window.
+
+        Returns:
+            Whether the budget of the current window has room for them.
+
+        Raises:
+            StoreError: The store failed.
+        """
+        taken = self.store.get(self.store.key_for(WRITES_KEY, *self.owner), 0)
+        return isinstance(taken, int) and taken + writes <= limit
+
     def reserve(self, writes: int, limit: int, window: float) -> bool:
         """Take writes from the owner's budget of the current window.
 
@@ -727,29 +743,32 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
                 ctx.record("inputs_at_other_nodes", counts["remote"])
         if index is not None and index.stale:
             ctx.record("stale_entries", index.stale)
-        # last, so that no failure of this call follows the reservation
-        # (the engine keeps `ctx.state` only if the call succeeds)
-        if written and index is not None and not ctx.state.get("reserved"):
-            if not index.reserve(
-                len(written),
-                self.settings.max_writes_per_owner,
-                self.settings.budget_window,
-            ):
-                raise Rejected(
-                    "The caller's budget of location index entries is used up"
-                    f" ({self.settings.max_writes_per_owner} per"
-                    f" {self.settings.budget_window:g} seconds)",
-                    status=422,
-                )
-            ctx.state["reserved"] = True
+        # only checked here: the budget is taken in `response`, by the
+        # accepted attempt, so that tasks that a later step rejects, or that
+        # no backend accepts, take none of it
+        if (
+            written
+            and index is not None
+            and not index.within_budget(
+                len(written), self.settings.max_writes_per_owner
+            )
+        ):
+            raise Rejected(
+                "The caller's budget of location index entries is used up"
+                f" ({self.settings.max_writes_per_owner} per"
+                f" {self.settings.budget_window:g} seconds)",
+                status=422,
+            )
         if written:
             ctx.state["written"] = [list(entry) for entry in written]
 
     def on_response(self, response: BackendResponse, ctx: Context) -> None:
-        """Record the outputs at Nodes of the accepted request.
+        """Take the outputs from the owner's budget, and record them.
 
         Store errors are recorded (annotation `store_error`), not raised:
-        the backend has accepted the request.
+        the backend has accepted the request. Outputs beyond the budget
+        (of tasks that passed the check in `forward` together) aren't
+        recorded (annotation `budget_exceeded`).
 
         Args:
             response: Response to the client (left unchanged).
@@ -763,6 +782,16 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
             return
         recorded = 0
         try:
+            # taken here, by the accepted attempt only (checked in `forward`;
+            # tasks of one owner that passed the check together may exceed it)
+            if not index.reserve(
+                len(written),
+                self.settings.max_writes_per_owner,
+                self.settings.budget_window,
+            ):
+                ctx.record("budget_exceeded", True)
+                ctx.record("outputs_unrecorded", len(written))
+                return
             for node, path, directory in written:
                 index.record(path, node, directory)
                 recorded += 1

@@ -62,17 +62,18 @@ class DictStore:
         """
         return "|".join(parts)
 
-    def get(self, key: str) -> Any:
+    def get(self, key: str, default: Any = None) -> Any:
         """Get an entry.
 
         Args:
             key: Key.
+            default: Value if there's no entry.
 
         Returns:
-            Entry, or `None`.
+            Entry, or `default`.
         """
         self.reads.append(key)
-        return self.entries.get(key)
+        return self.entries.get(key, default)
 
     def increment(
         self, key: str, by: int = 1, *, ttl: float | None = None, limit: int = 0
@@ -340,6 +341,18 @@ def test_index_reserves_writes() -> None:
     assert store.ttls == [86_400, 86_400]  # the window, not the entries' ttl
 
 
+def test_index_checks_budget_without_taking_it() -> None:
+    """The check reads the owner's budget and leaves it as it was."""
+    store = DictStore()
+    index = LocationIndex(store, OWNER, ["fi"])  # type: ignore[arg-type]
+    assert index.within_budget(3, 3)
+    assert not index.within_budget(4, 3)
+    assert index.reserve(2, 3, 86_400)
+    assert index.within_budget(1, 3)
+    assert not index.within_budget(2, 3)
+    assert store.entries["writes|iss|user|alice|"] == 2
+
+
 def test_index_records_and_finds_nodes() -> None:
     """Recorded paths, and paths in recorded directories, are found."""
     store = DictStore()
@@ -419,11 +432,12 @@ def test_store_errors_propagate_from_index() -> None:
     class Failing(DictStore):
         """Store whose reads fail."""
 
-        def get(self, key: str) -> Any:
+        def get(self, key: str, default: Any = None) -> Any:
             """Fail.
 
             Args:
                 key: Key.
+                default: Value if there's no entry.
 
             Raises:
                 StoreError: Always.

@@ -51,9 +51,10 @@ logical URL maps to the same path below each Node's prefix:
    it (writing outputs to the executing Node's storage is
    [foca-plugins#115](https://github.com/elixir-cloud-aai/foca-plugins/issues/115));
    if it has more than `max_urls` logical inputs, or more than `max_urls`
-   outputs at Nodes; or if its outputs at Nodes exceed the caller's write
-   budget (`max_writes_per_owner` entries per `budget_window`, taken once
-   per task, and only from tasks that pass all other checks).
+   outputs at Nodes; or if its outputs at Nodes exceed what is left of
+   the caller's write budget (`max_writes_per_owner` entries per
+   `budget_window`). This step only checks the budget; `response` takes
+   it.
 3. Rewrites the URL of each **logical input** (`inputs[].url` below the
    logical prefix) to the physical URL at the Node that holds the object:
    the Node of the input's entry in the caller's index, else of the
@@ -66,9 +67,14 @@ logical URL maps to the same path below each Node's prefix:
 4. Notes the **outputs at Nodes**: outputs (`outputs[].url`) below a
    Node's physical prefix, with that Node and their logical path.
 
-`response` (the attempt that the backend accepted): records each noted
-output in the caller's index, under its logical path, with the Node whose
-storage it was written to. A later write of the same path wins.
+`response` (the attempt that the backend accepted): takes the noted
+outputs from the caller's write budget, then records each of them in the
+caller's index, under its logical path, with the Node whose storage it was
+written to. A later write of the same path wins. Only accepted tasks take
+budget, once each: tasks that `forward` or a later step rejects, failed
+attempts and tasks that no backend accepts take none. Tasks of one caller
+that pass the check in `forward` at the same time may together exceed the
+budget; the outputs of those beyond it aren't recorded (`budget_exceeded`).
 
 The task that the gateway stores and returns to the client keeps its
 logical URLs: `forward` changes only the backend's copy. No logical URL
@@ -82,7 +88,7 @@ Annotations (counts only): `inputs_from_index` and `inputs_at_default_node`
 `inputs_at_other_nodes` (logical inputs at another Node than the
 backend's, if the backend has the `node_label` label), `stale_entries`
 (entries of Nodes no longer configured, ignored), `outputs_recorded`,
-`outputs_unrecorded` and `store_error`.
+`outputs_unrecorded`, `budget_exceeded` and `store_error`.
 
 ## Configuration
 
@@ -142,9 +148,8 @@ Entries live for `ttl`, so one owner can keep up to `max_writes_per_owner`
 that use their full budget fill 16 MiB. Size `max_namespace_size`,
 `ttl` and the budget for the number of owners you expect. When the
 namespace is full, outputs of accepted tasks aren't recorded
-(`store_error`), and their readers go to the default Node; owners without
-a budget counter in the current window can't submit tasks with outputs at
-Nodes (the request fails with the store error) until entries expire.
+(`store_error`), and their readers go to the default Node, until entries
+expire.
 
 ## Data stored
 
@@ -208,9 +213,10 @@ object may leave its Node).
   enclosing directories, cached per request); paths deeper than 32 levels
   below the prefix are looked up by their 32 nearest levels.
 - **Write budget lockout:** an owner that has used its budget can't
-  submit tasks with outputs at Nodes until its `budget_window` ends;
-  tasks that this plugin rejects take none of it, but tasks that a later
-  step rejects, or that no backend accepts, do.
+  submit tasks with outputs at Nodes until its `budget_window` ends.
+  Tasks of one owner submitted at the same time can pass the check
+  together; those beyond the budget run, but their outputs aren't
+  recorded (`budget_exceeded`).
 - **Paths:** logical inputs and outputs whose paths hold `%`,
   whitespace, `?`, `#`, backslashes or dot segments are
   rejected (`400`), even if the storage would accept them.

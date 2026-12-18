@@ -16,7 +16,7 @@ from foca.plugins import Backend, Context, Principal, Rejected, StoreError
 from foca.plugins.base import check_plugin_class
 from foca.plugins.config import PluginsConfig
 from foca.plugins.engine import PluginHost
-from foca.plugins.errors import PipelineRejected
+from foca.plugins.errors import NoBackendAvailable, PipelineRejected
 from foca.plugins.testing import (
     PluginHarness,
     check_plugin_contract,
@@ -523,6 +523,49 @@ def test_rejected_tasks_take_no_budget() -> None:
         h.run_forward(fi(), make_inbound(task), ALICE)
     submit(h, fi(), make_task(outputs=["s3://fi-work/a"]))
     assert h.executions[-1].annotations == {"outputs_recorded": 1}
+
+
+def test_unaccepted_tasks_take_no_budget(host: PluginHost) -> None:
+    """Tasks that pass the plugin but no backend accepts take no budget.
+
+    Args:
+        host: Plugin host.
+    """
+    task = make_task(outputs=["s3://fi-work/a"])
+    run = host.start(make_inbound(task), ALICE, request_id="r1")
+    run.request()
+    with pytest.raises(NoBackendAvailable):
+        for attempt in run.attempts([fi(), cz()]):
+            attempt.failed("refused")
+    store = host.store(PLUGIN_ID)
+    key = store.key_for("writes", "https://issuer.example.org", "user", "alice", "")
+    assert store.get(key) is None
+
+
+def test_budget_is_checked_again_at_acceptance() -> None:
+    """Tasks that passed the check together record only within the budget."""
+    conf = PluginsConfig.model_validate(
+        {
+            "available": {PLUGIN_ID: {"config": CONFIG | {"max_writes_per_owner": 1}}},
+            "pipeline": [{"id": "placement", "alternatives": [{"plugin": PLUGIN_ID}]}],
+        }
+    )
+    host = PluginHost(conf, api="tes")
+    try:
+        attempts = []
+        for number, name in enumerate(["a", "b"]):
+            task = make_task(outputs=[f"s3://fi-work/{name}"])
+            run = host.start(make_inbound(task), ALICE, request_id=f"r{number}")
+            run.request()
+            attempts.append((run, next(run.attempts([fi()]))))
+        for number, (_, attempt) in enumerate(attempts):
+            attempt.succeeded(make_response(), remote_id=f"remote-{number}")
+        assert [run.executions[-1].annotations for run, _ in attempts] == [
+            {"outputs_recorded": 1},
+            {"budget_exceeded": True, "outputs_unrecorded": 1},
+        ]
+    finally:
+        host.close()
 
 
 def test_store_off_keeps_index_per_process() -> None:
