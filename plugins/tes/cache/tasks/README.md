@@ -445,6 +445,84 @@ into `plugins.client_pipelines.prepend`, which doesn't count.
   task with outputs is accepted, so removing a location and adding it
   again with no task in between changes nothing.
 
+## Hash step
+
+The plugin comes with a small program for TES executors, the **hash
+step**, and its image
+(`docker.io/elixircloud/foca-plugin-tes-cache-tasks-hashstep:<version>`,
+from [`image/Dockerfile`](image/Dockerfile)). It is meant to run as a
+task's first executor, after the TES service downloaded the inputs and
+before the user's command, so that the TES service, not the gateway,
+reads the files and tells the gateway only one hash of all of them. The
+plugin doesn't add it to tasks yet: this release ships the step and its
+image only.
+
+The step (`hashstep.py`, `tes-cache-hash` in the image) reads a request
+file, by default `/.tes-cache/request.json`:
+
+```json
+{"version": 1, "nonce": "c2f1", "max_bytes": 10737418240,
+ "max_entries": 100000,
+ "inputs": [{"path": "/data/a.txt", "type": "FILE"},
+            {"path": "/data/ref", "type": "DIRECTORY"}]}
+```
+
+The nonce is 1 to 64 characters of `A-Z`, `a-z`, `0-9`, `_` and `-`; the
+paths are absolute container paths; `max_entries` (default 100000, at
+most 1000000) limits the files and directories hashed, `max_bytes` their
+total size.
+
+It hashes each input as the user's command sees it: a file by its content
+(links followed), a directory by every file and directory below it. The
+combined hash is the SHA-256 of `TESCACHE1` and a null byte, followed by
+each file and directory sorted by path: its kind (`F` or `D`), the length
+of its path (8 bytes, big-endian), the path, and for files the SHA-256 of
+the content. It prints exactly one line, of fewer than 300 bytes, and
+always exits with 0, so that it never fails a task:
+
+```text
+TESCACHE1 c2f1 in=<64 hexadecimal digits> stop=0
+TESCACHE1 c2f1 skip=<reason>
+```
+
+| Reason | When |
+| --- | --- |
+| `request` | the request file is missing, not a regular file (it is opened without blocking), larger than 16 MiB or invalid (the nonce is `-` if it has no valid one) |
+| `missing` | an input doesn't exist |
+| `type` | an input isn't of its declared type, or a directory holds something that is neither a file nor a directory (for example, a named pipe) |
+| `link` | a directory holds a link to a directory, or to anything outside it |
+| `size` | the inputs together are larger than `max_bytes` (checked before anything is read) |
+| `count` | the inputs hold more than `max_entries` files and directories |
+| `changed` | a file or directory changed between listing and reading: another size, no longer a regular file or directory, or another one (device and inode), or a file's size or times changed between listing and the end of reading (so a `chmod`, a rename or a new hard link of an input in that time skips too) (files, and directories below an input, are opened without following a link at their path, files also without blocking, and read up to their listed size) |
+| `unreadable` | an input can't be read |
+| `error` | an unexpected error |
+
+The image runs the step in Python's isolated mode (`python3 -I -S`), as a
+user that isn't root (any user works). Hashing uses OpenSSL's SHA-256
+through Python's `hashlib`.
+
+**Limits.** TES mounts a task's inputs, outputs and volumes into every
+executor, the hash step's too. A path at or below `/.tes-cache`, `/usr`,
+`/lib`, `/lib64`, `/bin`, `/sbin` or `/etc` could replace the request file,
+the step, the interpreter or its libraries, and so change the line: tasks
+with such paths must not get the step. The hash covers paths and
+contents, not file modes or owners. The step assumes that nothing else
+writes to the inputs while it runs or before the user's command starts
+(TES runs a task's executors one after the other, after the inputs were
+downloaded): the `changed` checks catch the changes that it can see, not
+every change. The step has no time limit of its own: `max_bytes` and
+`max_entries` (which counts a directory listed by several inputs each
+time, at most 1000000) bound its work. The step's memory grows with the
+entries and the length of their paths (about 1.5 KiB per entry with paths
+of 500 bytes, about 150 MiB at the default of 100000, measured as the
+step's peak resident memory; more with longer paths): it runs with the
+task's memory, so a gateway that adds it chooses `max_entries` to fit
+the task's RAM, as the step can't stop the task from being killed when
+it runs out. A gateway that adds the step may also set a time limit for
+its executor where the TES service has one. Where it has none,
+a file system that stops answering stalls the step as it would stall the
+user's command on the same files.
+
 ## Data transfers
 
 None by default. With `probe_etags`, the plugin sends `HEAD` requests to
@@ -501,7 +579,14 @@ uv run coverage report
 ```
 
 The tests use FOCA's plugin test kit (a fake HTTP client and an in-memory
-store) and need no network.
+store) and need no network. The smoke test of the hash step image needs
+Docker:
+
+```bash
+docker build -f plugins/tes/cache/tasks/image/Dockerfile \
+  -t foca-plugin-tes-cache-tasks-hashstep:dev plugins/tes/cache/tasks
+plugins/tes/cache/tasks/image/smoke.sh foca-plugin-tes-cache-tasks-hashstep:dev
+```
 
 ## Changelog
 
