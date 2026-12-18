@@ -85,6 +85,7 @@ def test_hashes() -> None:
     [
         "quay.io/org/tool:1.2",
         "tool@sha256:" + "0" * 64,
+        "tool:1.2@sha512:" + "f" * 128,
         "host:5000/org/tool:1.2",
     ],
 )
@@ -106,6 +107,10 @@ def test_immutable_images_are_accepted(image: str) -> None:
         ("tool:latest", False, "mutable_image_tag"),
         ("host:5000/org/tool", False, "mutable_image_tag"),
         ("tool:1.2", True, "image_without_digest"),
+        ("tool:latest@x", False, "invalid_image_digest"),
+        ("tool@sha256:" + "0" * 63, True, "invalid_image_digest"),
+        ("tool@sha256:" + "A" * 64, True, "invalid_image_digest"),
+        ("@sha256:" + "0" * 64, True, "invalid_image_digest"),
     ],
 )
 def test_mutable_images_are_refused(

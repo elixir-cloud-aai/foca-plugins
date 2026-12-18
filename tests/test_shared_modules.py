@@ -15,6 +15,7 @@ from scripts.packages import ROOT
 
 SHARED = {
     "attach.py": "plugins/wes/workflow/*/src/foca_plugins/wes/workflow/*",
+    "live.py": "plugins/*/routing/carbon/src/foca_plugins/*/routing/carbon",
     "ranking.py": "plugins/*/routing/carbon/src/foca_plugins/*/routing/carbon",
 }
 """Shared modules (file names) and the pattern of the packages with a copy;
@@ -22,6 +23,10 @@ every module of that name in those packages is a copy."""
 
 
 SHARED_TESTS = {
+    "test_live.py": (
+        "plugins/*/routing/carbon/tests",
+        r"foca_plugins\.[a-z0-9_]+\.routing\.carbon",
+    ),
     "test_ranking.py": (
         "plugins/*/routing/carbon/tests",
         r"foca_plugins\.[a-z0-9_]+\.routing\.carbon",

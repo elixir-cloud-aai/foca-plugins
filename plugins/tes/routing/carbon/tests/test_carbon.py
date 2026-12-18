@@ -76,7 +76,10 @@ def test_plugin_class_is_valid_for_tes_only() -> None:
 
 
 def test_plugin_class_describes_itself() -> None:
-    """The class routes only, describes itself, sends and stores nothing."""
+    """The class routes only, describes itself, stores nothing.
+
+    It sends nothing but grid zones to a live provider, if configured.
+    """
     assert Carbon.phases() == ("route",)
     title, description = Carbon.summary()
     assert title == (
@@ -84,7 +87,8 @@ def test_plugin_class_describes_itself() -> None:
     )
     assert description.startswith("Orders the candidate TES backends")
     assert Carbon.capabilities == frozenset({"routing-by-carbon-emissions"})
-    assert Carbon.data_transfers == ()
+    (transfer,) = Carbon.data_transfers
+    assert transfer.startswith("Wattnet")
     assert Carbon.data_stored == ()
 
 
@@ -309,5 +313,65 @@ def test_pipeline_runs_plugin() -> None:
         routed = run.route(BACKENDS)
         assert [b.id for b in routed] == ["fi", "cz", "unknown"]
         assert [(e.plugin, e.outcome) for e in run.executions] == [(PLUGIN_ID, "ok")]
+        # the default backend is the first candidate in, here "cz"
+        route = run.provenance()["route"]
+        annotations = run.executions[0].annotations
+        rates = annotations["rates"]
+        default = route["candidates_out"].index(route["candidates_in"][0])
+        assert annotations["default_rate_estimate"] == rates[default]
+        assert annotations["chosen_rate_estimate"] == rates[0]
+        assert annotations["default_rate_estimate"] > rates[0]
+    finally:
+        host.close()
+
+
+INTENSITIES = {"FI": 75.71, "CZ": 480.57, "DE": 333.77}
+"""Intensities of the test of an earlier routing step."""
+
+TIER = {"tier": "a"}
+"""Label that the earlier routing step keeps."""
+
+
+def test_pipeline_default_after_earlier_routing_step() -> None:
+    """With an earlier routing step, its first backend is the default.
+
+    The provenance's `route.candidates_in` is the order before the whole
+    phase, so the estimate must come from the plugin, not from it: here
+    FOCA's ordered routing keeps only the labelled backends, so the carbon
+    step's first candidate is "de", not "cz".
+    """
+    conf = PluginsConfig.model_validate(
+        {
+            "available": {PLUGIN_ID: {"config": {"intensities": INTENSITIES}}},
+            "pipeline": [
+                {
+                    "id": "default-order",
+                    "alternatives": [
+                        {"plugin": "foca.routing.ordered", "params": {"labels": TIER}}
+                    ],
+                },
+                {"id": "route", "alternatives": [{"plugin": PLUGIN_ID}]},
+            ],
+        }
+    )
+    host = PluginHost(conf, api="tes")
+    try:
+        run = host.start(INBOUND, Principal(subject="alice"), request_id="r1")
+        run.request()
+        backends = [
+            make_backend("cz", labels={"carbon.zone": "CZ"}),
+            make_backend("de", labels={"carbon.zone": "DE", **TIER}),
+            make_backend("fi", labels={"carbon.zone": "FI", **TIER}),
+        ]
+        assert [b.id for b in run.route(backends)] == ["fi", "de"]
+        assert run.provenance()["route"]["candidates_in"][0] == "cz"
+        annotations = run.executions[-1].annotations
+        watts = 12 + 4 * 0.3725
+        assert annotations["default_rate_estimate"] == round(
+            watts * 1.56 * INTENSITIES["DE"] / 1000, 3
+        )
+        assert annotations["chosen_rate_estimate"] == round(
+            watts * 1.56 * INTENSITIES["FI"] / 1000, 3
+        )
     finally:
         host.close()
