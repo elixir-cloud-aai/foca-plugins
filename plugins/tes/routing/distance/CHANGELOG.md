@@ -7,7 +7,12 @@ Features, Security, Fixes, Documentation, Maintenance; empty ones left
 out), each entry with its issue and pull request numbers (see "Releasing"
 in the docs).
 
-## Unreleased
+## 0.3.0
+
+The plugin can now record the bytes of each routed task's inputs per
+location (opt-in, `measure_input_bytes`, off by default), so that data
+locality can be measured; with the default settings it routes as 0.2.0
+did.
 
 ### Features
 

@@ -7,7 +7,14 @@ Features, Security, Fixes, Documentation, Maintenance; empty ones left
 out), each entry with its issue and pull request numbers (see "Releasing"
 in the docs).
 
-## Unreleased
+## 0.1.0
+
+The first release of the plugin (experimental): it orders the backends of
+requests of any API by the estimated carbon emissions of a reference
+workload, from grid carbon intensity (static per zone, or live from
+Wattnet as an opt-in), PUE and power draw, and records the estimates for
+the backend ranked first and for the default backend, so that savings can
+be estimated without a second run.
 
 ### Features
 
