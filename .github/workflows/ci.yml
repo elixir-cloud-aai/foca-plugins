@@ -2,8 +2,9 @@
 # request title, change detection, lint (incl. building and checking all
 # distributions), the tests of each affected plugin (ruff, mypy, pytest at
 # 100% coverage, ast-grep, pip-audit) over the supported Python and FOCA
-# versions, the tests of the repository's scripts, the docs, and a smoke
-# test and scan of the image of `tes.data.crypt4gh`'s decryption executor.
+# versions, the tests of the repository's scripts, the docs, and smoke
+# tests and scans of the images of `tes.data.crypt4gh`'s decryption executor
+# and of `tes.cache.tasks`' hash step.
 # The gate `passed` ("CI passed") is the only required check. No `paths:`
 # filters, so that the gate always reports; jobs are skipped with `if:`
 # instead (and the gate allows that skip). Runs also when a pull request is edited, so that
@@ -369,6 +370,41 @@ jobs:
           upload: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
           # The plugin of the image (cf. `IMAGES` in `scripts/release.py`)
           fail: ${{ contains(fromJSON(needs.changes.outputs.packages).*.name, 'foca-plugin-tes-data-crypt4gh') }}
+  # The image of `tes.cache.tasks`' hash step
+  # (`plugins/tes/cache/tasks/image/`), as the job `smoke` does for the
+  # decryption image: built, not pushed (the release workflow publishes it,
+  # on the plugin's tag), run on inputs made in the test, as the plugin's
+  # executor runs it, and scanned with Trivy; fails on findings with a fix
+  # only if the plugin is affected. No dependencies of its own to audit (the
+  # step uses Python's standard library only). Always runs
+  smoke-cache:
+    name: Smoke test (hash step)
+    needs: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write # upload SARIF to code scanning
+    env:
+      IMAGE: foca-plugin-tes-cache-tasks-hashstep:ci
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build image
+        run: docker build -f image/Dockerfile -t "${IMAGE}" .
+        working-directory: plugins/tes/cache/tasks
+      - name: Run smoke test
+        run: plugins/tes/cache/tasks/image/smoke.sh "${IMAGE}"
+      - name: Scan image
+        uses: elixir-cloud-aai/.github/actions/scan-image@31f22fccc1f3c597ed7c1d1f75b2f85522155348 # v1.1.0
+        with:
+          image: ${{ env.IMAGE }}
+          category: cache-hashstep-image
+          upload: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
+          # The plugin of the image (cf. `IMAGES` in `scripts/release.py`)
+          fail: ${{ contains(fromJSON(needs.changes.outputs.packages).*.name, 'foca-plugin-tes-cache-tasks') }}
   # The end-to-end test of `tes.data.crypt4gh`
   # (`plugins/tes/data/crypt4gh/e2e/check.sh`): proTES (a release image, with
   # the plugin of this commit) sends tasks with Crypt4GH inputs, served over
@@ -412,7 +448,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: always()
-    needs: [title, changes, lint, test, scripts, docs, smoke, e2e]
+    needs: [title, changes, lint, test, scripts, docs, smoke, smoke-cache, e2e]
     steps:
       - name: Check results of all jobs
         env:
