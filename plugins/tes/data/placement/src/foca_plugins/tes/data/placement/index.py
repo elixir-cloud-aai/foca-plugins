@@ -257,13 +257,15 @@ def normalize(url: str) -> str:
         url: URL.
 
     Returns:
-        The URL with lowercase scheme and host, and without the default
-        port of HTTP(S); path and other parts keep their case.
+        The URL with lowercase scheme and host, percent-encoded unreserved
+        characters of the host decoded (RFC 3986, 6.2.2.2), and without the
+        default port of HTTP(S); path and other parts keep their case.
     """
     scheme, separator, rest = url.partition("://")
     if not separator:
         return url
     authority, slash, path = rest.partition("/")
+    authority = _ENCODED.sub(_decode_unreserved, authority)
     scheme, authority = scheme.lower(), authority.lower()
     default_port = _DEFAULT_PORTS.get(scheme)
     if default_port and authority.endswith(default_port):
@@ -272,6 +274,27 @@ def normalize(url: str) -> str:
 
 
 _DEFAULT_PORTS = {"http": ":80", "https": ":443"}
+
+_ENCODED = re.compile(r"%([0-9A-Fa-f]{2})")
+"""Percent-encoded octets."""
+
+_UNRESERVED = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+)
+"""Unreserved characters of URLs (RFC 3986), equal to their encodings."""
+
+
+def _decode_unreserved(match: re.Match[str]) -> str:
+    """Decode a percent-encoded octet if it is an unreserved character.
+
+    Args:
+        match: Match of `_ENCODED`.
+
+    Returns:
+        The character, or the encoding as it was.
+    """
+    char = chr(int(match.group(1), 16))
+    return char if char in _UNRESERVED else match.group(0)
 
 
 def _below(normal: str, prefix: str) -> str | None:

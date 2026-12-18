@@ -235,6 +235,15 @@ def test_normalize_drops_default_ports() -> None:
     assert storage.relative("https://work.org:443/w/a") == "a"
 
 
+def test_normalize_decodes_unreserved_host_characters() -> None:
+    """Hosts with percent-encoded letters match their plain spelling."""
+    assert normalize("https://wor%6B.Org/a%62") == "https://work.org/a%62"
+    assert normalize("https://h%2Fx.org/a") == "https://h%2fx.org/a"
+    storage = StorageMap.from_config(make_config(prefix="https://work.org/w/"))
+    assert storage.relative("https://wor%6B.org/w/a") == "a"
+    assert storage.locate("s3://fi-wor%6b/x") == ("fi", "x")
+
+
 def test_storage_map_maps_logical_urls() -> None:
     """Logical URLs map to the same path below each Node's prefix."""
     storage = StorageMap.from_config(make_config())
