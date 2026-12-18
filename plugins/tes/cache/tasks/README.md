@@ -493,7 +493,7 @@ TESCACHE1 c2f1 skip=<reason>
 | `link` | a directory holds a link to a directory, or to anything outside it |
 | `size` | the inputs together are larger than `max_bytes` (checked before anything is read) |
 | `count` | the inputs hold more than `max_entries` files and directories |
-| `changed` | a file or directory changed between listing and reading: another size, no longer a regular file or directory, or another one (device and inode), or a file's size or times changed while it was read (files and directories are opened without following a link at their path, files also without blocking, and read up to their listed size) |
+| `changed` | a file or directory changed between listing and reading: another size, no longer a regular file or directory, or another one (device and inode), or a file's size or times changed while it was read (files, and directories below an input, are opened without following a link at their path, files also without blocking, and read up to their listed size) |
 | `unreadable` | an input can't be read |
 | `error` | an unexpected error |
 
@@ -512,8 +512,13 @@ writes to the inputs while it runs or before the user's command starts
 downloaded): the `changed` checks catch the changes that it can see, not
 every change. The step has no time limit of its own: `max_bytes` and
 `max_entries` (which counts a directory listed by several inputs each
-time) bound its work, and a gateway that adds it may also set a time
-limit for its executor where the TES service has one. Where it has none,
+time, at most 1000000) bound its work. The step's memory grows with the
+entries and the length of their paths (about 1.5 KiB per entry with paths
+of 500 bytes, about 150 MiB at the default of 100000): it runs with the
+task's memory, so a gateway that adds it chooses `max_entries` to fit
+the task's RAM, as the step can't stop the task from being killed when
+it runs out. A gateway that adds the step may also set a time limit for
+its executor where the TES service has one. Where it has none,
 a file system that stops answering stalls the step as it would stall the
 user's command on the same files.
 

@@ -320,7 +320,7 @@ def test_unreadable_stat(monkeypatch: Any) -> None:
 def test_file_gone_before_reading(tmp_path: Path) -> None:
     """A file removed between listing and reading skips."""
     with pytest.raises(hashstep.Skip, match="missing"):
-        hashstep.digest(str(tmp_path / "gone"), 0)
+        hashstep.digest(str(tmp_path / "gone"), 0, (0, 0, 0, 0))
 
 
 @pytest.mark.parametrize("content", [b"grown!", b"tiny"])
@@ -329,7 +329,7 @@ def test_file_changed_size(tmp_path: Path, content: bytes) -> None:
     path = tmp_path / "f"
     path.write_bytes(content)
     with pytest.raises(hashstep.Skip, match="changed"):
-        hashstep.digest(str(path), 5)
+        hashstep.digest(str(path), 5, hashstep.stamp_of(path.stat()))
 
 
 def test_file_grows_while_read(tmp_path: Path, monkeypatch: Any) -> None:
@@ -339,10 +339,10 @@ def test_file_grows_while_read(tmp_path: Path, monkeypatch: Any) -> None:
     reads = iter([b"12345", b"6"])
     monkeypatch.setattr(os, "read", lambda fd, n: next(reads))
     with pytest.raises(hashstep.Skip, match="changed"):
-        hashstep.digest(str(path), 5)
+        hashstep.digest(str(path), 5, hashstep.stamp_of(path.stat()))
     monkeypatch.setattr(os, "read", lambda fd, n: b"")
     with pytest.raises(hashstep.Skip, match="changed"):
-        hashstep.digest(str(path), 5)
+        hashstep.digest(str(path), 5, hashstep.stamp_of(path.stat()))
 
 
 def test_file_read_error(tmp_path: Path, monkeypatch: Any) -> None:
@@ -355,7 +355,7 @@ def test_file_read_error(tmp_path: Path, monkeypatch: Any) -> None:
 
     monkeypatch.setattr(os, "read", failing)
     with pytest.raises(hashstep.Skip, match="unreadable"):
-        hashstep.digest(str(path), 5)
+        hashstep.digest(str(path), 5, hashstep.stamp_of(path.stat()))
 
 
 def test_file_replaced_by_link_or_pipe(tmp_path: Path) -> None:
@@ -365,11 +365,11 @@ def test_file_replaced_by_link_or_pipe(tmp_path: Path) -> None:
     link = tmp_path / "link"
     link.symlink_to(target)
     with pytest.raises(hashstep.Skip, match="changed"):
-        hashstep.digest(str(link), 5)
+        hashstep.digest(str(link), 5, hashstep.stamp_of(target.stat()))
     pipe = tmp_path / "pipe"
     os.mkfifo(pipe)
     with pytest.raises(hashstep.Skip, match="changed"):
-        hashstep.digest(str(pipe), 0)
+        hashstep.digest(str(pipe), 0, (0, 0, 0, 0))
 
 
 def test_file_replaced_after_listing(tmp_path: Path, inputs: Path) -> None:
@@ -379,15 +379,28 @@ def test_file_replaced_after_listing(tmp_path: Path, inputs: Path) -> None:
     os.replace(tmp_path / "other", inputs / "a.txt")
     (entry,) = entries
     assert entry.source is not None
+    assert entry.stamp is not None
     with pytest.raises(hashstep.Skip, match="changed"):
-        hashstep.digest(entry.source, entry.size, entry.identity)
+        hashstep.digest(entry.source, entry.size, entry.stamp)
+
+
+def test_file_rewritten_after_listing(inputs: Path) -> None:
+    """A file written in place, at the same size, after listing skips."""
+    (entry,) = hashstep.collect([(str(inputs / "a.txt"), "FILE")])
+    with open(inputs / "a.txt", "r+b") as handle:
+        handle.write(b"ALPHA")
+    os.utime(inputs / "a.txt", ns=(1, 1))
+    assert entry.source is not None
+    assert entry.stamp is not None
+    with pytest.raises(hashstep.Skip, match="changed"):
+        hashstep.digest(entry.source, entry.size, entry.stamp)
 
 
 def test_file_modified_while_read(tmp_path: Path, monkeypatch: Any) -> None:
     """A file written in place, at the same size, while it is read skips."""
     path = tmp_path / "f"
     path.write_bytes(b"12345")
-    identity = hashstep.identity_of(path.stat())
+    stamp = hashstep.stamp_of(path.stat())
     read = os.read
 
     def writing(fd: int, n: int) -> bytes:
@@ -397,7 +410,7 @@ def test_file_modified_while_read(tmp_path: Path, monkeypatch: Any) -> None:
 
     monkeypatch.setattr(os, "read", writing)
     with pytest.raises(hashstep.Skip, match="changed"):
-        hashstep.digest(str(path), 5, identity)
+        hashstep.digest(str(path), 5, stamp)
 
 
 def _after_first_stat(name: str, action: Any, monkeypatch: Any) -> None:
@@ -476,6 +489,20 @@ def test_directory_open_error(inputs: Path, monkeypatch: Any) -> None:
         hashstep._walk(str(inputs), 10, hashstep.identity_of(status))
 
 
+def test_directory_status_error(inputs: Path, monkeypatch: Any) -> None:
+    """A directory whose status can't be read once open skips."""
+    status = os.stat(inputs)
+
+    def failing(descriptor: int) -> os.stat_result:
+        raise OSError(5, "Input/output error")
+
+    # undone right away: pytest itself reads the status of descriptors
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fstat", failing)
+        with pytest.raises(hashstep.Skip, match="unreadable"):
+            hashstep._walk(str(inputs), 10, hashstep.identity_of(status))
+
+
 def test_directory_list_error(inputs: Path, monkeypatch: Any) -> None:
     """A directory that can be opened but not listed skips."""
 
@@ -485,6 +512,30 @@ def test_directory_list_error(inputs: Path, monkeypatch: Any) -> None:
     monkeypatch.setattr(os, "scandir", failing)
     with pytest.raises(hashstep.Skip, match="unreadable"):
         hashstep.collect([(str(inputs), "DIRECTORY")])
+
+
+def test_link_retargeted_while_listed(
+    tmp_path: Path, inputs: Path, monkeypatch: Any
+) -> None:
+    """A link retargeted after it was resolved lists the resolved file."""
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret", encoding="utf-8")
+    link = inputs / "link.txt"
+    link.symlink_to(inputs / "a.txt")
+    resolve = os.path.realpath
+
+    def retargeting(path: Any, **kwargs: Any) -> str:
+        resolved = resolve(path, **kwargs)
+        if os.fsdecode(path) == str(link):
+            link.unlink()
+            link.symlink_to(outside)
+        return resolved
+
+    monkeypatch.setattr(os.path, "realpath", retargeting)
+    entries = hashstep.collect([(str(inputs), "DIRECTORY")])
+    (entry,) = [entry for entry in entries if entry.path == str(link)]
+    assert entry.source == resolve(inputs / "a.txt")
+    assert entry.stamp == hashstep.stamp_of((inputs / "a.txt").stat())
 
 
 def test_entry_limit(tmp_path: Path, inputs: Path) -> None:
@@ -655,8 +706,8 @@ def test_request_not_a_regular_file(tmp_path: Path) -> None:
     )
     assert result.returncode == 0
     assert result.stdout == b"TESCACHE1 - skip=request\n"
-    assert run(pipe) == "TESCACHE1 - skip=request"
     assert run(tmp_path) == "TESCACHE1 - skip=request"
+    assert run(Path("/dev/null")) == "TESCACHE1 - skip=request"
 
 
 def test_deeply_nested_request(tmp_path: Path) -> None:

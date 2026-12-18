@@ -89,8 +89,9 @@ DEFAULT_MAX_ENTRIES = 100_000
 (each takes some memory while the inputs are listed)."""
 
 MAX_ENTRIES = 1_000_000
-"""Highest `max_entries` that a request may set (listing that many entries
-takes some hundreds of MiB of memory)."""
+"""Highest `max_entries` that a request may set. The step's memory grows
+with the entries and the length of their paths: about 1.5 KiB per entry
+with paths of 500 bytes, so up to about 1.5 GiB at this ceiling."""
 
 CHUNK = 1024 * 1024
 """Bytes read at a time."""
@@ -127,7 +128,7 @@ class Skip(Exception):
         self.reason = reason
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Request:
     """What the gateway asks the step to hash.
 
@@ -145,7 +146,7 @@ class Request:
     inputs: tuple[tuple[str, str], ...]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Entry:
     """A file or directory that the combined hash covers.
 
@@ -155,15 +156,15 @@ class Entry:
         source: Path to read a file's content from (the resolved target if
             `path` is a link, else `path`); `None` for directories.
         size: Size of a file in bytes; 0 for directories.
-        identity: Device and inode of a file's `source` when it was listed
-            (cf. `identity_of()`); `None` for directories.
+        stamp: Device, inode and times of a file's `source` when it was
+            listed (cf. `stamp_of()`); `None` for directories.
     """
 
     path: str
     kind: bytes
     source: str | None = None
     size: int = 0
-    identity: tuple[int, int] | None = None
+    stamp: tuple[int, int, int, int] | None = None
 
 
 def identity_of(status: os.stat_result) -> tuple[int, int]:
@@ -176,6 +177,19 @@ def identity_of(status: os.stat_result) -> tuple[int, int]:
         Its device and inode numbers.
     """
     return status.st_dev, status.st_ino
+
+
+def stamp_of(status: os.stat_result) -> tuple[int, int, int, int]:
+    """Get what identifies a file and changes when it is written.
+
+    Args:
+        status: Status of the file.
+
+    Returns:
+        Its device and inode numbers, and its modification and change
+        times (nanoseconds).
+    """
+    return status.st_dev, status.st_ino, status.st_mtime_ns, status.st_ctime_ns
 
 
 def read_request(path: str) -> Any:
@@ -196,10 +210,13 @@ def read_request(path: str) -> Any:
     """
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-        with open(descriptor, "rb") as handle:
+        try:
             if not stat.S_ISREG(os.fstat(descriptor).st_mode):
                 raise Skip("request")
-            raw = handle.read(MAX_REQUEST_BYTES + 1)
+            with open(descriptor, "rb", closefd=False) as handle:
+                raw = handle.read(MAX_REQUEST_BYTES + 1)
+        finally:
+            os.close(descriptor)
         if len(raw) > MAX_REQUEST_BYTES:
             raise Skip("request")
         return json.loads(raw)
@@ -224,6 +241,7 @@ def parse_request(data: Any) -> Request:
     if not isinstance(data, dict):
         raise Skip("request")
     version = data.get("version")
+    # an integer, not a Boolean or float (`True == 1.0 == 1` in Python)
     if not _count(version) or version != VERSION:
         raise Skip("request")
     nonce = data.get("nonce")
@@ -358,7 +376,12 @@ def _open_directory(path: str, identity: tuple[int, int], *, follow: bool) -> in
         if error.errno in (errno.ENOENT, errno.ELOOP, errno.ENOTDIR):
             raise Skip("changed") from error
         raise Skip("unreadable") from error
-    if identity_of(os.fstat(descriptor)) != identity:
+    try:
+        same = identity_of(os.fstat(descriptor)) == identity
+    except OSError as error:
+        os.close(descriptor)
+        raise Skip("unreadable") from error
+    if not same:
         os.close(descriptor)
         raise Skip("changed")
     return descriptor
@@ -370,7 +393,10 @@ def _walk(path: str, limit: int, identity: tuple[int, int]) -> list[Entry]:
     Each directory is opened without following a link at its path (but
     the input's own path) and must be the one that was listed; what it
     holds is looked up relative to it, so that a directory replaced by a
-    link meanwhile is refused rather than followed.
+    link meanwhile is refused rather than followed. A link to a file is
+    resolved by path, and the file is listed, and later read, by its
+    resolved path, which must lie in the input and be the same file
+    (device and inode) when it is read.
 
     Args:
         path: Container path of the directory (normalized).
@@ -440,18 +466,19 @@ def _list(
             target = os.path.realpath(child_path)
             if not _inside(root, target):
                 raise Skip("link")
-            status = _stat(child_path, follow=True)
+            # the resolved path, which `digest()` opens and checks again
+            status = _stat(target, follow=False)
             if not stat.S_ISREG(status.st_mode):
                 raise Skip("link")
             entries.append(
-                Entry(child_path, FILE, target, status.st_size, identity_of(status))
+                Entry(child_path, FILE, target, status.st_size, stamp_of(status))
             )
         elif stat.S_ISDIR(status.st_mode):
             entries.append(Entry(path=child_path, kind=DIRECTORY))
             pending.append((child_path, identity_of(status), False))
         elif stat.S_ISREG(status.st_mode):
             entries.append(
-                Entry(child_path, FILE, child_path, status.st_size, identity_of(status))
+                Entry(child_path, FILE, child_path, status.st_size, stamp_of(status))
             )
         else:
             raise Skip("type")
@@ -491,7 +518,7 @@ def collect(
                     FILE,
                     os.path.realpath(path),
                     status.st_size,
-                    identity_of(status),
+                    stamp_of(status),
                 )
             ]
         else:
@@ -506,22 +533,21 @@ def collect(
     return list(entries.values())
 
 
-def digest(path: str, size: int, identity: tuple[int, int] | None = None) -> bytes:
+def digest(path: str, size: int, stamp: tuple[int, int, int, int]) -> bytes:
     """Hash the content of a file, as it was listed.
 
     The file is opened without following a link at its path and without
     blocking (e.g., on a named pipe put there since it was listed), must be
-    a regular file (and the one that was listed, if `identity` is given),
-    and is read up to its listed size, so that a file that changed
+    the regular file that was listed (device, inode and times), and is
+    read up to its listed size, so that a file that changed
     meanwhile is refused rather than read without limit. A file whose
-    size or modification or change time differs after reading is refused
-    too.
+    size or times differ after reading is refused too.
 
     Args:
         path: Path of the file (resolved, if it was a link).
         size: Size of the file when it was listed, in bytes.
-        identity: Device and inode of the file when it was listed, if
-            known.
+        stamp: Device, inode and times of the file when it was listed
+            (cf. `stamp_of()`).
 
     Returns:
         Its SHA-256 digest (32 bytes).
@@ -545,7 +571,7 @@ def digest(path: str, size: int, identity: tuple[int, int] | None = None) -> byt
         if (
             not stat.S_ISREG(status.st_mode)
             or status.st_size != size
-            or (identity is not None and identity_of(status) != identity)
+            or stamp_of(status) != stamp
         ):
             raise Skip("changed")
         content = hashlib.sha256()
@@ -556,25 +582,14 @@ def digest(path: str, size: int, identity: tuple[int, int] | None = None) -> byt
                 raise Skip("changed")
             content.update(chunk)
             left -= len(chunk)
-        if os.read(descriptor, 1) or _times(os.fstat(descriptor)) != _times(status):
+        after = os.fstat(descriptor)
+        if os.read(descriptor, 1) or (after.st_size, stamp_of(after)) != (size, stamp):
             raise Skip("changed")
         return content.digest()
     except OSError as error:
         raise Skip("unreadable") from error
     finally:
         os.close(descriptor)
-
-
-def _times(status: os.stat_result) -> tuple[int, int, int]:
-    """Get what changes when a file is written.
-
-    Args:
-        status: Status of the file.
-
-    Returns:
-        Its size and modification and change times (nanoseconds).
-    """
-    return status.st_size, status.st_mtime_ns, status.st_ctime_ns
 
 
 def combine(items: Iterable[tuple[str, bytes, bytes]]) -> str:
@@ -622,8 +637,8 @@ def hash_inputs(request: Request) -> str:
         (
             entry.path,
             entry.kind,
-            digest(entry.source, entry.size, entry.identity)
-            if entry.source is not None
+            digest(entry.source, entry.size, entry.stamp)
+            if entry.source is not None and entry.stamp is not None
             else b"",
         )
         for entry in entries
