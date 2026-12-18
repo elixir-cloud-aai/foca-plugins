@@ -27,6 +27,11 @@ did.
   within `local_distance_km` of each candidate, in the order returned),
   counts and bytes only (#119, #120).
 
+### Documentation
+
+- Link `generic.routing.random` by absolute URL in the README, so that the
+  link works on PyPI (#136, #137).
+
 ## 0.2.0
 
 The plugin keeps the locations of addresses in FOCA's plugin store,

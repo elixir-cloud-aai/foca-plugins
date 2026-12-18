@@ -57,7 +57,7 @@ leaves the gateway. The TES variant of `generic.routing.carbon`.
 
 It raises `NotApplicable` (so that the step's next alternative routes, e.g.,
 FOCA's `foca.routing.ordered` or
-[`generic.routing.random`](../../../generic/routing/random/README.md)) if no
+[`generic.routing.random`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/generic/routing/random/README.md)) if no
 candidate has a known carbon intensity. It never rejects a request.
 
 Annotations: `cores` and `memory_gb` (the workload compared),

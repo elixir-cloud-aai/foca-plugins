@@ -48,7 +48,7 @@ successor of proTES's distance-based task distribution.
    dropped.
 
 It raises `NotApplicable` (so that the step's next alternative routes, e.g.,
-[`generic.routing.random`](../../../generic/routing/random/README.md) or
+[`generic.routing.random`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/generic/routing/random/README.md) or
 FOCA's `foca.routing.ordered`) if the task has no input URLs, if none of
 its inputs could be located, or if none of the candidates could be
 located. It never rejects a request.
