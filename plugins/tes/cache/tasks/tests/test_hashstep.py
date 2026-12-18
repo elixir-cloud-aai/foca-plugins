@@ -1,0 +1,450 @@
+"""Tests of the hash step of `tes.cache.tasks` (`hashstep.py`).
+
+The script runs in the hash step image; here, it runs in the test
+environment, on files in a temporary directory that stand in for the
+task's inputs. Container paths are the temporary paths themselves.
+"""
+
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from typing import Any
+
+import pytest
+
+from foca_plugins.tes.cache.tasks import hashstep
+
+HEX = "0123456789abcdef"
+
+
+def write_request(path: Path, inputs: list[dict[str, str]], **fields: Any) -> Path:
+    """Write a request file.
+
+    Args:
+        path: Path of the file.
+        inputs: Inputs of the request.
+        **fields: Fields that replace the defaults (`version`, `nonce`,
+            `max_bytes`).
+
+    Returns:
+        The path.
+    """
+    data = {"version": 1, "nonce": "n0nce", "max_bytes": 10**9, "inputs": inputs}
+    data.update(fields)
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path
+
+
+def run(request: Path) -> str:
+    """Run the step on a request file.
+
+    Args:
+        request: Path of the request file.
+
+    Returns:
+        The line it printed, without line break.
+    """
+    out = io.StringIO()
+    assert hashstep.main([str(request)], out) == 0
+    text = out.getvalue()
+    assert text.endswith("\n")
+    assert text.count("\n") == 1
+    return text.rstrip("\n")
+
+
+def combined_of(text: str) -> str:
+    """Get the combined hash of a hash line.
+
+    Args:
+        text: Line of the step.
+
+    Returns:
+        The hash.
+    """
+    prefix, nonce, value, stop = text.split(" ")
+    assert (prefix, nonce, stop) == ("TESCACHE1", "n0nce", "stop=0")
+    assert value.startswith("in=")
+    combined = value.removeprefix("in=")
+    assert len(combined) == 64
+    assert set(combined) <= set(HEX)
+    return combined
+
+
+@pytest.fixture
+def inputs(tmp_path: Path) -> Path:
+    """Make a directory of inputs: two files and a directory with one file.
+
+    Args:
+        tmp_path: Temporary directory of the test.
+
+    Returns:
+        The directory of inputs.
+    """
+    root = tmp_path / "in"
+    (root / "dir" / "sub").mkdir(parents=True)
+    (root / "a.txt").write_text("alpha", encoding="utf-8")
+    (root / "b.txt").write_text("beta", encoding="utf-8")
+    (root / "dir" / "sub" / "c.txt").write_text("gamma", encoding="utf-8")
+    return root
+
+
+def test_combine_encoding() -> None:
+    """The combined hash follows the documented encoding."""
+    file_digest = hashlib.sha256(b"x").digest()
+    expected = hashlib.sha256(
+        b"TESCACHE1\0"
+        + b"D"
+        + (2).to_bytes(8, "big")
+        + b"/d"
+        + b"F"
+        + (4).to_bytes(8, "big")
+        + b"/d/f"
+        + file_digest
+    ).hexdigest()
+    items = [("/d/f", hashstep.FILE, file_digest), ("/d", hashstep.DIRECTORY, b"")]
+    assert hashstep.combine(items) == expected
+    assert hashstep.combine(reversed(items)) == expected
+
+
+def test_combine_is_unambiguous() -> None:
+    """Moving bytes between path and content gives another hash."""
+    first = hashstep.combine([("/ab", hashstep.FILE, b"\x01" * 32)])
+    second = hashstep.combine([("/a", hashstep.FILE, b"b" + b"\x01" * 31)])
+    assert first != second
+    assert hashstep.combine([]) != hashstep.combine([("/", hashstep.DIRECTORY, b"")])
+
+
+def test_hash_files(tmp_path: Path, inputs: Path) -> None:
+    """Files are hashed by path and content, in any order of the request."""
+    first = run(
+        write_request(
+            tmp_path / "r1.json",
+            [
+                {"path": str(inputs / "a.txt"), "type": "FILE"},
+                {"path": str(inputs / "b.txt"), "type": "FILE"},
+            ],
+        )
+    )
+    second = run(
+        write_request(
+            tmp_path / "r2.json",
+            [
+                {"path": str(inputs / "b.txt"), "type": "FILE"},
+                {"path": str(inputs / "a.txt"), "type": "FILE"},
+            ],
+        )
+    )
+    expected = hashstep.combine(
+        [
+            (str(inputs / "a.txt"), hashstep.FILE, hashlib.sha256(b"alpha").digest()),
+            (str(inputs / "b.txt"), hashstep.FILE, hashlib.sha256(b"beta").digest()),
+        ]
+    )
+    assert combined_of(first) == combined_of(second) == expected
+    assert len(first.encode()) < 300
+
+
+def test_content_and_path_change_hash(tmp_path: Path, inputs: Path) -> None:
+    """Another content, or the same content at another path, changes the hash."""
+    request = write_request(
+        tmp_path / "r.json", [{"path": str(inputs / "a.txt"), "type": "FILE"}]
+    )
+    before = combined_of(run(request))
+    (inputs / "a.txt").write_text("alpha2", encoding="utf-8")
+    assert combined_of(run(request)) != before
+    (inputs / "a.txt").write_text("alpha", encoding="utf-8")
+    assert combined_of(run(request)) == before
+    (inputs / "z.txt").write_text("alpha", encoding="utf-8")
+    moved = write_request(
+        tmp_path / "m.json", [{"path": str(inputs / "z.txt"), "type": "FILE"}]
+    )
+    assert combined_of(run(moved)) != before
+
+
+def test_hash_directory(tmp_path: Path, inputs: Path) -> None:
+    """A directory covers every file and directory below it."""
+    request = write_request(
+        tmp_path / "r.json", [{"path": f"{inputs}//dir/", "type": "DIRECTORY"}]
+    )
+    root = str(inputs / "dir")
+    expected = hashstep.combine(
+        [
+            (root, hashstep.DIRECTORY, b""),
+            (f"{root}/sub", hashstep.DIRECTORY, b""),
+            (f"{root}/sub/c.txt", hashstep.FILE, hashlib.sha256(b"gamma").digest()),
+        ]
+    )
+    before = combined_of(run(request))
+    assert before == expected
+    # An empty directory is part of the hash
+    (inputs / "dir" / "empty").mkdir()
+    assert combined_of(run(request)) != before
+
+
+def test_duplicates_count_once(tmp_path: Path, inputs: Path) -> None:
+    """An input inside a directory input, or listed twice, counts once."""
+    alone = run(
+        write_request(
+            tmp_path / "r1.json", [{"path": str(inputs / "dir"), "type": "DIRECTORY"}]
+        )
+    )
+    twice = run(
+        write_request(
+            tmp_path / "r2.json",
+            [
+                {"path": str(inputs / "dir"), "type": "DIRECTORY"},
+                {"path": str(inputs / "dir" / "sub" / "c.txt"), "type": "FILE"},
+                {"path": str(inputs / "dir"), "type": "DIRECTORY"},
+            ],
+        )
+    )
+    assert combined_of(alone) == combined_of(twice)
+
+
+def test_links(tmp_path: Path, inputs: Path) -> None:
+    """Links to files inside a directory count as those files; others skip."""
+    directory = inputs / "dir"
+    request = write_request(
+        tmp_path / "r.json", [{"path": str(directory), "type": "DIRECTORY"}]
+    )
+    copy = directory / "copy.txt"
+    copy.write_text("gamma", encoding="utf-8")
+    with_copy = combined_of(run(request))
+    copy.unlink()
+    copy.symlink_to(directory / "sub" / "c.txt")
+    assert combined_of(run(request)) == with_copy
+    copy.unlink()
+    copy.symlink_to(inputs / "a.txt")
+    assert run(request) == "TESCACHE1 n0nce skip=link"
+    copy.unlink()
+    copy.symlink_to(directory / "sub")
+    assert run(request) == "TESCACHE1 n0nce skip=link"
+    copy.unlink()
+    copy.symlink_to(directory / "gone")
+    assert run(request) == "TESCACHE1 n0nce skip=missing"
+
+
+def test_file_input_link_is_followed(tmp_path: Path, inputs: Path) -> None:
+    """A file input that is a link is hashed by its target's content."""
+    (inputs / "link.txt").symlink_to(inputs / "a.txt")
+    linked = run(
+        write_request(
+            tmp_path / "r1.json", [{"path": str(inputs / "link.txt"), "type": "FILE"}]
+        )
+    )
+    expected = hashstep.combine(
+        [(str(inputs / "link.txt"), hashstep.FILE, hashlib.sha256(b"alpha").digest())]
+    )
+    assert combined_of(linked) == expected
+
+
+@pytest.mark.parametrize(
+    ("name", "kind", "reason"),
+    [
+        ("missing.txt", "FILE", "missing"),
+        ("dir", "FILE", "type"),
+        ("a.txt", "DIRECTORY", "type"),
+    ],
+)
+def test_wrong_inputs(
+    tmp_path: Path, inputs: Path, name: str, kind: str, reason: str
+) -> None:
+    """Missing inputs and inputs of another type skip."""
+    request = write_request(
+        tmp_path / "r.json", [{"path": str(inputs / name), "type": kind}]
+    )
+    assert run(request) == f"TESCACHE1 n0nce skip={reason}"
+
+
+def test_special_file_skips(tmp_path: Path, inputs: Path) -> None:
+    """A named pipe in a directory skips, without being read."""
+    os.mkfifo(inputs / "dir" / "pipe")
+    request = write_request(
+        tmp_path / "r.json", [{"path": str(inputs / "dir"), "type": "DIRECTORY"}]
+    )
+    assert run(request) == "TESCACHE1 n0nce skip=type"
+
+
+def test_size_limit(tmp_path: Path, inputs: Path, monkeypatch: Any) -> None:
+    """Inputs larger than the limit skip before any file is read."""
+    entries = [
+        {"path": str(inputs / "a.txt"), "type": "FILE"},
+        {"path": str(inputs / "b.txt"), "type": "FILE"},
+    ]
+    exact = write_request(tmp_path / "r1.json", entries, max_bytes=9)
+    assert combined_of(run(exact))
+
+    def forbidden(path: str) -> bytes:
+        raise AssertionError(f"{path} was read")
+
+    monkeypatch.setattr(hashstep, "digest", forbidden)
+    over = write_request(tmp_path / "r2.json", entries, max_bytes=8)
+    assert run(over) == "TESCACHE1 n0nce skip=size"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every file")
+def test_unreadable(tmp_path: Path, inputs: Path) -> None:
+    """Files and directories that can't be read skip."""
+    file_request = write_request(
+        tmp_path / "r1.json", [{"path": str(inputs / "a.txt"), "type": "FILE"}]
+    )
+    dir_request = write_request(
+        tmp_path / "r2.json", [{"path": str(inputs / "dir"), "type": "DIRECTORY"}]
+    )
+    (inputs / "a.txt").chmod(0)
+    (inputs / "dir" / "sub").chmod(0)
+    try:
+        assert run(file_request) == "TESCACHE1 n0nce skip=unreadable"
+        assert run(dir_request) == "TESCACHE1 n0nce skip=unreadable"
+    finally:
+        (inputs / "a.txt").chmod(0o644)
+        (inputs / "dir" / "sub").chmod(0o755)
+
+
+def test_unreadable_stat(monkeypatch: Any) -> None:
+    """A path whose status can't be read skips."""
+
+    def denied(path: str, *, follow_symlinks: bool) -> os.stat_result:
+        raise PermissionError(path)
+
+    monkeypatch.setattr(os, "stat", denied)
+    with pytest.raises(hashstep.Skip, match="unreadable"):
+        hashstep.collect([("/x", "FILE")])
+
+
+def test_file_gone_before_reading(tmp_path: Path) -> None:
+    """A file removed between listing and reading skips."""
+    with pytest.raises(hashstep.Skip, match="missing"):
+        hashstep.digest(str(tmp_path / "gone"))
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        [],
+        {"version": 2, "nonce": "n", "max_bytes": 1, "inputs": []},
+        {"version": 1, "nonce": "", "max_bytes": 1, "inputs": []},
+        {"version": 1, "nonce": "a b", "max_bytes": 1, "inputs": []},
+        {"version": 1, "nonce": "n" * 65, "max_bytes": 1, "inputs": []},
+        {"version": 1, "nonce": 1, "max_bytes": 1, "inputs": []},
+        {"version": 1, "nonce": "n", "max_bytes": -1, "inputs": []},
+        {"version": 1, "nonce": "n", "max_bytes": True, "inputs": []},
+        {"version": 1, "nonce": "n", "max_bytes": 1.5, "inputs": []},
+        {"version": 1, "nonce": "n", "max_bytes": 1, "inputs": {}},
+        {"version": 1, "nonce": "n", "max_bytes": 1, "inputs": ["/a"]},
+        {"version": 1, "nonce": "n", "max_bytes": 1, "inputs": [{"path": "a"}]},
+        {
+            "version": 1,
+            "nonce": "n",
+            "max_bytes": 1,
+            "inputs": [{"path": "relative", "type": "FILE"}],
+        },
+        {
+            "version": 1,
+            "nonce": "n",
+            "max_bytes": 1,
+            "inputs": [{"path": "/a\0b", "type": "FILE"}],
+        },
+        {
+            "version": 1,
+            "nonce": "n",
+            "max_bytes": 1,
+            "inputs": [{"path": "/a", "type": "LINK"}],
+        },
+    ],
+)
+def test_invalid_requests(data: Any) -> None:
+    """Invalid requests are refused."""
+    with pytest.raises(hashstep.Skip, match="request"):
+        hashstep.parse_request(data)
+
+
+def test_invalid_request_keeps_valid_nonce(tmp_path: Path) -> None:
+    """A skip for an invalid request repeats its nonce if that is valid."""
+    request = write_request(tmp_path / "r.json", [], version=2)
+    assert run(request) == "TESCACHE1 n0nce skip=request"
+    bad_nonce = write_request(tmp_path / "b.json", [], version=2, nonce="a b")
+    assert run(bad_nonce) == "TESCACHE1 - skip=request"
+
+
+def test_request_files(tmp_path: Path, monkeypatch: Any) -> None:
+    """Missing, malformed and too large request files skip, without nonce."""
+    assert run(tmp_path / "missing.json") == "TESCACHE1 - skip=request"
+    malformed = tmp_path / "malformed.json"
+    malformed.write_text("{", encoding="utf-8")
+    assert run(malformed) == "TESCACHE1 - skip=request"
+    listed = tmp_path / "list.json"
+    listed.write_text("[]", encoding="utf-8")
+    assert run(listed) == "TESCACHE1 - skip=request"
+    monkeypatch.setattr(hashstep, "MAX_REQUEST_BYTES", 10)
+    large = write_request(tmp_path / "large.json", [])
+    assert run(large) == "TESCACHE1 - skip=request"
+
+
+def test_empty_inputs(tmp_path: Path) -> None:
+    """A request without inputs gives the hash of nothing."""
+    request = write_request(tmp_path / "r.json", [])
+    assert combined_of(run(request)) == hashstep.combine([])
+
+
+def test_extra_arguments(tmp_path: Path) -> None:
+    """More than one argument skips, without nonce."""
+    request = write_request(tmp_path / "r.json", [])
+    out = io.StringIO()
+    assert hashstep.main([str(request), "extra"], out) == 0
+    assert out.getvalue() == "TESCACHE1 - skip=request\n"
+
+
+def test_unexpected_error(tmp_path: Path, monkeypatch: Any) -> None:
+    """An unexpected error skips with exit status 0."""
+
+    def broken(request: hashstep.Request) -> str:
+        raise RuntimeError("broken")
+
+    monkeypatch.setattr(hashstep, "hash_inputs", broken)
+    request = write_request(tmp_path / "r.json", [])
+    assert run(request) == "TESCACHE1 n0nce skip=error"
+
+
+def test_default_request_path(monkeypatch: Any, capsys: Any) -> None:
+    """Without arguments, the step reads the default request path."""
+    paths = []
+
+    def read(path: str) -> hashstep.Request:
+        paths.append(path)
+        raise hashstep.Skip("request")
+
+    monkeypatch.setattr(hashstep, "read_request", read)
+    monkeypatch.setattr(hashstep, "nonce_of", lambda path: "-")
+    monkeypatch.setattr(sys, "argv", ["tes-cache-hash"])
+    assert hashstep.main() == 0
+    assert paths == ["/.tes-cache/request.json"]
+    assert capsys.readouterr().out == "TESCACHE1 - skip=request\n"
+
+
+def test_reasons_are_documented() -> None:
+    """Every reason that the step uses is in `REASONS`."""
+    source = Path(hashstep.__file__).read_text(encoding="utf-8")
+    used = set(__import__("re").findall(r'Skip\("([a-z]+)"\)', source))
+    used.add("error")
+    assert used == set(hashstep.REASONS)
+
+
+def test_runs_as_script_in_isolated_mode(tmp_path: Path, inputs: Path) -> None:
+    """The file runs alone, isolated, as the image runs it."""
+    request = write_request(
+        tmp_path / "r.json", [{"path": str(inputs / "a.txt"), "type": "FILE"}]
+    )
+    result = subprocess.run(  # noqa: S603
+        [sys.executable, "-I", "-S", hashstep.__file__, str(request)],
+        capture_output=True,
+        text=True,
+        check=True,
+        cwd=tmp_path,
+    )
+    assert combined_of(result.stdout.rstrip("\n")) == combined_of(run(request))
+    assert result.stderr == ""
