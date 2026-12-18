@@ -178,7 +178,10 @@ the pending publisher of `foca-plugins`.
 
 Some packages have an image: `tes.data.crypt4gh` has the decryption image
 of its executor (`plugins/tes/data/crypt4gh/image/Dockerfile`), published
-as `docker.io/elixircloud/foca-plugin-tes-data-crypt4gh-decrypt`. A
+as `docker.io/elixircloud/foca-plugin-tes-data-crypt4gh-decrypt`, and
+`tes.cache.tasks` the image of its hash step
+(`plugins/tes/cache/tasks/image/Dockerfile`), published as
+`docker.io/elixircloud/foca-plugin-tes-cache-tasks-hashstep`. A
 package's image is released with the package, from its tag, and tagged
 with the package's version only, exactly as on PyPI (e.g., `1.2.0` or
 `1.2.0rc1`; there is no `latest`, as the plugin's settings name the image
@@ -186,9 +189,9 @@ of the installed version, best by digest). The image is built from
 `<package>/image/Dockerfile` with the package's directory as the build
 context; `<package>/image/smoke.sh IMAGE`, if it exists, is its smoke test.
 CI builds, smoke tests and scans it for every pull request and push
-(job `smoke`), and uploads the findings that have a fix to code scanning:
-check the open alerts before a release, as the release's scan fails on the
-same ones. CI fails on them only if the package is affected, so that a
+(jobs `smoke` and `smoke-cache`), and uploads the findings that have a fix
+to code scanning: check the open alerts before a release, as the release's
+scan fails on the same ones. CI fails on them only if the package is affected, so that a
 finding for one image doesn't block the other packages.
 
 To add an image to a package, add the name of its Docker Hub repository to
