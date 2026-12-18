@@ -538,6 +538,13 @@ def test_link_retargeted_while_listed(
     assert entry.stamp == hashstep.stamp_of((inputs / "a.txt").stat())
 
 
+def test_file_entry_without_stamp() -> None:
+    """A file entry without source or stamp is an error, not an empty file."""
+    with pytest.raises(hashstep.Skip, match="error"):
+        hashstep._content(hashstep.Entry("/f", hashstep.FILE))
+    assert hashstep._content(hashstep.Entry("/d", hashstep.DIRECTORY)) == b""
+
+
 def test_entry_limit(tmp_path: Path, inputs: Path) -> None:
     """More files and directories than `max_entries` skip."""
     directory = [{"path": str(inputs / "dir"), "type": "DIRECTORY"}]

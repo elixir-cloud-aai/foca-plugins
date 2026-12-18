@@ -91,7 +91,9 @@ DEFAULT_MAX_ENTRIES = 100_000
 MAX_ENTRIES = 1_000_000
 """Highest `max_entries` that a request may set. The step's memory grows
 with the entries and the length of their paths: about 1.5 KiB per entry
-with paths of 500 bytes, so up to about 1.5 GiB at this ceiling."""
+with paths of 500 bytes (peak resident memory of the step, measured on
+100000 empty files; more with longer paths), so roughly 1.5 GiB at this
+ceiling with such paths."""
 
 CHUNK = 1024 * 1024
 """Bytes read at a time."""
@@ -637,12 +639,30 @@ def hash_inputs(request: Request) -> str:
         (
             entry.path,
             entry.kind,
-            digest(entry.source, entry.size, entry.stamp)
-            if entry.source is not None and entry.stamp is not None
-            else b"",
+            _content(entry),
         )
         for entry in entries
     )
+
+
+def _content(entry: Entry) -> bytes:
+    """Get the digest of an entry's content.
+
+    Args:
+        entry: A file or directory.
+
+    Returns:
+        The SHA-256 digest of a file's content; empty for a directory.
+
+    Raises:
+        Skip: The file can't be hashed (cf. `digest()`), or has no source
+            or stamp (`error`; never listed so).
+    """
+    if entry.kind == DIRECTORY:
+        return b""
+    if entry.source is None or entry.stamp is None:
+        raise Skip("error")
+    return digest(entry.source, entry.size, entry.stamp)
 
 
 def line(nonce: str, *, combined: str | None = None, reason: str | None = None) -> str:
