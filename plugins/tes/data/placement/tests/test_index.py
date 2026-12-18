@@ -138,6 +138,7 @@ def test_config_normalizes_prefixes() -> None:
         "https://host/a/../b/",
         "https://host/a/%2E%2E/b/",
         "https://host/./b/",
+        "https://h%6Fst/work/",
     ],
 )
 def test_check_prefix_refuses_invalid(prefix: str) -> None:

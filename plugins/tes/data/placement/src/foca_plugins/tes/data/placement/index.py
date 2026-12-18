@@ -224,7 +224,8 @@ def check_prefix(value: str) -> str:
 
     Raises:
         ValueError: The prefix has no scheme or host, has user information,
-            a query, a fragment, dot segments or whitespace.
+            a percent-encoded host, a query, a fragment, dot segments or
+            whitespace.
     """
     scheme, separator, rest = value.partition("://")
     if not separator or not _SCHEME.fullmatch(scheme.lower()):
@@ -234,6 +235,9 @@ def check_prefix(value: str) -> str:
         raise ValueError("Prefixes need a host or bucket")
     if "@" in authority:
         raise ValueError("Prefixes must not hold user information (credentials)")
+    if "%" in authority:
+        # encoded and plain spellings of a host would map differently
+        raise ValueError("Prefixes must not have a percent-encoded host")
     if any(char in value for char in "?#") or any(c.isspace() for c in value):
         raise ValueError("Prefixes must not have a query, fragment or whitespace")
     if unsafe_path(rest.partition("/")[2]):
