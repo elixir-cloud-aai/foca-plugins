@@ -391,7 +391,46 @@ def test_entry_limit(tmp_path: Path, inputs: Path) -> None:
     )
 
 
-def test_default_entry_limit(tmp_path: Path, inputs: Path) -> None:
+def test_entry_limit_counts_repeated_walks(tmp_path: Path, inputs: Path) -> None:
+    """A directory listed by several inputs counts each time it is walked."""
+    directory = {"path": str(inputs / "dir"), "type": "DIRECTORY"}
+    twice = write_request(tmp_path / "r.json", [directory, directory], max_entries=5)
+    assert run(twice) == "TESCACHE1 n0nce skip=count"
+    enough = write_request(tmp_path / "e.json", [directory, directory], max_entries=6)
+    assert combined_of(run(enough))
+
+
+@pytest.mark.skipif(not Path("/dev/full").exists(), reason="needs /dev/full")
+def test_full_output_device(tmp_path: Path) -> None:
+    """A standard output that can't be written doesn't change the exit status."""
+    with open("/dev/full", "w") as full:
+        result = subprocess.run(  # noqa: S603
+            [sys.executable, "-I", "-S", hashstep.__file__, str(tmp_path / "none")],
+            stdout=full,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+    assert result.returncode == 0
+    assert result.stderr == b""
+
+
+def test_failing_standard_output(monkeypatch: Any) -> None:
+    """A failing standard output is replaced, so that exiting can't fail."""
+
+    class Full(io.StringIO):
+        def write(self, text: str) -> int:
+            raise OSError(28, "No space left on device")
+
+    full = Full()
+    monkeypatch.setattr(sys, "stdout", full)
+    assert hashstep.main(["/nonexistent/request.json"]) == 0
+    replaced = sys.stdout
+    assert replaced is not full
+    assert replaced.name == os.devnull
+    replaced.close()
+
+
+def test_default_entry_limit() -> None:
     """Without `max_entries`, the default limit applies."""
     request = hashstep.parse_request(
         {"version": 1, "nonce": "n", "max_bytes": 1, "inputs": []}
@@ -464,11 +503,10 @@ def test_request_files(tmp_path: Path, monkeypatch: Any) -> None:
     assert run(large) == "TESCACHE1 - skip=request"
 
 
-def test_deeply_nested_large_request(tmp_path: Path, monkeypatch: Any) -> None:
-    """A large, deeply nested request file still gives a skip line."""
-    monkeypatch.setattr(hashstep, "MAX_REQUEST_BYTES", 100_000)
+def test_deeply_nested_request(tmp_path: Path) -> None:
+    """Deeply nested JSON (`RecursionError`) gives a skip line."""
     nested = tmp_path / "nested.json"
-    nested.write_text("[" * 100_010, encoding="utf-8")
+    nested.write_text('{"nonce": "n0nce", "x": ' + "[" * 100_000, encoding="utf-8")
     assert run(nested) == "TESCACHE1 - skip=request"
 
 
@@ -508,12 +546,11 @@ def test_default_request_path(monkeypatch: Any, capsys: Any) -> None:
     """Without arguments, the step reads the default request path."""
     paths = []
 
-    def read(path: str) -> hashstep.Request:
+    def read(path: str) -> Any:
         paths.append(path)
         raise hashstep.Skip("request")
 
     monkeypatch.setattr(hashstep, "read_request", read)
-    monkeypatch.setattr(hashstep, "nonce_of", lambda path: "-")
     monkeypatch.setattr(sys, "argv", ["tes-cache-hash"])
     assert hashstep.main() == 0
     assert paths == ["/.tes-cache/request.json"]

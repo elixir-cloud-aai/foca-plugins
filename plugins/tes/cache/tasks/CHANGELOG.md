@@ -24,4 +24,4 @@ docs).
 - Add the hash step, a program for a TES task's first executor that hashes
   the inputs that the TES service downloaded and prints one line with their
   combined hash, and its image `foca-plugin-tes-cache-tasks-hashstep`; the
-  plugin doesn't use it yet (#138).
+  plugin doesn't use it yet (#138, #140).

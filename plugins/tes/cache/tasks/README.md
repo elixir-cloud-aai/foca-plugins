@@ -476,8 +476,8 @@ It hashes each input as the user's command sees it: a file by its content
 combined hash is the SHA-256 of `TESCACHE1` and a null byte, followed by
 each file and directory sorted by path: its kind (`F` or `D`), the length
 of its path (8 bytes, big-endian), the path, and for files the SHA-256 of
-the content. It prints exactly one line, of fewer than 300 bytes, and always exits with
-0, so that it never fails a task:
+the content. It prints exactly one line, of fewer than 300 bytes, and
+always exits with 0, so that it never fails a task:
 
 ```text
 TESCACHE1 c2f1 in=<64 hexadecimal digits> stop=0
@@ -506,7 +506,8 @@ executor, the hash step's too. A path at or below `/.tes-cache`, `/usr`,
 the step, the interpreter or its libraries, and so change the line: tasks
 with such paths must not get the step. The hash covers paths and
 contents, not file modes or owners. The step has no time limit of its
-own: `max_bytes` and `max_entries` bound its work, and a gateway that adds
+own: `max_bytes` and `max_entries` (which counts a directory listed by
+several inputs each time) bound its work, and a gateway that adds
 it may also set a time limit for its executor where the TES service has
 one.
 

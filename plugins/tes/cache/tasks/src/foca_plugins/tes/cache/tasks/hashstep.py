@@ -151,27 +151,30 @@ class Entry:
     size: int = 0
 
 
-def read_request(path: str) -> Request:
-    """Read and check the request file.
+def read_request(path: str) -> Any:
+    """Read and decode the request file.
 
     Args:
         path: Path of the request file.
 
     Returns:
-        The request.
+        The decoded JSON, not checked yet (cf. `parse_request()`).
 
     Raises:
-        Skip: The file is missing, too large or invalid (`request`).
+        Skip: The file is missing, too large or no JSON (`request`), also
+            for errors other than `OSError` and `ValueError` (e.g.,
+            `RecursionError` of deeply nested JSON).
     """
     try:
         with open(path, "rb") as handle:
             raw = handle.read(MAX_REQUEST_BYTES + 1)
         if len(raw) > MAX_REQUEST_BYTES:
             raise Skip("request")
-        data = json.loads(raw)
-    except (OSError, ValueError) as error:
+        return json.loads(raw)
+    except Skip:
+        raise
+    except Exception as error:
         raise Skip("request") from error
-    return parse_request(data)
 
 
 def parse_request(data: Any) -> Request:
@@ -233,22 +236,15 @@ def _count(value: Any) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
-def nonce_of(path: str) -> str:
-    """Get the nonce of a request file, even if the request is invalid.
+def nonce_of(data: Any) -> str:
+    """Get the nonce of a decoded request, even if the request is invalid.
 
     Args:
-        path: Path of the request file.
+        data: Decoded JSON of the request file.
 
     Returns:
-        The nonce if the file is a JSON object with a valid one, else `-`.
+        The nonce if `data` is an object with a valid one, else `-`.
     """
-    try:
-        with open(path, "rb") as handle:
-            data = json.loads(handle.read(MAX_REQUEST_BYTES + 1))
-    # any error (e.g., `RecursionError` of deeply nested JSON): the step must
-    # still print its line
-    except Exception:
-        return "-"
     nonce = data.get("nonce") if isinstance(data, dict) else None
     return nonce if isinstance(nonce, str) and NONCE.fullmatch(nonce) else "-"
 
@@ -305,7 +301,7 @@ def _walk(path: str, limit: int) -> list[Entry]:
 
     Args:
         path: Container path of the directory (normalized).
-        limit: Most entries to list.
+        limit: Most entries to list (what is left of `max_entries`).
 
     Returns:
         Entries of the directory itself, its directories and files.
@@ -370,6 +366,8 @@ def collect(
             or can't be hashed safely (cf. `_walk()`).
     """
     entries: dict[tuple[str, bytes], Entry] = {}
+    # everything listed, also what several inputs list again, counts
+    listed = 0
     for raw_path, kind in inputs:
         path = _normal(raw_path)
         status = _stat(path, follow=True)
@@ -380,11 +378,12 @@ def collect(
         else:
             if not stat.S_ISDIR(status.st_mode):
                 raise Skip("type")
-            found = _walk(path, limit)
+            found = _walk(path, limit - listed)
+        listed += len(found)
+        if listed > limit:
+            raise Skip("count")
         for entry in found:
             entries[entry.path, entry.kind] = entry
-            if len(entries) > limit:
-                raise Skip("count")
     return list(entries.values())
 
 
@@ -523,20 +522,23 @@ def main(argv: Sequence[str] | None = None, out: TextIO | None = None) -> int:
     try:
         if len(args) > 1:
             raise Skip("request")
-        try:
-            request = read_request(path)
-        except Skip:
-            nonce = nonce_of(path)
-            raise
-        nonce = request.nonce
+        data = read_request(path)
+        nonce = nonce_of(data)
+        request = parse_request(data)
         text = line(nonce, combined=hash_inputs(request))
     except Skip as skip:
         text = line(nonce, reason=skip.reason)
     except Exception:
         text = line(nonce, reason="error")
-    # e.g., standard output closed: nothing else can be done
-    with contextlib.suppress(Exception):
+    try:
         print(text, file=stream, flush=True)
+    except Exception:
+        # e.g., a full device or a closed pipe: nothing else can be done;
+        # standard output is replaced, so that the interpreter's flush at
+        # exit can't fail again and change the exit status
+        if stream is sys.stdout:
+            with contextlib.suppress(Exception):
+                sys.stdout = open(os.devnull, "w")  # noqa: SIM115
     return 0
 
 
