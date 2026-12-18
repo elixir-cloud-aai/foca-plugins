@@ -16,7 +16,8 @@ gateway adds) is a JSON object::
 
     {"version": 1, "nonce": "<1 to 64 of A-Z a-z 0-9 _ ->",
      "max_bytes": <total size limit>,
-     "max_entries": <limit of files and directories; default 100000>,
+     "max_entries": <limit of files and directories; default 100000,
+                     at most 1000000>,
      "inputs": [{"path": "<absolute container path>",
                  "type": "FILE" | "DIRECTORY"}, ...]}
 
@@ -27,10 +28,16 @@ to a file in the same directory is hashed as that file; a link to a
 directory, or to anything outside the directory, is refused, as is
 anything that is neither a file nor a directory (e.g., a named pipe,
 which reading could block). Sizes and entries are counted before
-anything is read; each file is opened without following a link at its
-path and without blocking, checked to be a regular file, and read up to
-the size seen when it was listed, so that a file that changes meanwhile
-is refused rather than read without limit.
+anything is read; each directory is opened without following a link at
+its path and must be the directory that was listed; each file is opened
+without following a link at its path and without blocking, must be the
+regular file that was listed (device and inode), and is read up to the
+size seen when it was listed, so that a file that changes meanwhile is
+refused rather than read without limit. A file whose size or times change
+while it is read is refused too. The step assumes that nothing else
+writes to the inputs while it runs (TES runs a task's executors one after
+the other, after the inputs were downloaded); these checks catch changes
+that it can see, not every change.
 
 It prints exactly one line, of fewer than 300 bytes, to standard output:
 
@@ -81,6 +88,10 @@ DEFAULT_MAX_ENTRIES = 100_000
 """Most files and directories hashed, unless the request sets another limit
 (each takes some memory while the inputs are listed)."""
 
+MAX_ENTRIES = 1_000_000
+"""Highest `max_entries` that a request may set (listing that many entries
+takes some hundreds of MiB of memory)."""
+
 CHUNK = 1024 * 1024
 """Bytes read at a time."""
 
@@ -92,7 +103,8 @@ REASONS = {
     "link": "an input directory holds a link to a directory or out of it",
     "size": "the inputs together are larger than `max_bytes`",
     "count": "the inputs hold more than `max_entries` files and directories",
-    "changed": "a file changed between listing and reading",
+    "changed": "a file or directory changed between listing and reading, "
+    "or a file while it was read",
     "unreadable": "an input can't be read",
     "error": "an unexpected error",
 }
@@ -143,12 +155,27 @@ class Entry:
         source: Path to read a file's content from (the resolved target if
             `path` is a link, else `path`); `None` for directories.
         size: Size of a file in bytes; 0 for directories.
+        identity: Device and inode of a file's `source` when it was listed
+            (cf. `identity_of()`); `None` for directories.
     """
 
     path: str
     kind: bytes
     source: str | None = None
     size: int = 0
+    identity: tuple[int, int] | None = None
+
+
+def identity_of(status: os.stat_result) -> tuple[int, int]:
+    """Get what identifies a file or directory on its file system.
+
+    Args:
+        status: Status of the file or directory.
+
+    Returns:
+        Its device and inode numbers.
+    """
+    return status.st_dev, status.st_ino
 
 
 def read_request(path: str) -> Any:
@@ -161,12 +188,17 @@ def read_request(path: str) -> Any:
         The decoded JSON, not checked yet (cf. `parse_request()`).
 
     Raises:
-        Skip: The file is missing, too large or no JSON (`request`), also
-            for errors other than `OSError` and `ValueError` (e.g.,
-            `RecursionError` of deeply nested JSON).
+        Skip: The file is missing, not a regular file (it is opened
+            without blocking, so that, e.g., a named pipe can't block the
+            step), too large or no JSON (`request`), also for errors other
+            than `OSError` and `ValueError` (e.g., `RecursionError` of
+            deeply nested JSON).
     """
     try:
-        with open(path, "rb") as handle:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        with open(descriptor, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                raise Skip("request")
             raw = handle.read(MAX_REQUEST_BYTES + 1)
         if len(raw) > MAX_REQUEST_BYTES:
             raise Skip("request")
@@ -189,7 +221,10 @@ def parse_request(data: Any) -> Request:
     Raises:
         Skip: The request is invalid (`request`).
     """
-    if not isinstance(data, dict) or data.get("version") != VERSION:
+    if not isinstance(data, dict):
+        raise Skip("request")
+    version = data.get("version")
+    if not _count(version) or version != VERSION:
         raise Skip("request")
     nonce = data.get("nonce")
     max_bytes = data.get("max_bytes")
@@ -200,6 +235,7 @@ def parse_request(data: Any) -> Request:
         or not NONCE.fullmatch(nonce)
         or not _count(max_bytes)
         or not _count(max_entries)
+        or max_entries > MAX_ENTRIES
         or not isinstance(inputs, list)
     ):
         raise Skip("request")
@@ -261,12 +297,14 @@ def _normal(path: str) -> str:
     return str(PurePosixPath(path))
 
 
-def _stat(path: str, *, follow: bool) -> os.stat_result:
+def _stat(path: str, *, follow: bool, directory: int | None = None) -> os.stat_result:
     """Get the status of a path.
 
     Args:
         path: Path.
         follow: Whether to follow a symbolic link at the path.
+        directory: Descriptor of an open directory that a relative `path`
+            is relative to.
 
     Returns:
         The status.
@@ -276,7 +314,7 @@ def _stat(path: str, *, follow: bool) -> os.stat_result:
             (`unreadable`).
     """
     try:
-        return os.stat(path, follow_symlinks=follow)
+        return os.stat(path, dir_fd=directory, follow_symlinks=follow)
     except FileNotFoundError as error:
         raise Skip("missing") from error
     except OSError as error:
@@ -296,12 +334,48 @@ def _inside(root: str, path: str) -> bool:
     return path == root or path.startswith(root.rstrip("/") + "/")
 
 
-def _walk(path: str, limit: int) -> list[Entry]:
+def _open_directory(path: str, identity: tuple[int, int], *, follow: bool) -> int:
+    """Open a directory that was listed, to list what it holds.
+
+    Args:
+        path: Container path of the directory.
+        identity: Its device and inode when it was listed.
+        follow: Whether to follow a symbolic link at the path (only for
+            an input itself).
+
+    Returns:
+        Descriptor of the open directory.
+
+    Raises:
+        Skip: The path is no longer that directory (`changed`: gone, a
+            link or a file now, or another directory), or can't be read
+            (`unreadable`).
+    """
+    flags = os.O_RDONLY | os.O_DIRECTORY | (0 if follow else os.O_NOFOLLOW)
+    try:
+        descriptor = os.open(path, flags)
+    except OSError as error:
+        if error.errno in (errno.ENOENT, errno.ELOOP, errno.ENOTDIR):
+            raise Skip("changed") from error
+        raise Skip("unreadable") from error
+    if identity_of(os.fstat(descriptor)) != identity:
+        os.close(descriptor)
+        raise Skip("changed")
+    return descriptor
+
+
+def _walk(path: str, limit: int, identity: tuple[int, int]) -> list[Entry]:
     """List a directory input and everything below it.
+
+    Each directory is opened without following a link at its path (but
+    the input's own path) and must be the one that was listed; what it
+    holds is looked up relative to it, so that a directory replaced by a
+    link meanwhile is refused rather than followed.
 
     Args:
         path: Container path of the directory (normalized).
         limit: Most entries to list (what is left of `max_entries`).
+        identity: Device and inode of the directory (links followed).
 
     Returns:
         Entries of the directory itself, its directories and files.
@@ -309,41 +383,78 @@ def _walk(path: str, limit: int) -> list[Entry]:
     Raises:
         Skip: The directory holds more than `limit` entries (`count`), a
             link to a directory or out of it (`link`), something that is
-            neither a file nor a directory (`type`), or can't be read
-            (`unreadable`).
+            neither a file nor a directory (`type`), changed while it was
+            listed (`changed`), or can't be read (`unreadable`).
     """
     root = os.path.realpath(path)
     entries = [Entry(path=path, kind=DIRECTORY)]
-    pending = [path]
+    pending = [(path, identity, True)]
     while pending:
-        directory = pending.pop()
+        directory, expected, follow = pending.pop()
+        descriptor = _open_directory(directory, expected, follow=follow)
         try:
-            with os.scandir(directory) as listing:
-                names: list[str] = []
-                for child in listing:
-                    if len(entries) + len(names) >= limit:
-                        raise Skip("count")
-                    names.append(child.name)
-        except OSError as error:
-            raise Skip("unreadable") from error
-        for name in names:
-            child_path = f"{directory}/{name}"
-            status = _stat(child_path, follow=False)
-            if stat.S_ISLNK(status.st_mode):
-                target = os.path.realpath(child_path)
-                if not _inside(root, target):
-                    raise Skip("link")
-                status = _stat(child_path, follow=True)
-                if not stat.S_ISREG(status.st_mode):
-                    raise Skip("link")
-                entries.append(Entry(child_path, FILE, target, status.st_size))
-            elif stat.S_ISDIR(status.st_mode):
-                entries.append(Entry(path=child_path, kind=DIRECTORY))
-                pending.append(child_path)
-            elif stat.S_ISREG(status.st_mode):
-                entries.append(Entry(child_path, FILE, child_path, status.st_size))
-            else:
-                raise Skip("type")
+            entries.extend(
+                _list(directory, descriptor, root, limit - len(entries), pending)
+            )
+        finally:
+            os.close(descriptor)
+    return entries
+
+
+def _list(
+    directory: str,
+    descriptor: int,
+    root: str,
+    limit: int,
+    pending: list[tuple[str, tuple[int, int], bool]],
+) -> list[Entry]:
+    """List what an open directory holds.
+
+    Args:
+        directory: Container path of the directory.
+        descriptor: Descriptor of the open directory.
+        root: Resolved path of the directory input.
+        limit: Most entries to list.
+        pending: Directories still to list, which this one's are added to.
+
+    Returns:
+        Entries of the directory's directories and files.
+
+    Raises:
+        Skip: As `_walk()`.
+    """
+    try:
+        with os.scandir(descriptor) as listing:
+            names: list[str] = []
+            for child in listing:
+                if len(names) >= limit:
+                    raise Skip("count")
+                names.append(child.name)
+    except OSError as error:
+        raise Skip("unreadable") from error
+    entries = []
+    for name in names:
+        child_path = f"{directory}/{name}"
+        status = _stat(name, follow=False, directory=descriptor)
+        if stat.S_ISLNK(status.st_mode):
+            target = os.path.realpath(child_path)
+            if not _inside(root, target):
+                raise Skip("link")
+            status = _stat(child_path, follow=True)
+            if not stat.S_ISREG(status.st_mode):
+                raise Skip("link")
+            entries.append(
+                Entry(child_path, FILE, target, status.st_size, identity_of(status))
+            )
+        elif stat.S_ISDIR(status.st_mode):
+            entries.append(Entry(path=child_path, kind=DIRECTORY))
+            pending.append((child_path, identity_of(status), False))
+        elif stat.S_ISREG(status.st_mode):
+            entries.append(
+                Entry(child_path, FILE, child_path, status.st_size, identity_of(status))
+            )
+        else:
+            raise Skip("type")
     return entries
 
 
@@ -374,11 +485,19 @@ def collect(
         if kind == "FILE":
             if not stat.S_ISREG(status.st_mode):
                 raise Skip("type")
-            found = [Entry(path, FILE, os.path.realpath(path), status.st_size)]
+            found = [
+                Entry(
+                    path,
+                    FILE,
+                    os.path.realpath(path),
+                    status.st_size,
+                    identity_of(status),
+                )
+            ]
         else:
             if not stat.S_ISDIR(status.st_mode):
                 raise Skip("type")
-            found = _walk(path, limit - listed)
+            found = _walk(path, limit - listed, identity_of(status))
         listed += len(found)
         if listed > limit:
             raise Skip("count")
@@ -387,25 +506,31 @@ def collect(
     return list(entries.values())
 
 
-def digest(path: str, size: int) -> bytes:
+def digest(path: str, size: int, identity: tuple[int, int] | None = None) -> bytes:
     """Hash the content of a file, as it was listed.
 
     The file is opened without following a link at its path and without
     blocking (e.g., on a named pipe put there since it was listed), must be
-    a regular file, and is read up to its listed size, so that a file that
-    changed meanwhile is refused rather than read without limit.
+    a regular file (and the one that was listed, if `identity` is given),
+    and is read up to its listed size, so that a file that changed
+    meanwhile is refused rather than read without limit. A file whose
+    size or modification or change time differs after reading is refused
+    too.
 
     Args:
         path: Path of the file (resolved, if it was a link).
         size: Size of the file when it was listed, in bytes.
+        identity: Device and inode of the file when it was listed, if
+            known.
 
     Returns:
         Its SHA-256 digest (32 bytes).
 
     Raises:
         Skip: The file is gone (`missing`), changed since it was listed
-            (`changed`: another size, no longer a regular file, or a link
-            now), or can't be read (`unreadable`).
+            (`changed`: another size, no longer a regular file, another
+            file, or a link now; or changed while it was read), or can't
+            be read (`unreadable`).
     """
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -417,7 +542,11 @@ def digest(path: str, size: int) -> bytes:
         raise Skip("unreadable") from error
     try:
         status = os.fstat(descriptor)
-        if not stat.S_ISREG(status.st_mode) or status.st_size != size:
+        if (
+            not stat.S_ISREG(status.st_mode)
+            or status.st_size != size
+            or (identity is not None and identity_of(status) != identity)
+        ):
             raise Skip("changed")
         content = hashlib.sha256()
         left = size
@@ -427,13 +556,25 @@ def digest(path: str, size: int) -> bytes:
                 raise Skip("changed")
             content.update(chunk)
             left -= len(chunk)
-        if os.read(descriptor, 1):
+        if os.read(descriptor, 1) or _times(os.fstat(descriptor)) != _times(status):
             raise Skip("changed")
         return content.digest()
     except OSError as error:
         raise Skip("unreadable") from error
     finally:
         os.close(descriptor)
+
+
+def _times(status: os.stat_result) -> tuple[int, int, int]:
+    """Get what changes when a file is written.
+
+    Args:
+        status: Status of the file.
+
+    Returns:
+        Its size and modification and change times (nanoseconds).
+    """
+    return status.st_size, status.st_mtime_ns, status.st_ctime_ns
 
 
 def combine(items: Iterable[tuple[str, bytes, bytes]]) -> str:
@@ -481,7 +622,9 @@ def hash_inputs(request: Request) -> str:
         (
             entry.path,
             entry.kind,
-            digest(entry.source, entry.size) if entry.source is not None else b"",
+            digest(entry.source, entry.size, entry.identity)
+            if entry.source is not None
+            else b"",
         )
         for entry in entries
     )

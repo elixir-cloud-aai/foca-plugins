@@ -309,7 +309,7 @@ def test_unreadable(tmp_path: Path, inputs: Path) -> None:
 def test_unreadable_stat(monkeypatch: Any) -> None:
     """A path whose status can't be read skips."""
 
-    def denied(path: str, *, follow_symlinks: bool) -> os.stat_result:
+    def denied(path: str, **_: Any) -> os.stat_result:
         raise PermissionError(path)
 
     monkeypatch.setattr(os, "stat", denied)
@@ -372,6 +372,121 @@ def test_file_replaced_by_link_or_pipe(tmp_path: Path) -> None:
         hashstep.digest(str(pipe), 0)
 
 
+def test_file_replaced_after_listing(tmp_path: Path, inputs: Path) -> None:
+    """A file replaced by another of the same size after listing skips."""
+    entries = hashstep.collect([(str(inputs / "a.txt"), "FILE")])
+    (tmp_path / "other").write_text("ALPHA", encoding="utf-8")
+    os.replace(tmp_path / "other", inputs / "a.txt")
+    (entry,) = entries
+    assert entry.source is not None
+    with pytest.raises(hashstep.Skip, match="changed"):
+        hashstep.digest(entry.source, entry.size, entry.identity)
+
+
+def test_file_modified_while_read(tmp_path: Path, monkeypatch: Any) -> None:
+    """A file written in place, at the same size, while it is read skips."""
+    path = tmp_path / "f"
+    path.write_bytes(b"12345")
+    identity = hashstep.identity_of(path.stat())
+    read = os.read
+
+    def writing(fd: int, n: int) -> bytes:
+        chunk = read(fd, n)
+        os.utime(path, ns=(1, 1))
+        return chunk
+
+    monkeypatch.setattr(os, "read", writing)
+    with pytest.raises(hashstep.Skip, match="changed"):
+        hashstep.digest(str(path), 5, identity)
+
+
+def _after_first_stat(name: str, action: Any, monkeypatch: Any) -> None:
+    """Run an action right after the first status read of a path's name.
+
+    Args:
+        name: Last part of the path.
+        action: What to run then, once (e.g., replace the path).
+        monkeypatch: Pytest's fixture.
+    """
+    original = os.stat
+    done: list[bool] = []
+
+    def hooked(path: Any, **kwargs: Any) -> os.stat_result:
+        status = original(path, **kwargs)
+        if not done and os.fsdecode(path).endswith(name):
+            done.append(True)
+            action()
+        return status
+
+    monkeypatch.setattr(os, "stat", hooked)
+
+
+def test_directory_replaced_by_link(
+    tmp_path: Path, inputs: Path, monkeypatch: Any
+) -> None:
+    """A directory replaced by a link after listing isn't followed."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("secret", encoding="utf-8")
+    sub = inputs / "dir" / "sub"
+
+    def swap() -> None:
+        os.rename(sub, inputs / "dir" / "moved")
+        os.symlink(outside, sub)
+
+    _after_first_stat("sub", swap, monkeypatch)
+    with pytest.raises(hashstep.Skip, match="changed"):
+        hashstep.collect([(str(inputs / "dir"), "DIRECTORY")])
+
+
+def test_directory_gone(inputs: Path, monkeypatch: Any) -> None:
+    """A directory removed after listing skips."""
+    sub = inputs / "dir" / "sub"
+
+    def remove() -> None:
+        os.unlink(sub / "c.txt")
+        os.rmdir(sub)
+
+    _after_first_stat("sub", remove, monkeypatch)
+    with pytest.raises(hashstep.Skip, match="changed"):
+        hashstep.collect([(str(inputs / "dir"), "DIRECTORY")])
+
+
+def test_directory_replaced_by_other(tmp_path: Path, inputs: Path) -> None:
+    """A path that is another directory or a file now skips."""
+    other = os.stat(tmp_path)
+    with pytest.raises(hashstep.Skip, match="changed"):
+        hashstep._walk(str(inputs), 10, hashstep.identity_of(other))
+    with pytest.raises(hashstep.Skip, match="changed"):
+        hashstep._walk(str(inputs / "a.txt"), 10, hashstep.identity_of(other))
+
+
+def test_directory_open_error(inputs: Path, monkeypatch: Any) -> None:
+    """A directory that can't be opened skips."""
+    status = os.stat(inputs)
+    opened = os.open
+
+    def failing(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        if flags & os.O_DIRECTORY:
+            raise PermissionError(path)
+        return opened(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", failing)
+    with pytest.raises(hashstep.Skip, match="unreadable"):
+        hashstep._walk(str(inputs), 10, hashstep.identity_of(status))
+
+
+def test_directory_list_error(inputs: Path, monkeypatch: Any) -> None:
+    """A directory that can be opened but not listed skips."""
+
+    def failing(descriptor: int) -> Any:
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(os, "scandir", failing)
+    with pytest.raises(hashstep.Skip, match="unreadable"):
+        hashstep.collect([(str(inputs), "DIRECTORY")])
+
+
 def test_entry_limit(tmp_path: Path, inputs: Path) -> None:
     """More files and directories than `max_entries` skip."""
     directory = [{"path": str(inputs / "dir"), "type": "DIRECTORY"}]
@@ -430,6 +545,20 @@ def test_failing_standard_output(monkeypatch: Any) -> None:
     replaced.close()
 
 
+def test_entry_limit_ceiling() -> None:
+    """`max_entries` up to the hard ceiling is accepted."""
+    request = hashstep.parse_request(
+        {
+            "version": 1,
+            "nonce": "n",
+            "max_bytes": 1,
+            "max_entries": hashstep.MAX_ENTRIES,
+            "inputs": [],
+        }
+    )
+    assert request.max_entries == hashstep.MAX_ENTRIES
+
+
 def test_default_entry_limit() -> None:
     """Without `max_entries`, the default limit applies."""
     request = hashstep.parse_request(
@@ -443,6 +572,9 @@ def test_default_entry_limit() -> None:
     [
         [],
         {"version": 2, "nonce": "n", "max_bytes": 1, "inputs": []},
+        {"version": True, "nonce": "n", "max_bytes": 1, "inputs": []},
+        {"version": 1.0, "nonce": "n", "max_bytes": 1, "inputs": []},
+        {"version": "1", "nonce": "n", "max_bytes": 1, "inputs": []},
         {"version": 1, "nonce": "", "max_bytes": 1, "inputs": []},
         {"version": 1, "nonce": "a b", "max_bytes": 1, "inputs": []},
         {"version": 1, "nonce": "n" * 65, "max_bytes": 1, "inputs": []},
@@ -452,6 +584,13 @@ def test_default_entry_limit() -> None:
         {"version": 1, "nonce": "n", "max_bytes": 1.5, "inputs": []},
         {"version": 1, "nonce": "n", "max_bytes": 1, "max_entries": -1, "inputs": []},
         {"version": 1, "nonce": "n", "max_bytes": 1, "max_entries": "9", "inputs": []},
+        {
+            "version": 1,
+            "nonce": "n",
+            "max_bytes": 1,
+            "max_entries": hashstep.MAX_ENTRIES + 1,
+            "inputs": [],
+        },
         {"version": 1, "nonce": "n", "max_bytes": 1, "inputs": {}},
         {"version": 1, "nonce": "n", "max_bytes": 1, "inputs": ["/a"]},
         {"version": 1, "nonce": "n", "max_bytes": 1, "inputs": [{"path": "a"}]},
@@ -501,6 +640,23 @@ def test_request_files(tmp_path: Path, monkeypatch: Any) -> None:
     monkeypatch.setattr(hashstep, "MAX_REQUEST_BYTES", 10)
     large = write_request(tmp_path / "large.json", [])
     assert run(large) == "TESCACHE1 - skip=request"
+
+
+def test_request_not_a_regular_file(tmp_path: Path) -> None:
+    """A request that is a named pipe or a directory skips, without blocking."""
+    pipe = tmp_path / "pipe.json"
+    os.mkfifo(pipe)
+    # in a process of its own, so that a blocking open can't hang the tests
+    result = subprocess.run(  # noqa: S603
+        [sys.executable, "-I", "-S", hashstep.__file__, str(pipe)],
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0
+    assert result.stdout == b"TESCACHE1 - skip=request\n"
+    assert run(pipe) == "TESCACHE1 - skip=request"
+    assert run(tmp_path) == "TESCACHE1 - skip=request"
 
 
 def test_deeply_nested_request(tmp_path: Path) -> None:

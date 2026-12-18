@@ -468,8 +468,9 @@ file, by default `/.tes-cache/request.json`:
 ```
 
 The nonce is 1 to 64 characters of `A-Z`, `a-z`, `0-9`, `_` and `-`; the
-paths are absolute container paths; `max_entries` (default 100000)
-limits the files and directories hashed, `max_bytes` their total size.
+paths are absolute container paths; `max_entries` (default 100000, at
+most 1000000) limits the files and directories hashed, `max_bytes` their
+total size.
 
 It hashes each input as the user's command sees it: a file by its content
 (links followed), a directory by every file and directory below it. The
@@ -486,13 +487,13 @@ TESCACHE1 c2f1 skip=<reason>
 
 | Reason | When |
 | --- | --- |
-| `request` | the request file is missing, larger than 16 MiB or invalid (the nonce is `-` if it has no valid one) |
+| `request` | the request file is missing, not a regular file (it is opened without blocking), larger than 16 MiB or invalid (the nonce is `-` if it has no valid one) |
 | `missing` | an input doesn't exist |
 | `type` | an input isn't of its declared type, or a directory holds something that is neither a file nor a directory (for example, a named pipe) |
 | `link` | a directory holds a link to a directory, or to anything outside it |
 | `size` | the inputs together are larger than `max_bytes` (checked before anything is read) |
 | `count` | the inputs hold more than `max_entries` files and directories |
-| `changed` | a file changed between listing and reading: another size, or no longer a regular file (files are opened without following a link at their path and without blocking, and read up to their listed size) |
+| `changed` | a file or directory changed between listing and reading: another size, no longer a regular file or directory, or another one (device and inode), or a file's size or times changed while it was read (files and directories are opened without following a link at their path, files also without blocking, and read up to their listed size) |
 | `unreadable` | an input can't be read |
 | `error` | an unexpected error |
 
@@ -505,11 +506,16 @@ executor, the hash step's too. A path at or below `/.tes-cache`, `/usr`,
 `/lib`, `/lib64`, `/bin`, `/sbin` or `/etc` could replace the request file,
 the step, the interpreter or its libraries, and so change the line: tasks
 with such paths must not get the step. The hash covers paths and
-contents, not file modes or owners. The step has no time limit of its
-own: `max_bytes` and `max_entries` (which counts a directory listed by
-several inputs each time) bound its work, and a gateway that adds
-it may also set a time limit for its executor where the TES service has
-one.
+contents, not file modes or owners. The step assumes that nothing else
+writes to the inputs while it runs or before the user's command starts
+(TES runs a task's executors one after the other, after the inputs were
+downloaded): the `changed` checks catch the changes that it can see, not
+every change. The step has no time limit of its own: `max_bytes` and
+`max_entries` (which counts a directory listed by several inputs each
+time) bound its work, and a gateway that adds it may also set a time
+limit for its executor where the TES service has one. Where it has none,
+a file system that stops answering stalls the step as it would stall the
+user's command on the same files.
 
 ## Data transfers
 
