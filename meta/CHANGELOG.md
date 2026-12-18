@@ -26,9 +26,9 @@ this train. Pins:
 
 - Pin `generic.routing.carbon` 0.1.0 in the extras `generic`,
   `generic-routing` and `experimental`, and `tes.routing.carbon` 0.1.0 in
-  `tes`, `tes-routing` and `experimental` (#113, #136).
+  `tes`, `tes-routing` and `experimental` (#136, #137).
 - Pin `tes.routing.distance` 0.3.0, which can record the input bytes per
-  location of routed tasks (#120, #136).
+  location of routed tasks (#120, #136, #137).
 
 ## 0.4.0
 
