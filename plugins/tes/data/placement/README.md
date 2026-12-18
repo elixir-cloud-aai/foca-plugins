@@ -85,12 +85,12 @@ rejected, and logical outputs are rejected. Errors of the plugin store
 fail the `forward` step; in `response`, after the backend accepted the
 task, they are recorded (`store_error`) instead.
 
-Annotations (counts, and the flags `budget_exceeded` and `store_error`): `inputs_from_index` and `inputs_at_default_node`
+Annotations: the counts `inputs_from_index` and `inputs_at_default_node`
 (logical inputs resolved by the index or sent to the default Node),
 `inputs_at_other_nodes` (logical inputs at another Node than the
 backend's, if the backend has the `node_label` label), `stale_entries`
-(entries of Nodes no longer configured, ignored), `outputs_recorded`,
-`outputs_unrecorded`, `budget_exceeded` and `store_error`.
+(entries of Nodes no longer configured, ignored), `outputs_recorded` and
+`outputs_unrecorded`; the flags `budget_exceeded` and `store_error`.
 
 ## Configuration
 
