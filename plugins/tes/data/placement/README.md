@@ -115,9 +115,9 @@ annotation `inputs_at_other_nodes` only.
 The index must be shared by all processes of the gateway: give FOCA a
 database for the plugin store. Without one, each process keeps its own
 index, and a process that didn't record an output sends its readers to
-the default Node. With the store off for the plugin
-(`plugins.available."tes.data.placement".store.enabled: false`), there is
-no index at all: logical inputs go to the default Node.
+the default Node. The same holds with the store off for the plugin
+(`plugins.available."tes.data.placement".store.enabled: false`): FOCA
+then keeps the plugin's entries in the memory of each process.
 
 | Setting | Type | Default | Description |
 | --- | --- | --- | --- |

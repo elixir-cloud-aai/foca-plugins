@@ -525,6 +525,32 @@ def test_rejected_tasks_take_no_budget() -> None:
     assert h.executions[-1].annotations == {"outputs_recorded": 1}
 
 
+def test_store_off_keeps_index_per_process() -> None:
+    """With the store off for the plugin, each process keeps its own index."""
+    conf = PluginsConfig.model_validate(
+        {
+            "available": {PLUGIN_ID: {"config": CONFIG, "store": {"enabled": False}}},
+            "pipeline": [{"id": "placement", "alternatives": [{"plugin": PLUGIN_ID}]}],
+        }
+    )
+    host = PluginHost(conf, api="tes")
+    try:
+        assert host.store_settings(PLUGIN_ID).mode == "off"
+        run = host.start(
+            make_inbound(make_task(outputs=["s3://fi-work/x"])), ALICE, request_id="r1"
+        )
+        run.request()
+        next(run.attempts([fi()])).succeeded(make_response(), remote_id="remote-1")
+        run = host.start(
+            make_inbound(make_task(["s3://work/x"])), ALICE, request_id="r2"
+        )
+        run.request()
+        attempt = next(run.attempts([cz()]))
+        assert urls(attempt.outbound.payload) == ["s3://fi-work/x"]
+    finally:
+        host.close()
+
+
 def test_failed_attempts_take_no_budget(host: PluginHost) -> None:
     """A store failure in one attempt takes no budget; the next takes it once.
 
