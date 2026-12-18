@@ -257,9 +257,10 @@ def normalize(url: str) -> str:
         url: URL.
 
     Returns:
-        The URL with lowercase scheme and host, percent-encoded unreserved
-        characters of the host decoded (RFC 3986, 6.2.2.2), and without the
-        default port of HTTP(S); path and other parts keep their case.
+        The URL with lowercase scheme and authority (host, port, user
+        information), percent-encoded unreserved characters of the
+        authority decoded (RFC 3986, 6.2.2.2), and without the default port
+        of HTTP(S); path and other parts keep their case.
     """
     scheme, separator, rest = url.partition("://")
     if not separator:

@@ -46,8 +46,8 @@ logical URL maps to the same path below each Node's prefix:
    `..;`), a backslash, `?`, `#`, whitespace or percent-encoding (`%`), or
    it is a prefix's root with a query or fragment. Prefixes match with
    lowercase scheme and host, with percent-encoded letters, digits, `-`,
-   `.`, `_` and `~` of the host decoded, and without the default port of
-   HTTP(S).
+   `.`, `_` and `~` of the authority (host and port) decoded, and without
+   the default port of HTTP(S).
 2. Rejects the task (`422`) if an **output is in the logical work dir**
    but no Node's storage: it would be written where the index can't find
    it (writing outputs to the executing Node's storage is
