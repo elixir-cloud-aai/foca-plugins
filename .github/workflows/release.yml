@@ -7,8 +7,8 @@
 # `prepare`, which then builds the distributions). Then it builds the
 # distributions with pinned tools (`prepare`) and attests their build
 # provenance (`attest`; GitHub artifact attestations). A package with an
-# image (`tes.data.crypt4gh`: the decryption image) then gets it built and
-# pushed by digest, untagged (`push`), the digest scanned and smoke tested
+# image (e.g., `tes.data.crypt4gh`: the decryption image) then gets it
+# built and pushed by digest, untagged (`push`), the digest scanned and smoke tested
 # without credentials (`scan`), and only then attested, signed and tagged
 # with the version (`image`); packages without an image skip these jobs.
 # Then it releases the distributions to PyPI (`pypi`)

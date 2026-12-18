@@ -16,6 +16,7 @@ gateway adds) is a JSON object::
 
     {"version": 1, "nonce": "<1 to 64 of A-Z a-z 0-9 _ ->",
      "max_bytes": <total size limit>,
+     "max_entries": <limit of files and directories; default 100000>,
      "inputs": [{"path": "<absolute container path>",
                  "type": "FILE" | "DIRECTORY"}, ...]}
 
@@ -25,7 +26,11 @@ file and directory below it, by path. Inside a directory, a symbolic link
 to a file in the same directory is hashed as that file; a link to a
 directory, or to anything outside the directory, is refused, as is
 anything that is neither a file nor a directory (e.g., a named pipe,
-which reading could block). Sizes are added up before anything is read.
+which reading could block). Sizes and entries are counted before
+anything is read; each file is opened without following a link at its
+path and without blocking, checked to be a regular file, and read up to
+the size seen when it was listed, so that a file that changes meanwhile
+is refused rather than read without limit.
 
 It prints exactly one line, of fewer than 300 bytes, to standard output:
 
@@ -45,7 +50,9 @@ environment variable or file outside the interpreter changes its imports.
 """
 
 from collections.abc import Iterable, Sequence
+import contextlib
 from dataclasses import dataclass
+import errno
 import hashlib
 import json
 import os
@@ -53,7 +60,7 @@ from pathlib import PurePosixPath
 import re
 import stat
 import sys
-from typing import Any, TextIO
+from typing import Any, TextIO, TypeGuard
 
 DEFAULT_REQUEST = "/.tes-cache/request.json"
 """Path of the request file in the task's containers."""
@@ -70,6 +77,13 @@ NONCE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 MAX_REQUEST_BYTES = 16 * 1024 * 1024
 """Largest request file that the script reads."""
 
+DEFAULT_MAX_ENTRIES = 100_000
+"""Most files and directories hashed, unless the request sets another limit
+(each takes some memory while the inputs are listed)."""
+
+CHUNK = 1024 * 1024
+"""Bytes read at a time."""
+
 REASONS = {
     "request": "the request file is missing, too large or invalid",
     "missing": "an input doesn't exist",
@@ -77,6 +91,8 @@ REASONS = {
     "is neither a file nor a directory",
     "link": "an input directory holds a link to a directory or out of it",
     "size": "the inputs together are larger than `max_bytes`",
+    "count": "the inputs hold more than `max_entries` files and directories",
+    "changed": "a file changed between listing and reading",
     "unreadable": "an input can't be read",
     "error": "an unexpected error",
 }
@@ -107,11 +123,13 @@ class Request:
         nonce: Value that the line repeats, so that the gateway knows the
             line is of this task.
         max_bytes: Largest total size of the inputs.
+        max_entries: Most files and directories to hash.
         inputs: Container paths and types (`FILE` or `DIRECTORY`).
     """
 
     nonce: str
     max_bytes: int
+    max_entries: int
     inputs: tuple[tuple[str, str], ...]
 
 
@@ -122,8 +140,8 @@ class Entry:
     Attributes:
         path: Container path.
         kind: `FILE` or `DIRECTORY`.
-        source: Path to read a file's content from (the target of a link
-            inside an input directory, else `path`); `None` for directories.
+        source: Path to read a file's content from (the resolved target if
+            `path` is a link, else `path`); `None` for directories.
         size: Size of a file in bytes; 0 for directories.
     """
 
@@ -172,13 +190,13 @@ def parse_request(data: Any) -> Request:
         raise Skip("request")
     nonce = data.get("nonce")
     max_bytes = data.get("max_bytes")
+    max_entries = data.get("max_entries", DEFAULT_MAX_ENTRIES)
     inputs = data.get("inputs")
     if (
         not isinstance(nonce, str)
         or not NONCE.fullmatch(nonce)
-        or not isinstance(max_bytes, int)
-        or isinstance(max_bytes, bool)
-        or max_bytes < 0
+        or not _count(max_bytes)
+        or not _count(max_entries)
         or not isinstance(inputs, list)
     ):
         raise Skip("request")
@@ -195,7 +213,24 @@ def parse_request(data: Any) -> Request:
         ):
             raise Skip("request")
         checked.append((path, kind))
-    return Request(nonce=nonce, max_bytes=max_bytes, inputs=tuple(checked))
+    return Request(
+        nonce=nonce,
+        max_bytes=max_bytes,
+        max_entries=max_entries,
+        inputs=tuple(checked),
+    )
+
+
+def _count(value: Any) -> TypeGuard[int]:
+    """Check whether a value of a request is a count.
+
+    Args:
+        value: Value.
+
+    Returns:
+        Whether it is an integer of at least 0 (not a Boolean).
+    """
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
 def nonce_of(path: str) -> str:
@@ -210,7 +245,9 @@ def nonce_of(path: str) -> str:
     try:
         with open(path, "rb") as handle:
             data = json.loads(handle.read(MAX_REQUEST_BYTES + 1))
-    except (OSError, ValueError):
+    # any error (e.g., `RecursionError` of deeply nested JSON): the step must
+    # still print its line
+    except Exception:
         return "-"
     nonce = data.get("nonce") if isinstance(data, dict) else None
     return nonce if isinstance(nonce, str) and NONCE.fullmatch(nonce) else "-"
@@ -263,19 +300,21 @@ def _inside(root: str, path: str) -> bool:
     return path == root or path.startswith(root.rstrip("/") + "/")
 
 
-def _walk(path: str) -> list[Entry]:
+def _walk(path: str, limit: int) -> list[Entry]:
     """List a directory input and everything below it.
 
     Args:
         path: Container path of the directory (normalized).
+        limit: Most entries to list.
 
     Returns:
         Entries of the directory itself, its directories and files.
 
     Raises:
-        Skip: The directory holds a link to a directory or out of it
-            (`link`), something that is neither a file nor a directory
-            (`type`), or can't be read (`unreadable`).
+        Skip: The directory holds more than `limit` entries (`count`), a
+            link to a directory or out of it (`link`), something that is
+            neither a file nor a directory (`type`), or can't be read
+            (`unreadable`).
     """
     root = os.path.realpath(path)
     entries = [Entry(path=path, kind=DIRECTORY)]
@@ -284,11 +323,15 @@ def _walk(path: str) -> list[Entry]:
         directory = pending.pop()
         try:
             with os.scandir(directory) as listing:
-                children = list(listing)
+                names: list[str] = []
+                for child in listing:
+                    if len(entries) + len(names) >= limit:
+                        raise Skip("count")
+                    names.append(child.name)
         except OSError as error:
             raise Skip("unreadable") from error
-        for child in children:
-            child_path = f"{directory}/{child.name}"
+        for name in names:
+            child_path = f"{directory}/{name}"
             status = _stat(child_path, follow=False)
             if stat.S_ISLNK(status.st_mode):
                 target = os.path.realpath(child_path)
@@ -308,11 +351,14 @@ def _walk(path: str) -> list[Entry]:
     return entries
 
 
-def collect(inputs: Iterable[tuple[str, str]]) -> list[Entry]:
+def collect(
+    inputs: Iterable[tuple[str, str]], limit: int = DEFAULT_MAX_ENTRIES
+) -> list[Entry]:
     """List what the combined hash covers, without reading any file.
 
     Args:
         inputs: Container paths and declared types of the inputs.
+        limit: Most entries to list.
 
     Returns:
         The entries, without duplicates (an input inside a directory input,
@@ -320,7 +366,8 @@ def collect(inputs: Iterable[tuple[str, str]]) -> list[Entry]:
 
     Raises:
         Skip: An input doesn't exist (`missing`), isn't of its declared type
-            (`type`), or can't be hashed safely (cf. `_walk()`).
+            (`type`), the inputs hold more than `limit` entries (`count`),
+            or can't be hashed safely (cf. `_walk()`).
     """
     entries: dict[tuple[str, bytes], Entry] = {}
     for raw_path, kind in inputs:
@@ -329,35 +376,65 @@ def collect(inputs: Iterable[tuple[str, str]]) -> list[Entry]:
         if kind == "FILE":
             if not stat.S_ISREG(status.st_mode):
                 raise Skip("type")
-            found = [Entry(path, FILE, path, status.st_size)]
+            found = [Entry(path, FILE, os.path.realpath(path), status.st_size)]
         else:
             if not stat.S_ISDIR(status.st_mode):
                 raise Skip("type")
-            found = _walk(path)
+            found = _walk(path, limit)
         for entry in found:
             entries[entry.path, entry.kind] = entry
+            if len(entries) > limit:
+                raise Skip("count")
     return list(entries.values())
 
 
-def digest(path: str) -> bytes:
-    """Hash the content of a file.
+def digest(path: str, size: int) -> bytes:
+    """Hash the content of a file, as it was listed.
+
+    The file is opened without following a link at its path and without
+    blocking (e.g., on a named pipe put there since it was listed), must be
+    a regular file, and is read up to its listed size, so that a file that
+    changed meanwhile is refused rather than read without limit.
 
     Args:
-        path: Path of the file.
+        path: Path of the file (resolved, if it was a link).
+        size: Size of the file when it was listed, in bytes.
 
     Returns:
         Its SHA-256 digest (32 bytes).
 
     Raises:
-        Skip: The file can't be read (`unreadable`), or is gone (`missing`).
+        Skip: The file is gone (`missing`), changed since it was listed
+            (`changed`: another size, no longer a regular file, or a link
+            now), or can't be read (`unreadable`).
     """
     try:
-        with open(path, "rb") as handle:
-            return hashlib.file_digest(handle, "sha256").digest()
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError as error:
         raise Skip("missing") from error
     except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise Skip("changed") from error
         raise Skip("unreadable") from error
+    try:
+        status = os.fstat(descriptor)
+        if not stat.S_ISREG(status.st_mode) or status.st_size != size:
+            raise Skip("changed")
+        content = hashlib.sha256()
+        left = size
+        while left:
+            chunk = os.read(descriptor, min(CHUNK, left))
+            if not chunk:
+                raise Skip("changed")
+            content.update(chunk)
+            left -= len(chunk)
+        if os.read(descriptor, 1):
+            raise Skip("changed")
+        return content.digest()
+    except OSError as error:
+        raise Skip("unreadable") from error
+    finally:
+        os.close(descriptor)
 
 
 def combine(items: Iterable[tuple[str, bytes, bytes]]) -> str:
@@ -398,14 +475,14 @@ def hash_inputs(request: Request) -> str:
     Raises:
         Skip: The inputs can't be hashed safely (a reason of `REASONS`).
     """
-    entries = collect(request.inputs)
+    entries = collect(request.inputs, request.max_entries)
     if sum(entry.size for entry in entries) > request.max_bytes:
         raise Skip("size")
     return combine(
         (
             entry.path,
             entry.kind,
-            digest(entry.source) if entry.source is not None else b"",
+            digest(entry.source, entry.size) if entry.source is not None else b"",
         )
         for entry in entries
     )
@@ -442,20 +519,24 @@ def main(argv: Sequence[str] | None = None, out: TextIO | None = None) -> int:
     stream = sys.stdout if out is None else out
     path = args[0] if args else DEFAULT_REQUEST
     nonce = "-"
+    # The step must never fail the task: every error gives a skip line
     try:
         if len(args) > 1:
             raise Skip("request")
-        request = read_request(path)
+        try:
+            request = read_request(path)
+        except Skip:
+            nonce = nonce_of(path)
+            raise
         nonce = request.nonce
         text = line(nonce, combined=hash_inputs(request))
     except Skip as skip:
-        if nonce == "-" and len(args) <= 1:
-            nonce = nonce_of(path)
         text = line(nonce, reason=skip.reason)
-    # The step must never fail the task
     except Exception:
         text = line(nonce, reason="error")
-    print(text, file=stream, flush=True)
+    # e.g., standard output closed: nothing else can be done
+    with contextlib.suppress(Exception):
+        print(text, file=stream, flush=True)
     return 0
 
 

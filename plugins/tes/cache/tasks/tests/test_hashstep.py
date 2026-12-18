@@ -10,6 +10,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 from typing import Any
@@ -278,7 +279,7 @@ def test_size_limit(tmp_path: Path, inputs: Path, monkeypatch: Any) -> None:
     exact = write_request(tmp_path / "r1.json", entries, max_bytes=9)
     assert combined_of(run(exact))
 
-    def forbidden(path: str) -> bytes:
+    def forbidden(path: str, size: int) -> bytes:
         raise AssertionError(f"{path} was read")
 
     monkeypatch.setattr(hashstep, "digest", forbidden)
@@ -319,7 +320,83 @@ def test_unreadable_stat(monkeypatch: Any) -> None:
 def test_file_gone_before_reading(tmp_path: Path) -> None:
     """A file removed between listing and reading skips."""
     with pytest.raises(hashstep.Skip, match="missing"):
-        hashstep.digest(str(tmp_path / "gone"))
+        hashstep.digest(str(tmp_path / "gone"), 0)
+
+
+@pytest.mark.parametrize("content", [b"grown!", b"tiny"])
+def test_file_changed_size(tmp_path: Path, content: bytes) -> None:
+    """A file whose size changed since it was listed skips."""
+    path = tmp_path / "f"
+    path.write_bytes(content)
+    with pytest.raises(hashstep.Skip, match="changed"):
+        hashstep.digest(str(path), 5)
+
+
+def test_file_grows_while_read(tmp_path: Path, monkeypatch: Any) -> None:
+    """Data beyond the listed size, or less of it, skips."""
+    path = tmp_path / "f"
+    path.write_bytes(b"12345")
+    reads = iter([b"12345", b"6"])
+    monkeypatch.setattr(os, "read", lambda fd, n: next(reads))
+    with pytest.raises(hashstep.Skip, match="changed"):
+        hashstep.digest(str(path), 5)
+    monkeypatch.setattr(os, "read", lambda fd, n: b"")
+    with pytest.raises(hashstep.Skip, match="changed"):
+        hashstep.digest(str(path), 5)
+
+
+def test_file_read_error(tmp_path: Path, monkeypatch: Any) -> None:
+    """An error while reading skips."""
+    path = tmp_path / "f"
+    path.write_bytes(b"12345")
+
+    def failing(fd: int, n: int) -> bytes:
+        raise OSError("I/O error")
+
+    monkeypatch.setattr(os, "read", failing)
+    with pytest.raises(hashstep.Skip, match="unreadable"):
+        hashstep.digest(str(path), 5)
+
+
+def test_file_replaced_by_link_or_pipe(tmp_path: Path) -> None:
+    """A file replaced by a link or a named pipe skips, without blocking."""
+    target = tmp_path / "target"
+    target.write_bytes(b"12345")
+    link = tmp_path / "link"
+    link.symlink_to(target)
+    with pytest.raises(hashstep.Skip, match="changed"):
+        hashstep.digest(str(link), 5)
+    pipe = tmp_path / "pipe"
+    os.mkfifo(pipe)
+    with pytest.raises(hashstep.Skip, match="changed"):
+        hashstep.digest(str(pipe), 0)
+
+
+def test_entry_limit(tmp_path: Path, inputs: Path) -> None:
+    """More files and directories than `max_entries` skip."""
+    directory = [{"path": str(inputs / "dir"), "type": "DIRECTORY"}]
+    # the directory, its subdirectory and file
+    exact = write_request(tmp_path / "r1.json", directory, max_entries=3)
+    assert combined_of(run(exact))
+    over = write_request(tmp_path / "r2.json", directory, max_entries=2)
+    assert run(over) == "TESCACHE1 n0nce skip=count"
+    files = [
+        {"path": str(inputs / "a.txt"), "type": "FILE"},
+        {"path": str(inputs / "b.txt"), "type": "FILE"},
+    ]
+    assert combined_of(run(write_request(tmp_path / "r3.json", files, max_entries=2)))
+    assert (
+        run(write_request(tmp_path / "r4.json", files, max_entries=1))
+        == "TESCACHE1 n0nce skip=count"
+    )
+
+
+def test_default_entry_limit(tmp_path: Path, inputs: Path) -> None:
+    """Without `max_entries`, the default limit applies."""
+    request = hashstep.parse_request(
+        {"version": 1, "nonce": "n", "max_bytes": 1, "inputs": []}
+    )
+    assert request.max_entries == hashstep.DEFAULT_MAX_ENTRIES
 
 
 @pytest.mark.parametrize(
@@ -334,6 +411,8 @@ def test_file_gone_before_reading(tmp_path: Path) -> None:
         {"version": 1, "nonce": "n", "max_bytes": -1, "inputs": []},
         {"version": 1, "nonce": "n", "max_bytes": True, "inputs": []},
         {"version": 1, "nonce": "n", "max_bytes": 1.5, "inputs": []},
+        {"version": 1, "nonce": "n", "max_bytes": 1, "max_entries": -1, "inputs": []},
+        {"version": 1, "nonce": "n", "max_bytes": 1, "max_entries": "9", "inputs": []},
         {"version": 1, "nonce": "n", "max_bytes": 1, "inputs": {}},
         {"version": 1, "nonce": "n", "max_bytes": 1, "inputs": ["/a"]},
         {"version": 1, "nonce": "n", "max_bytes": 1, "inputs": [{"path": "a"}]},
@@ -385,6 +464,21 @@ def test_request_files(tmp_path: Path, monkeypatch: Any) -> None:
     assert run(large) == "TESCACHE1 - skip=request"
 
 
+def test_deeply_nested_large_request(tmp_path: Path, monkeypatch: Any) -> None:
+    """A large, deeply nested request file still gives a skip line."""
+    monkeypatch.setattr(hashstep, "MAX_REQUEST_BYTES", 100_000)
+    nested = tmp_path / "nested.json"
+    nested.write_text("[" * 100_010, encoding="utf-8")
+    assert run(nested) == "TESCACHE1 - skip=request"
+
+
+def test_closed_output() -> None:
+    """A closed standard output doesn't fail the step."""
+    out = io.StringIO()
+    out.close()
+    assert hashstep.main(["/nonexistent/request.json"], out) == 0
+
+
 def test_empty_inputs(tmp_path: Path) -> None:
     """A request without inputs gives the hash of nothing."""
     request = write_request(tmp_path / "r.json", [])
@@ -427,11 +521,14 @@ def test_default_request_path(monkeypatch: Any, capsys: Any) -> None:
 
 
 def test_reasons_are_documented() -> None:
-    """Every reason that the step uses is in `REASONS`."""
+    """Every reason that the step uses is in `REASONS` and the README."""
     source = Path(hashstep.__file__).read_text(encoding="utf-8")
-    used = set(__import__("re").findall(r'Skip\("([a-z]+)"\)', source))
-    used.add("error")
+    used = set(re.findall(r'Skip\("([a-z]+)"\)', source)) | {"error"}
     assert used == set(hashstep.REASONS)
+    readme = (Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
+    section = readme.split("## Hash step", 1)[1].split("\n## ", 1)[0]
+    documented = set(re.findall(r"^\| `([a-z]+)` \|", section, flags=re.MULTILINE))
+    assert documented == set(hashstep.REASONS)
 
 
 def test_runs_as_script_in_isolated_mode(tmp_path: Path, inputs: Path) -> None:

@@ -336,7 +336,7 @@ jobs:
   # the image again on the plugin's tag. Always runs (a few minutes), so that
   # the gate needs no rule for a skip
   smoke:
-    name: Smoke test
+    name: Smoke test (decryption)
     needs: changes
     runs-on: ubuntu-latest
     timeout-minutes: 20

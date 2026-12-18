@@ -11,7 +11,7 @@
 # `elixircloud/foca-plugin-tes-cache-tasks-hashstep:<version>`.
 
 # Base image by digest (the same as the decryption image of
-# `tes.data.crypt4gh`, so that nodes that run both pull its layers once)
+# `tes.data.crypt4gh`; bump both together)
 FROM python:3.13-slim-trixie@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90
 
 LABEL org.opencontainers.image.title="TES job cache hash step"

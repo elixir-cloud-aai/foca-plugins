@@ -191,8 +191,9 @@ context; `<package>/image/smoke.sh IMAGE`, if it exists, is its smoke test.
 CI builds, smoke tests and scans it for every pull request and push
 (jobs `smoke` and `smoke-cache`), and uploads the findings that have a fix
 to code scanning: check the open alerts before a release, as the release's
-scan fails on the same ones. CI fails on them only if the package is affected, so that a
-finding for one image doesn't block the other packages.
+scan fails on the same ones. CI fails on them only if the package is
+affected, so that a finding for one image doesn't block the other
+packages.
 
 To add an image to a package, add the name of its Docker Hub repository to
 `IMAGES` in `scripts/release.py` (the job `prepare` fails for a package

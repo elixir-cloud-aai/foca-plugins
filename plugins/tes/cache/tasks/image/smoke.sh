@@ -4,10 +4,11 @@
 # inputs and the request file mounted read-only, a read-only root file
 # system, no network and the image's user (not root), and checks that it
 # prints one hash line with the expected hash (computed here with
-# `sha256sum`), the same hash when run again and as another user, another
-# hash for changed inputs, and a skip line, with exit status 0, for inputs
-# above the size limit and for a missing request. Needs Docker; the image
-# must be built.
+# `sha256sum`), the same hash when run again and as another user, the
+# expected other hash for changed inputs, and skip lines, with exit status
+# 0, for inputs above the size limit, a file that the image's user can't
+# read, a link out of an input directory and a missing request. Needs
+# Docker; the image must be built.
 #
 # Usage: image/smoke.sh IMAGE
 
@@ -45,11 +46,12 @@ step() {
 }
 
 # The expected hash: the encoding of `combine()` in `hashstep.py`, items
-# sorted by path (kind, path, then the content's digest for files)
+# sorted by path (kind, path, then the content's digest for files), with
+# the content $1 of `a.txt`
 expected() {
   {
     printf 'TESCACHE1\0'
-    for entry in "F:/data/a.txt:alpha" "D:/data/dir" "D:/data/dir/sub" \
+    for entry in "F:/data/a.txt:$1" "D:/data/dir" "D:/data/dir/sub" \
       "F:/data/dir/sub/c.txt:gamma"; do
       kind="${entry%%:*}"
       rest="${entry#*:}"
@@ -65,17 +67,29 @@ expected() {
 }
 
 request 1000
-want="TESCACHE1 smoke1 in=$(expected) stop=0"
+want="TESCACHE1 smoke1 in=$(expected alpha) stop=0"
 got="$(step)"
 [[ "${got}" == "${want}" ]] || fail "Hash line differs: got '${got}', want '${want}'"
 [[ "$(step)" == "${want}" ]] || fail "Hash differs when run again"
 [[ "$(step 12345:12345)" == "${want}" ]] || fail "Hash differs for another user"
 
 printf 'alpha2' > "${work}/in/a.txt"
-[[ "$(step)" != "${want}" ]] || fail "Hash unchanged for changed inputs"
+want="TESCACHE1 smoke1 in=$(expected alpha2) stop=0"
+[[ "$(step)" == "${want}" ]] || fail "Hash line differs for changed inputs"
 
 request 5
 [[ "$(step)" == "TESCACHE1 smoke1 skip=size" ]] || fail "No skip above the size limit"
+
+# A file that the image's user (65532) can't read, and a link out of an
+# input directory, skip
+request 1000
+chmod 0600 "${work}/in/a.txt"
+[[ "$(step)" == "TESCACHE1 smoke1 skip=unreadable" ]] ||
+  fail "No skip for an unreadable file"
+chmod 0644 "${work}/in/a.txt"
+ln -s /etc/hostname "${work}/in/dir/out"
+[[ "$(step)" == "TESCACHE1 smoke1 skip=link" ]] || fail "No skip for a link out"
+rm "${work}/in/dir/out"
 
 rm "${work}/req/request.json"
 [[ "$(step)" == "TESCACHE1 - skip=request" ]] || fail "No skip without request"
