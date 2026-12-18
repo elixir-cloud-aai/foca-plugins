@@ -628,7 +628,7 @@ def test_failed_attempts_take_no_budget(host: PluginHost) -> None:
 
 
 def test_full_store_fails_forwarding() -> None:
-    """Without room for the budget counter, tasks with outputs fail."""
+    """A store failure while checking the budget fails forwarding."""
     plugin = Placement(PLUGIN_ID, PlacementConfig.model_validate(CONFIG))
     outbound = make_outbound(make_task(outputs=["s3://fi-work/y"]), backend=fi())
     with pytest.raises(StoreError):
@@ -722,7 +722,7 @@ def test_store_errors_fail_forwarding() -> None:
 
 
 def test_store_errors_after_acceptance_are_recorded() -> None:
-    """Failed writes of an accepted task are annotated, not raised."""
+    """Failed budget or index writes of an accepted task are annotated."""
     plugin = Placement(PLUGIN_ID, PlacementConfig.model_validate(CONFIG))
     ctx = make_context(store=FailingStore(), state={"written": [["fi", "a", False]]})
     plugin.on_response(make_response(), ctx)

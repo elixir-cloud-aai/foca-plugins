@@ -122,8 +122,9 @@ class LocationIndexConfig(BaseModel):
             logical inputs; requests that need more are rejected.
         max_writes_per_owner: Most index entries that one owner writes per
             `budget_window` (overwrites count too); tasks beyond are
-            rejected until the window ends, so that no owner can fill the
-            store for all.
+            rejected until the window ends (tasks that passed the check
+            together run, but their outputs beyond the budget aren't
+            recorded), so that no owner can fill the store for all.
         budget_window: Seconds of the windows of the write budgets, fixed
             from an owner's first write in a window.
         index_unattributed_clients: Whether service clients that name no
@@ -501,7 +502,7 @@ class LocationIndex:
             StoreError: The store failed.
         """
         taken = self.store.get(self.store.key_for(WRITES_KEY, *self.owner), 0)
-        return isinstance(taken, int) and taken + writes <= limit
+        return bool(taken + writes <= limit)
 
     def reserve(self, writes: int, limit: int, window: float) -> bool:
         """Take writes from the owner's budget of the current window.
