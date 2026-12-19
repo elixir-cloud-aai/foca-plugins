@@ -84,8 +84,8 @@ The design, its limits and the tests that shaped it are in
   than fit, the step skips them (`skip=count`) instead of running out of
   memory, and the task isn't counted. For example, with the defaults
   (half of the memory, 2 KiB per entry), a task with 1 GB gets about
-  228000 entries, one with 0.1 GB about 8000, one with 4 GB about 960000, and one
-  with 4.1 GB or more the ceiling of 1000000;
+  228000 entries, one with 0.1 GB about 8000, one with 4 GB about
+  960000, and one with about 4.2 GB or more the ceiling of 1000000;
 - the task with the step, as compact JSON, is at most the backend's
   `max_task_bytes` (`task_too_large`).
 
@@ -177,9 +177,9 @@ no personal data), until the store's `max_ttl`:
 | `reruns` | Tasks that the safety rule ran once more without the step |
 
 Per task, the store keeps a mark that it was counted (an atomic
-counter), by the task's identifier, for `cache_ttl`. Neither holds file
-names, URLs or hashes; log lines name
-task identifiers, run times and core-seconds only. Core-seconds are
+counter), by the task's identifier, for `cache_ttl`. Counters and marks
+hold no file names, URLs or hashes; the log line of a repeat names its
+task identifier, run time and core-seconds only. Core-seconds are
 allocation-based estimates (requested cores times run time), and a lower
 bound of what a cache would save: a tool that writes a date into its
 output makes the next step miss, where a copy would have kept the bytes.
@@ -312,7 +312,7 @@ Don't set `on_failure: skip` (see [Limits](#limits)).
 | `step_memory_share` | number | `0.5` | Share of a task's memory that the step may use (above 0, at most 1) |
 | `step_entry_bytes` | integer | `2048` | Memory of the step per file or directory, in bytes (at least 512) |
 | `cache_ttl` | number | `604800` (7 days) | Seconds that entries, the steps' records and the marks of counted tasks are kept, cut to the store's `max_ttl` if larger; above the longest run time of tasks |
-| `entry_tasks` | integer | `8` | Items kept per owner and pre-key (1 to 16, so that an entry stays below FOCA's default `max_entry_size` of 4 KiB) |
+| `entry_tasks` | integer | `8` | Items kept per owner and pre-key (1 to 16, so that an entry of about 0.13 KB per item stays below FOCA's default `max_entry_size` of 4 KiB) |
 | `mutable_image_tags` | list of strings | `["latest"]` | Image tags that are not cached; has an effect only with `require_image_digest: false` |
 | `require_image_digest` | boolean | `true` | Cache only images pinned by digest; turn it off only if image tags other than `mutable_image_tags` never move |
 | `tag_prefix` | string | `cache.` | Prefix of the tags that the plugin reads (`mode`, `network`); callers' tags under it are removed from every task; empty: none are read or removed |
@@ -393,8 +393,8 @@ through Python's `hashlib`.
 
 **Limits.** TES mounts a task's inputs, outputs and volumes into every
 executor, the hash step's too. A path at, below or above (`/`)
-`/.tes-cache`, `/usr`,
-`/lib`, `/lib64`, `/bin`, `/sbin` or `/etc` could replace the request file,
+`/.tes-cache`, `/usr`, `/lib`, `/lib64`, `/bin`, `/sbin` or `/etc` could
+replace the request file,
 the step, the interpreter or its libraries, and so change the line: the
 plugin gives tasks with such paths no step (`reserved_path`, see [What it
 does](#what-it-does)); other gateways that add the step must do the same.
@@ -428,17 +428,17 @@ pre-key, or of the task identifier:
 
 - per owner and pre-key, for `cache_ttl`: up to `entry_tasks` items, each
   the combined hash of a completed task's input bytes, its identifier at
-  the gateway, its backend's URL, run time, core-seconds and date;
+  the gateway, run time, core-seconds and date;
 - per task, for `cache_ttl`: the nonce of its hash step, the backend's
   URL, the step's image, the key of its entry and its `cache.mode`; and
   a mark that it was counted;
 - per day, for all owners: the counters of the [Report](#report), under
   plain keys.
 
-No task payloads, URLs, file names, hashes of single files or tokens are
-stored. The entries are personal data (they belong to an identifiable
-owner): set the key secret, and a `max_ttl` of the store that fits your
-retention.
+No task payloads, task URLs, file names, hashes of single files or
+tokens are stored (the step's record holds the backend's URL). The
+entries are personal data (they belong to an identifiable owner): set
+the key secret, and a `max_ttl` of the store that fits your retention.
 
 **Size.** Each task with the step adds about 0.9 KB as FOCA counts it
 (its record, about 0.45 KB; its mark, about 0.15 KB; a new item or

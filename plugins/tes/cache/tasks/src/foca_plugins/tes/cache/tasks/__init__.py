@@ -222,10 +222,10 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
     data_stored = (
         "Per owner (hashed) and pre-key (a hash of the task's executors and"
         " paths): the hash of the input bytes, identifiers of the tasks at"
-        " the gateway, their backends, run times and dates, for up to"
-        " 'cache_ttl'",
-        "Per task identifier: the nonce of its hash step and the key of its"
-        " entry, and what was counted for it, for up to 'cache_ttl'",
+        " the gateway, run times and dates, for up to 'cache_ttl'",
+        "Per task identifier: the nonce of its hash step, its backend's URL,"
+        " the step's image and the key of its entry, and a mark that it was"
+        " counted, for up to 'cache_ttl'",
         "Daily counters of all owners: tasks hashed, repeats, run time and"
         " core time that copies would have saved",
     )
@@ -520,7 +520,6 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         item = {
             "h": value,
             "t": event.task_id,
-            "b": event.backend,
             "s": seconds,
             "c": core_seconds,
             "d": int(datetime.now(UTC).timestamp()),

@@ -663,7 +663,7 @@ def test_repeat_counted() -> None:
     entry = h.store.get(h.store.get(h.store.key_for(STEP_KEY, "t2"))["entry"])
     assert [item["t"] for item in entry] == ["t2"]
     assert entry[0]["h"] == HASH
-    assert entry[0]["b"] == url()
+    assert "b" not in entry[0]  # the backend is part of the pre-key
     assert entry[0]["s"] == 600.0
 
 

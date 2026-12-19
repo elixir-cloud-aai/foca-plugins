@@ -171,7 +171,7 @@ plugin must not be combined with such plugins until proTES can run the
 
 For each task whose step printed a hash after the user's command
 started, the plugin reads the entry of the task's owner and pre-key: up
-to `entry_tasks` items (input hash, task identifier, backend URL, run
+to `entry_tasks` items (input hash, task identifier, run
 time, core-seconds, date), newest first. If an item has the same hash and
 another task identifier, the task is a **repeat**: it could have been
 copied. Unless the caller asked for `cache.mode=refresh`, the plugin adds
@@ -214,10 +214,10 @@ clients (`unattributed_client`), unless the operator sets
 In FOCA's plugin store: the gateway's database when it has one (shared by
 processes and replicas), otherwise per process. Per owner and pre-key the
 entry, per task its step's record and an atomic mark that it was
-counted, each for `cache_ttl`; per day the counters. No task payloads, URLs, file names or
-tokens are stored. Entries are lists updated by read, change and write:
-two tasks finishing at the same moment may lose one item, which costs a
-later repeat, not a false one.
+counted, each for `cache_ttl`; per day the counters. No task
+payloads, task URLs, file names or tokens are stored. Entries are lists
+updated by read, change and write: two tasks finishing at the same
+moment may lose one item, which costs a later repeat, not a false one.
 
 ## Trust
 
