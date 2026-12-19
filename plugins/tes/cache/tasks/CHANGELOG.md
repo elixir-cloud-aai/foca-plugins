@@ -21,7 +21,7 @@ docs).
   `lineage_locations` and `max_lineage_checks` and the parameter `reuse`
   are gone; `step_image` is required, and `backends` lists the backends
   whose tasks get the step. It needs proTES' hook of finished stages
-  (proTES#614). BREAKING CHANGE: configurations of the earlier, unreleased
+  (proTES#614). Configurations of the earlier, unreleased
   version are refused (#139).
 
 ### Features

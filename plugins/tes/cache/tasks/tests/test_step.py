@@ -10,6 +10,7 @@ from foca_plugins.tes.cache.tasks.step import (
     BASE_BYTES,
     COMMAND,
     REQUEST_PATH,
+    STEP_VERSION,
     add_step,
     find_line,
     keep_logs,
@@ -219,3 +220,8 @@ def test_no_run_seconds(executor_logs: list[Any]) -> None:
     """Without start and end of the user's executors, the run time is unknown."""
     assert run_seconds(remote(*executor_logs)) is None
     assert run_seconds(remote(logs=[])) is None
+
+
+def test_step_version_is_the_programs() -> None:
+    """The pre-key changes with the version of the step's protocol."""
+    assert STEP_VERSION == hashstep.VERSION

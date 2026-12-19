@@ -17,7 +17,7 @@ from typing import Any
 
 from foca_plugins.tes.cache.tasks import hashstep
 
-STEP_VERSION = 1
+STEP_VERSION = hashstep.VERSION
 """Version of the hash step's request and line (part of each pre-key)."""
 
 REQUEST_PATH = hashstep.DEFAULT_REQUEST
@@ -98,7 +98,7 @@ def add_step(
     ]
 
 
-def _items(value: Any) -> list[Any]:
+def _sequence(value: Any) -> list[Any]:
     """Get the items of a list of a remote task.
 
     Args:
@@ -121,7 +121,7 @@ def _task_logs(remote: Mapping[str, Any]) -> list[Any]:
     Returns:
         Its task logs; none if they aren't a list.
     """
-    return _items(remote.get("logs"))
+    return _sequence(remote.get("logs"))
 
 
 def _executor_logs(log: Any) -> list[Any]:
@@ -133,7 +133,7 @@ def _executor_logs(log: Any) -> list[Any]:
     Returns:
         Its executor logs; none if it is no mapping or they aren't a list.
     """
-    return _items(log.get("logs") if isinstance(log, Mapping) else None)
+    return _sequence(log.get("logs") if isinstance(log, Mapping) else None)
 
 
 def keep_logs(remote: Mapping[str, Any]) -> list[list[int]]:

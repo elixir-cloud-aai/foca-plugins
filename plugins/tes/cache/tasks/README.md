@@ -84,8 +84,8 @@ The design, its limits and the tests that shaped it are in
   than fit, the step skips them (`skip=count`) instead of running out of
   memory, and the task isn't counted. For example, with the defaults
   (half of the memory, 2 KiB per entry), a task with 1 GB gets about
-  228000 entries, one with 0.1 GB about 8000, and one with 4 GB or more
-  the ceiling of 1000000;
+  228000 entries, one with 0.1 GB about 8000, one with 4 GB about 960000, and one
+  with 4.1 GB or more the ceiling of 1000000;
 - the task with the step, as compact JSON, is at most the backend's
   `max_task_bytes` (`task_too_large`).
 
@@ -211,6 +211,10 @@ output makes the next step miss, where a copy would have kept the bytes.
 
 - **Counting only.** No task is stopped or copied: the step always exits
   with 0, and the user's command always runs.
+- **Reserved paths:** tasks with an input, output, output path prefix or
+  volume at, below or above `/.tes-cache`, `/usr`, `/lib`, `/lib64`,
+  `/bin`, `/sbin` or `/etc` get no step and aren't counted (see [What it
+  does](#what-it-does) and [Hash step](#hash-step)).
 - **A backend that refuses the task with the step** fails that attempt;
   the gateway then tries the next candidate, which may get the step too.
   The plugin can't send the same task to the same backend once more
@@ -301,7 +305,7 @@ Don't set `on_failure: skip` (see [Limits](#limits)).
 | `backends` | map of backend identifiers to objects | `{}` | Backends whose tasks get the hash step (FOCA's `Backend.id`, the normalized base URL unless configured otherwise), with the settings below; none by default: no task gets the step |
 | `step_memory_share` | number | `0.5` | Share of a task's memory that the step may use (above 0, at most 1) |
 | `step_entry_bytes` | integer | `2048` | Memory of the step per file or directory, in bytes (at least 512) |
-| `cache_ttl` | number | `604800` (7 days) | Seconds that entries, the steps' records and what was counted per task are kept, at most the store's `max_ttl`; above the longest run time of tasks |
+| `cache_ttl` | number | `604800` (7 days) | Seconds that entries, the steps' records and what was counted per task are kept, cut to the store's `max_ttl` if larger; above the longest run time of tasks |
 | `entry_tasks` | integer | `8` | Items kept per owner and pre-key (1 to 64) |
 | `mutable_image_tags` | list of strings | `["latest"]` | Image tags that are not cached; has an effect only with `require_image_digest: false` |
 | `require_image_digest` | boolean | `true` | Cache only images pinned by digest; turn it off only if image tags other than `mutable_image_tags` never move |
@@ -382,7 +386,8 @@ user that isn't root (any user works). Hashing uses OpenSSL's SHA-256
 through Python's `hashlib`.
 
 **Limits.** TES mounts a task's inputs, outputs and volumes into every
-executor, the hash step's too. A path at or below `/.tes-cache`, `/usr`,
+executor, the hash step's too. A path at, below or above (`/`)
+`/.tes-cache`, `/usr`,
 `/lib`, `/lib64`, `/bin`, `/sbin` or `/etc` could replace the request file,
 the step, the interpreter or its libraries, and so change the line: the
 plugin gives tasks with such paths no step (`reserved_path`, see [What it

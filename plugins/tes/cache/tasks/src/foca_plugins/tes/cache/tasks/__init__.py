@@ -485,7 +485,7 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
             self._increment(store, event.task_id, {"skip": value}, ("skipped", 1))
             return
         entry_key = record["entry"]
-        items = _items(store.get(entry_key))
+        items = _entry_items(store.get(entry_key))
         earlier = next(
             (
                 item
@@ -765,7 +765,7 @@ def _cores(task: Mapping[str, Any]) -> float | None:
     return _number(_resources(task).get("cpu_cores"))
 
 
-def _items(value: Any) -> list[dict[str, Any]]:
+def _entry_items(value: Any) -> list[dict[str, Any]]:
     """Get the items of an entry.
 
     Args:
