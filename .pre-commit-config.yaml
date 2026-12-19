@@ -15,12 +15,12 @@ repos:
       - id: end-of-file-fixer
       - id: trailing-whitespace
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: c0f278f1254ccc8fb09676bcdb8d847e7db493e5  # frozen: v0.17.4
+    rev: 38633d9dcfcefeec97cfd6ca7d3466f08dd696d4  # frozen: v0.17.7
     hooks:
       - id: ruff-check
       - id: ruff-format
   - repo: https://github.com/semgrep/pre-commit
-    rev: 14ad2383dd6f19216cc78ba8ea1d4f607fc29df1  # frozen: v1.185.0
+    rev: 4d4783a59d394cd5ec148149cfb84f7c163a5e42  # frozen: v1.189.0
     hooks:
       - id: semgrep
         args:
