@@ -11,7 +11,9 @@ Subgroups, with their plugins as `<subgroup>/<name>/`:
 - `cache/`: [`tasks`](cache/tasks/), reuse of the outputs of an owner's
   identical earlier tasks;
 - `data/`: [`crypt4gh`](data/crypt4gh/), decryption of a task's Crypt4GH
-  inputs in an extra executor;
+  inputs in an extra executor; [`placement`](data/placement/), a logical
+  work dir mapped to each Node's storage, with a location index of
+  outputs;
 - `routing/`: [`distance`](routing/distance/), routing by the distance of
   a task's inputs to the backends; [`carbon`](routing/carbon/), routing
   by the estimated carbon emissions of the task's requested resources.
