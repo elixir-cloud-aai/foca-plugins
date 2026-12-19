@@ -31,6 +31,16 @@ updates:
     ignore:
       - dependency-name: python
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
+  # The base image of `tes.cache.tasks`' hash step image (patch updates of
+  # its Python version only, as for the decryption image)
+  - package-ecosystem: docker
+    directory: /plugins/tes/cache/tasks/image
+    labels: ["type: dependencies"]
+    schedule:
+      interval: monthly
+    ignore:
+      - dependency-name: python
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
   - package-ecosystem: pip
     directory: /plugins/tes/data/crypt4gh/image
     labels: ["type: dependencies"]
