@@ -1,0 +1,9 @@
+# Build context of the hash step image (`image/Dockerfile`, built from this
+# directory). Allowlist: only the files that the image needs, so that local
+# files (e.g., `.env` files, virtual environments, caches) stay out of it
+*
+!src/foca_plugins/tes/cache/tasks/hashstep.py
+
+# Never local environment files, also if the allowlist grows
+**/.env*
+!**/.env.example

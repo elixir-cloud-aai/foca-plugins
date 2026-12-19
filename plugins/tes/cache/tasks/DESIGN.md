@@ -437,6 +437,129 @@ the gateway
 ([proTES#594](https://github.com/elixir-cloud-aai/proTES/issues/594))
 narrows lineage's gaps (see "Learning outcomes").
 
+## Next: inputs identified by hash
+
+The model above recognises files by their addresses, which proves
+little, and gives no hits to clients that send every task its own
+expiring URLs. The model agreed in
+[#133](https://github.com/elixir-cloud-aai/foca-plugins/issues/133)
+recognises inputs by a hash of their bytes. The gateway must not read
+the files, so the TES service hashes them, and the gateway only compares
+hashes:
+
+- The gateway adds the **hash step** (README, "Hash step") as the first
+  executor of the tasks that can be cached, at the backends that the
+  operator lists. The step runs after the TES service downloaded the
+  inputs and before the user's command, and prints one line with one
+  hash of all inputs. Like the user's command, it relies on nothing
+  else changing the inputs in between (README, "Hash step", Limits).
+- The gateway reads that line once the task has finished, through a hook
+  for finished stages of a task
+  ([proTES#613](https://github.com/elixir-cloud-aai/proTES/issues/613)),
+  and cuts the step out of the logs that the client sees.
+- **Phase 1 only counts**
+  ([#139](https://github.com/elixir-cloud-aai/foca-plugins/issues/139)):
+  the step always exits with 0, the user's command always runs, and the
+  plugin records which tasks could have been copied. Lineage,
+  `immutable_urls`, `probe_etags` and the copy task go (copying comes
+  back, if at all, in phase 2).
+- **The safety rule:** if a task with the step fails and nothing proves
+  that the user's command started (a log entry, exit code or start time
+  of its first executor), the gateway runs it once more without the
+  step. A command that started but left no such proof then runs twice,
+  as when an engine retries a failed task; tasks that declare network
+  use get no step.
+- **Phase 2, not decided:** the step stops the task on a known hash
+  (exit code 79), an output step after the user's command hashes the
+  outputs, and a second task copies the earlier outputs.
+
+### What TESK and Poiesis allow
+
+A test on local TESK (chart 0.5.1, tesk-api 2.1.1, tesk-core 0.13.0)
+and Poiesis (`c506d9d`), default settings
+([generic-issues#257](https://github.com/elixir-cloud-aai/generic-issues/issues/257),
+17 Dec 2026), confirmed the approach: a first executor that exits with an
+error stops the task before the user's command, nothing is uploaded, and
+its exit code and log line are kept (20 of 20 times on each). Three
+findings change the design.
+
+**1. Poiesis ends every task after 5 minutes.** It runs executors as
+init containers, Kubernetes reports such a pod as `Pending` until they
+are all done, and Poiesis ends pods that are `Pending` for over 300 s
+([`reconcile.py`](https://github.com/JaeAeich/poiesis/blob/c506d9d04510accfc218056d8185fdd18b046963/poiesis/core/reconcile.py#L232-L236)),
+with or without the step. This is a bug in Poiesis, which must be fixed
+there first.
+
+- The cache adds no step at Poiesis backends until they run a version
+  of Poiesis with the fix: operators list a Poiesis backend only then.
+  Until then, its tasks run as without the cache and aren't counted.
+- Afterwards, Poiesis' own time limit for a task (3600 s by default)
+  still counts the step's time. A task that ends within the limit only
+  without the step fails with it, after the user's command started, so
+  the safety rule doesn't run it again: the user loses the result.
+  `max_bytes` bounds the step's work (hashing 5 GB took 26 s on
+  Poiesis in the test). Operators of Poiesis backends set the time
+  limit with room for the step (Claude's proposal); a step that cuts
+  its time from the limit is left open.
+
+**2. A step after the user's command that can't start costs the user's
+finished result**, on TESK and Poiesis. `ignore_error` covers a step
+that runs and fails, not one that can't start: an image that can't be
+pulled (TESK: `EXECUTOR_ERROR` after about 4 minutes; Poiesis:
+`SYSTEM_ERROR` after 5), TESK's queue limit (`maxQueueSeconds`, unset
+by default) and Poiesis' time limit. The user's command had finished in
+each case, so the safety rule doesn't cover it.
+
+- Phase 1 has no step after the user's command and isn't affected.
+- A step before it that can't start falls under the safety rule: the
+  task runs again without the step, minutes later.
+- Phase 2 may only add an output step that can't cost a finished
+  result. Using the hash step's image for it avoids a pull where the
+  image already lies on the node, but neither the queue nor the time
+  limit, nor a pull on another node (TESK runs each executor in a pod
+  of its own, which may land elsewhere). Unless that is
+  solved, phase 2 has no output step (Claude's proposal): the copy is
+  then checked without output hashes (for example, by sizes, with
+  clients that refuse to hand out files changed after their task
+  ended), which is weaker: a file replaced by another of the same size
+  passes, unless the client refuses it. Decided with phase 2.
+
+**3. With TESK's default settings, a stop runs the hash step three
+times.** TESK's chart retries a failed executor twice
+(`executorRetries: 2`, `EXECUTOR_BACKOFF_LIMIT`), for all executors of
+a deployment. A stop is a failed executor, so it is hashed three times
+and ends about 25 s later with a small input, more with large ones. A
+failing output step would run three times as well.
+
+- Phase 1 doesn't stop tasks: the step exits with 0 and isn't retried
+  (unless its pod fails for other reasons, like any executor).
+- In phase 2, a stop must not run the step three times. Setting
+  `executorRetries: 0` does it, but takes retries from every user's
+  command at that backend, so it is the operator's choice. The plugin
+  therefore stops tasks only at TESK backends that the operator
+  declares as running without retries, and only counts at others
+  (Claude's proposal). A step that recognises its own retry (for
+  example, by a mark on the task's volume) is untested and left open.
+
+Also from the test:
+
+- TESK reads whole logs into memory for view `FULL`; polled every 0.5 s
+  for 4 tasks at a time, its API ran out of memory. The gateway reads
+  `FULL` once per task, when it has finished, and limits how many such
+  reads run at a time per backend (Claude's proposal). A log that TESK can't
+  read comes back empty, without an error: then there is no line, the
+  task isn't counted, and, if it failed, the safety rule decides.
+- Cost of the two steps for a 1 MB input: about 10 s on TESK (one pod
+  each), about 5 s on Poiesis. A stop takes about 50 s on Poiesis, most
+  of it Poiesis' own recorder container being killed; a stopped task
+  keeps its volume, inputs included (Poiesis: an hour by default; TESK:
+  until its pods are deleted, longer with `KEEP_FAILED_PVC`).
+- Not tested: Funnel, the live services, OpenShift and restricted Pod
+  Security, S3 and FTP, many inputs and size limits (`max_bytes`,
+  `max_entries`), GPUs, several nodes, cancels, exit codes lost when
+  pods are deleted early, proTES itself, and the real hash step (a
+  shell command stood in for it).
+
 ## Not in this version
 
 - Answering hits without a copy task (a task created as `COMPLETE`).

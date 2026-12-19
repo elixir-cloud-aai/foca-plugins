@@ -88,6 +88,7 @@ PYPI_TIMEOUT = 30.0
 # by the maintainer before the first release with the image (see "Images"
 # in "Releasing" in the docs)
 IMAGES = {
+    "foca-plugin-tes-cache-tasks": "foca-plugin-tes-cache-tasks-hashstep",
     "foca-plugin-tes-data-crypt4gh": "foca-plugin-tes-data-crypt4gh-decrypt",
 }
 

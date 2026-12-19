@@ -68,7 +68,8 @@ def test_images() -> None:
     }
     assert dockerfiles == set(release.IMAGES)
     assert release.IMAGES == {
-        "foca-plugin-tes-data-crypt4gh": "foca-plugin-tes-data-crypt4gh-decrypt"
+        "foca-plugin-tes-cache-tasks": "foca-plugin-tes-cache-tasks-hashstep",
+        "foca-plugin-tes-data-crypt4gh": "foca-plugin-tes-data-crypt4gh-decrypt",
     }
 
 
