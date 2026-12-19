@@ -20,7 +20,7 @@ no request data.
 | Maturity | experimental |
 | Data transfers | none |
 | Data stored | per owner and logical output URL (both hashed), the name of the Node that holds the object (see [Data stored](#data-stored)) |
-| FOCA | FOCA's `dev` branch, until FOCA 0.24.0 releases the store's `max_ttl` (`>=0.23.1.dev0,<0.24`; see [FOCA versions](#foca-versions)) |
+| FOCA | FOCA's `dev` branch, until FOCA 0.24.0 releases the store's `max_ttl` (`>=0.23.1.dev5,<0.24`; see [FOCA versions](#foca-versions)) |
 
 Part of federated data placement
 ([generic-issues#235](https://github.com/elixir-cloud-aai/generic-issues/issues/235)):
@@ -148,8 +148,8 @@ the write budget counters at its `max_ttl` for this plugin
 `plugins.defaults.store.max_ttl`; FOCA's default: 30 days), so a longer
 `budget_window` would give owners a new budget every `max_ttl`. The
 plugin therefore refuses such settings: its `forward` step fails for every
-task (a plugin error, logged with both values), until `budget_window` is
-at most `max_ttl`. FOCA exposes `max_ttl` to plugins only through the
+task (a plugin error, logged with both values; clients get `503`, as no
+backend can be tried), until `budget_window` is at most `max_ttl`. FOCA exposes `max_ttl` to plugins only through the
 store of a call (`ctx.store.max_ttl`), not at startup, so the check runs
 with the first task rather than when the gateway starts.
 
@@ -245,8 +245,10 @@ The plugin reads the plugin store's `max_ttl` (`ctx.store.max_ttl`), which
 FOCA adds in 0.24.0 and which is on FOCA's `dev` branch until then. Until
 FOCA releases it, the repository's development environment installs FOCA
 from `dev` (`[tool.uv.sources]` in the root `pyproject.toml`), and CI tests
-the plugin with FOCA's `dev` branch only. The plugin can't be released
-before FOCA 0.24.0; its lower bound will then become that release.
+the plugin with FOCA's `dev` branch only. Meanwhile, the dependency audit
+(pip-audit) skips FOCA, as it can't audit Git sources. The plugin can't be
+released before FOCA 0.24.0; its requirement will then become
+`foca>=0.24.0,<0.25`.
 
 ## Installation
 

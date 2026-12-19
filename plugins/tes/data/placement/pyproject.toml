@@ -38,10 +38,10 @@ classifiers = [
 ]
 dependencies = [
     # The plugin store's `max_ttl` (`Store.max_ttl`, foca#870), on FOCA's
-    # `dev` branch (0.23.1.dev...) until FOCA 0.24.0 releases it: raise the
-    # lower bound to that release, and the upper bound once CI has tested
-    # the next minor version
-    "foca>=0.23.1.dev0,<0.24",
+    # `dev` branch (from 0.23.1.dev5, the merge of foca#870) until FOCA
+    # 0.24.0 releases it: then require `foca>=0.24.0,<0.25`, once CI tests
+    # FOCA 0.24.0
+    "foca>=0.23.1.dev5,<0.24",
     "pydantic>=2.7,<3",
 ]
 

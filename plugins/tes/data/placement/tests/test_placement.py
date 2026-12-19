@@ -672,7 +672,10 @@ def test_budget_window_check_names_both_settings() -> None:
     store = FailingStore()
     store.max_ttl = 3600
     outbound = make_outbound(make_task(), backend=fi())
-    message = r"budget_window \(86400 s\).*max_ttl \(3600 s\)"
+    message = (
+        r"budget_window \(86400 s\).*max_ttl \(3600 s\).*"
+        r'plugins\.available\."tes\.data\.placement"\.store\.max_ttl'
+    )
     with pytest.raises(PluginError, match=message):
         plugin.on_forward(outbound, make_context(store=store))
 

@@ -52,8 +52,8 @@ by their workflow type) are not released yet: they need FOCA's WES run
 requests, which are on FOCA's `dev` branch only. `tes.cache.tasks` (an
 owner-scoped job cache for TES gateways, experimental) and
 `tes.data.placement` (a logical work dir and location index for TES
-gateways, experimental; it needs FOCA 0.24.0) are not released yet either. The latest release
-train is `foca-plugins` 0.4.0.
+gateways, experimental; it needs FOCA 0.24.0) are not released yet
+either. The latest release train is `foca-plugins` 0.4.0.
 <!-- --8<-- [end:status] -->
 
 **Read the [documentation][docs]** for installing plugins, writing them,
