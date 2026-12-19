@@ -10,15 +10,18 @@ request numbers (see "Releasing" in the docs).
 
 ## 0.5.0
 
-Release train with the carbon-aware routing plugins: the plugins of 0.4.0,
-`tes.routing.distance` in a new version, plus `generic.routing.carbon` and
-`tes.routing.carbon`, each tested against FOCA 0.19, 0.20, 0.21, 0.22 and
-0.23 (`foca>=0.19.0,<0.24`, unchanged). `tes.cache.tasks` is not part of
-this train. Pins:
+Release train with the carbon-aware routing plugins and the location
+index: the plugins of 0.4.0, `tes.routing.distance` in a new version, plus
+`generic.routing.carbon`, `tes.routing.carbon` and `tes.data.placement`.
+The train adds FOCA 0.24: each plugin is tested against FOCA 0.19, 0.20,
+0.21, 0.22, 0.23 and 0.24 (`foca>=0.19.0,<0.25`), except
+`tes.data.placement`, which needs FOCA 0.24 (`foca>=0.24.0,<0.25`).
+`tes.cache.tasks` is not part of this train. Pins:
 
 - `foca-plugin-generic-routing-carbon` 0.1.0
 - `foca-plugin-generic-routing-random` 0.2.0
 - `foca-plugin-tes-data-crypt4gh` 0.1.1
+- `foca-plugin-tes-data-placement` 0.1.0
 - `foca-plugin-tes-routing-carbon` 0.1.0
 - `foca-plugin-tes-routing-distance` 0.3.0
 
@@ -29,6 +32,9 @@ this train. Pins:
   `tes`, `tes-routing` and `experimental` (#136, #137).
 - Pin `tes.routing.distance` 0.3.0, which can record the input bytes per
   location of routed tasks (#120, #136, #137).
+- Pin `tes.data.placement` 0.1.0, a logical work dir and location index
+  for TES gateways, in the extras `tes`, `tes-data` and `experimental`
+  (#114, #121, #136, #137).
 
 ## 0.4.0
 

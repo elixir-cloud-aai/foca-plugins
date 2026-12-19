@@ -52,10 +52,14 @@ generic-routing = [
 ]
 tes = [
     "foca-plugin-tes-data-crypt4gh==0.1.1",
+    "foca-plugin-tes-data-placement==0.1.0",
     "foca-plugin-tes-routing-carbon==0.1.0",
     "foca-plugin-tes-routing-distance==0.3.0",
 ]
-tes-data = ["foca-plugin-tes-data-crypt4gh==0.1.1"]
+tes-data = [
+    "foca-plugin-tes-data-crypt4gh==0.1.1",
+    "foca-plugin-tes-data-placement==0.1.0",
+]
 tes-routing = [
     "foca-plugin-tes-routing-carbon==0.1.0",
     "foca-plugin-tes-routing-distance==0.3.0",
@@ -66,6 +70,7 @@ experimental = [
     "foca-plugin-generic-routing-carbon==0.1.0",
     "foca-plugin-generic-routing-random==0.2.0",
     "foca-plugin-tes-data-crypt4gh==0.1.1",
+    "foca-plugin-tes-data-placement==0.1.0",
     "foca-plugin-tes-routing-carbon==0.1.0",
     "foca-plugin-tes-routing-distance==0.3.0",
 ]
@@ -78,6 +83,7 @@ experimental = [
 foca-plugin-generic-routing-carbon = { workspace = true }
 foca-plugin-generic-routing-random = { workspace = true }
 foca-plugin-tes-data-crypt4gh = { workspace = true }
+foca-plugin-tes-data-placement = { workspace = true }
 foca-plugin-tes-routing-carbon = { workspace = true }
 foca-plugin-tes-routing-distance = { workspace = true }
 

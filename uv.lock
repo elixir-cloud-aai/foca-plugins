@@ -1461,6 +1461,7 @@ experimental = [
     { name = "foca-plugin-generic-routing-carbon" },
     { name = "foca-plugin-generic-routing-random" },
     { name = "foca-plugin-tes-data-crypt4gh" },
+    { name = "foca-plugin-tes-data-placement" },
     { name = "foca-plugin-tes-routing-carbon" },
     { name = "foca-plugin-tes-routing-distance" },
 ]
@@ -1474,11 +1475,13 @@ generic-routing = [
 ]
 tes = [
     { name = "foca-plugin-tes-data-crypt4gh" },
+    { name = "foca-plugin-tes-data-placement" },
     { name = "foca-plugin-tes-routing-carbon" },
     { name = "foca-plugin-tes-routing-distance" },
 ]
 tes-data = [
     { name = "foca-plugin-tes-data-crypt4gh" },
+    { name = "foca-plugin-tes-data-placement" },
 ]
 tes-routing = [
     { name = "foca-plugin-tes-routing-carbon" },
@@ -1497,6 +1500,9 @@ requires-dist = [
     { name = "foca-plugin-tes-data-crypt4gh", marker = "extra == 'experimental'", editable = "plugins/tes/data/crypt4gh" },
     { name = "foca-plugin-tes-data-crypt4gh", marker = "extra == 'tes'", editable = "plugins/tes/data/crypt4gh" },
     { name = "foca-plugin-tes-data-crypt4gh", marker = "extra == 'tes-data'", editable = "plugins/tes/data/crypt4gh" },
+    { name = "foca-plugin-tes-data-placement", marker = "extra == 'experimental'", editable = "plugins/tes/data/placement" },
+    { name = "foca-plugin-tes-data-placement", marker = "extra == 'tes'", editable = "plugins/tes/data/placement" },
+    { name = "foca-plugin-tes-data-placement", marker = "extra == 'tes-data'", editable = "plugins/tes/data/placement" },
     { name = "foca-plugin-tes-routing-carbon", marker = "extra == 'experimental'", editable = "plugins/tes/routing/carbon" },
     { name = "foca-plugin-tes-routing-carbon", marker = "extra == 'tes'", editable = "plugins/tes/routing/carbon" },
     { name = "foca-plugin-tes-routing-carbon", marker = "extra == 'tes-routing'", editable = "plugins/tes/routing/carbon" },

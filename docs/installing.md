@@ -12,9 +12,9 @@ dependencies (and scanner findings) out of their images.
 
     The plugins released so far, `generic.routing.random` (0.2.0),
     `tes.routing.distance` (0.3.0), `tes.data.crypt4gh` (0.1.1),
-    `generic.routing.carbon` and `tes.routing.carbon` (0.1.0 each), are
-    experimental; the latest release train is `foca-plugins` 0.5.0,
-    which pins all five.
+    `generic.routing.carbon`, `tes.routing.carbon` and
+    `tes.data.placement` (0.1.0 each), are experimental; the latest
+    release train is `foca-plugins` 0.5.0, which pins all six.
     `tes.cache.tasks` (experimental) is not released yet.
     Distributions named below that don't exist yet are examples of the
     naming scheme.
@@ -29,10 +29,10 @@ FOCA versions that it declares.
 
 | Extra | Installs | Now |
 | --- | --- | --- |
-| `foca-plugins[<group>]` (`generic`, `tes`, `wes`) | the stable and experimental plugins of a group | `[generic]`: `generic.routing.carbon`, `generic.routing.random`; `[tes]`: `tes.data.crypt4gh`, `tes.routing.carbon`, `tes.routing.distance`; `[wes]`: empty |
+| `foca-plugins[<group>]` (`generic`, `tes`, `wes`) | the stable and experimental plugins of a group | `[generic]`: `generic.routing.carbon`, `generic.routing.random`; `[tes]`: `tes.data.crypt4gh`, `tes.data.placement`, `tes.routing.carbon`, `tes.routing.distance`; `[wes]`: empty |
 | `foca-plugins[<group>-<subgroup>]`, e.g., `[tes-routing]` | those of a subgroup | `[generic-routing]`, `[tes-data]`, `[tes-routing]` (a subgroup's extra is added with its first plugin) |
 | `foca-plugins[all]` | all stable plugins | empty |
-| `foca-plugins[experimental]` | all experimental plugins | all five plugins |
+| `foca-plugins[experimental]` | all experimental plugins | all six plugins |
 
 The column "Now" shows the extras on `dev`, for the next release train;
 those of `foca-plugins` 0.5.0 are the same.
