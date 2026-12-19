@@ -8,8 +8,8 @@ executor, or allow only executor images of listed registries.
 
 Subgroups, with their plugins as `<subgroup>/<name>/`:
 
-- `cache/`: [`tasks`](cache/tasks/), reuse of the outputs of an owner's
-  identical earlier tasks;
+- `cache/`: [`tasks`](cache/tasks/), counting of an owner's tasks that
+  repeat earlier ones, by a hash of their inputs (a job cache);
 - `data/`: [`crypt4gh`](data/crypt4gh/), decryption of a task's Crypt4GH
   inputs in an extra executor; [`placement`](data/placement/), a logical
   work dir mapped to each Node's storage, with a location index of
