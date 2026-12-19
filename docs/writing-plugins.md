@@ -159,7 +159,8 @@ version"); every plugin is tested with FOCA's `dev` branch:
 a plugin that needs an unreleased feature of FOCA requires
 `foca>=<next patch version>.dev0` (e.g., `foca>=0.22.1.dev0,<0.24`, as
 `wes.workflow.trs`, `wes.workflow.git` and `wes.routing.workflow-type`
-do), so that CI tests it with
+do, or `foca>=0.23.1.dev5,<0.24`, as `tes.data.placement` does), so that
+CI tests it with
 FOCA's `dev` branch only, and reports its coverage from there. Such a
 plugin can't be released before FOCA releases the feature: then raise its
 lower bound to that release, and remove the Git source.
