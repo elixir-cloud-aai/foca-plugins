@@ -13,6 +13,7 @@ members = [
     "foca-plugin-generic-routing-random",
     "foca-plugin-tes-cache-tasks",
     "foca-plugin-tes-data-crypt4gh",
+    "foca-plugin-tes-data-placement",
     "foca-plugin-tes-routing-carbon",
     "foca-plugin-tes-routing-distance",
     "foca-plugin-wes-routing-workflow-type",
@@ -1256,8 +1257,8 @@ wheels = [
 
 [[package]]
 name = "foca"
-version = "0.22.1.dev11+g7bc6d9c8f"
-source = { git = "https://github.com/elixir-cloud-aai/foca?branch=dev#7bc6d9c8fd69307f41020b3c75713fc21ceac3c7" }
+version = "0.23.1.dev5+g1ecb23089"
+source = { git = "https://github.com/elixir-cloud-aai/foca?branch=dev#1ecb230890bcfb193fc7ad7f705918098462f204" }
 dependencies = [
     { name = "addict" },
     { name = "celery" },
@@ -1356,6 +1357,21 @@ requires-dist = [
 ]
 
 [[package]]
+name = "foca-plugin-tes-data-placement"
+version = "0.1.0"
+source = { editable = "plugins/tes/data/placement" }
+dependencies = [
+    { name = "foca" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "foca", git = "https://github.com/elixir-cloud-aai/foca?branch=dev" },
+    { name = "pydantic", specifier = ">=2.7,<3" },
+]
+
+[[package]]
 name = "foca-plugin-tes-routing-carbon"
 version = "0.1.0"
 source = { editable = "plugins/tes/routing/carbon" }
@@ -1372,7 +1388,7 @@ requires-dist = [
 
 [[package]]
 name = "foca-plugin-tes-routing-distance"
-version = "0.2.0"
+version = "0.3.0"
 source = { editable = "plugins/tes/routing/distance" }
 dependencies = [
     { name = "foca" },
@@ -1434,7 +1450,7 @@ requires-dist = [
 
 [[package]]
 name = "foca-plugins"
-version = "0.4.0"
+version = "0.5.0"
 source = { editable = "meta" }
 dependencies = [
     { name = "foca" },
@@ -1442,36 +1458,54 @@ dependencies = [
 
 [package.optional-dependencies]
 experimental = [
+    { name = "foca-plugin-generic-routing-carbon" },
     { name = "foca-plugin-generic-routing-random" },
     { name = "foca-plugin-tes-data-crypt4gh" },
+    { name = "foca-plugin-tes-data-placement" },
+    { name = "foca-plugin-tes-routing-carbon" },
     { name = "foca-plugin-tes-routing-distance" },
 ]
 generic = [
+    { name = "foca-plugin-generic-routing-carbon" },
     { name = "foca-plugin-generic-routing-random" },
 ]
 generic-routing = [
+    { name = "foca-plugin-generic-routing-carbon" },
     { name = "foca-plugin-generic-routing-random" },
 ]
 tes = [
     { name = "foca-plugin-tes-data-crypt4gh" },
+    { name = "foca-plugin-tes-data-placement" },
+    { name = "foca-plugin-tes-routing-carbon" },
     { name = "foca-plugin-tes-routing-distance" },
 ]
 tes-data = [
     { name = "foca-plugin-tes-data-crypt4gh" },
+    { name = "foca-plugin-tes-data-placement" },
 ]
 tes-routing = [
+    { name = "foca-plugin-tes-routing-carbon" },
     { name = "foca-plugin-tes-routing-distance" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "foca", git = "https://github.com/elixir-cloud-aai/foca?branch=dev" },
+    { name = "foca-plugin-generic-routing-carbon", marker = "extra == 'experimental'", editable = "plugins/generic/routing/carbon" },
+    { name = "foca-plugin-generic-routing-carbon", marker = "extra == 'generic'", editable = "plugins/generic/routing/carbon" },
+    { name = "foca-plugin-generic-routing-carbon", marker = "extra == 'generic-routing'", editable = "plugins/generic/routing/carbon" },
     { name = "foca-plugin-generic-routing-random", marker = "extra == 'experimental'", editable = "plugins/generic/routing/random" },
     { name = "foca-plugin-generic-routing-random", marker = "extra == 'generic'", editable = "plugins/generic/routing/random" },
     { name = "foca-plugin-generic-routing-random", marker = "extra == 'generic-routing'", editable = "plugins/generic/routing/random" },
     { name = "foca-plugin-tes-data-crypt4gh", marker = "extra == 'experimental'", editable = "plugins/tes/data/crypt4gh" },
     { name = "foca-plugin-tes-data-crypt4gh", marker = "extra == 'tes'", editable = "plugins/tes/data/crypt4gh" },
     { name = "foca-plugin-tes-data-crypt4gh", marker = "extra == 'tes-data'", editable = "plugins/tes/data/crypt4gh" },
+    { name = "foca-plugin-tes-data-placement", marker = "extra == 'experimental'", editable = "plugins/tes/data/placement" },
+    { name = "foca-plugin-tes-data-placement", marker = "extra == 'tes'", editable = "plugins/tes/data/placement" },
+    { name = "foca-plugin-tes-data-placement", marker = "extra == 'tes-data'", editable = "plugins/tes/data/placement" },
+    { name = "foca-plugin-tes-routing-carbon", marker = "extra == 'experimental'", editable = "plugins/tes/routing/carbon" },
+    { name = "foca-plugin-tes-routing-carbon", marker = "extra == 'tes'", editable = "plugins/tes/routing/carbon" },
+    { name = "foca-plugin-tes-routing-carbon", marker = "extra == 'tes-routing'", editable = "plugins/tes/routing/carbon" },
     { name = "foca-plugin-tes-routing-distance", marker = "extra == 'experimental'", editable = "plugins/tes/routing/distance" },
     { name = "foca-plugin-tes-routing-distance", marker = "extra == 'tes'", editable = "plugins/tes/routing/distance" },
     { name = "foca-plugin-tes-routing-distance", marker = "extra == 'tes-routing'", editable = "plugins/tes/routing/distance" },

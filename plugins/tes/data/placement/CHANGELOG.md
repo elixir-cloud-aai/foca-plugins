@@ -1,0 +1,25 @@
+# Changelog of `foca-plugin-tes-data-placement`
+
+The plugin follows [Semantic Versioning](https://semver.org/); releases are
+tagged `foca-plugin-tes-data-placement-v<version>`. Each version lists
+its changes in the sections of the release notes (Breaking changes,
+Features, Security, Fixes, Documentation, Maintenance; empty ones left
+out), each entry with its issue and pull request numbers (see "Releasing"
+in the docs).
+
+## 0.1.0
+
+The first release of the plugin (experimental): it maps a logical work dir
+that workflow engines use to the storage of each Node, records per owner
+at which Node each output of an accepted task was written, and rewrites
+logical input URLs to the Node that holds the object. The index holds Node
+names only, and each owner's writes are limited by a budget. It needs FOCA
+0.24.0.
+
+### Features
+
+- Add the plugin `tes.data.placement`: a logical work dir mapped to the
+  storage of each Node, and a location index of task outputs that logical
+  inputs are resolved by (#114, #121). It needs FOCA 0.24.0, whose plugin
+  store tells plugins its `max_ttl`: a `budget_window` longer than that
+  fails the plugin's `forward` step.

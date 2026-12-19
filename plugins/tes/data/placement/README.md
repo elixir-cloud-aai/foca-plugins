@@ -1,0 +1,261 @@
+# tes.data.placement
+
+<!-- --8<-- [start:summary] -->
+A logical work dir and a location index for TES gateways that federate
+several Nodes: workflow engines keep one logical work dir (a URL prefix),
+the plugin maps it to the storage of each Node, records at which Node each
+output of a task was written, and rewrites logical input URLs to the Node
+that holds the object. The index holds Node names only: no credentials,
+no request data.
+<!-- --8<-- [end:summary] -->
+
+| | |
+| --- | --- |
+| Plugin ID | `tes.data.placement` |
+| Distribution | `foca-plugin-tes-data-placement` |
+| Import path | `foca_plugins.tes.data.placement` |
+| APIs | `tes` |
+| Phases | `forward`, `response` |
+| Capabilities | `logical-work-dir`, `data-location-index` |
+| Maturity | experimental |
+| Data transfers | none |
+| Data stored | per owner and logical output URL (both hashed), the name of the Node that holds the object (see [Data stored](#data-stored)) |
+| FOCA | FOCA's `dev` branch, until FOCA 0.24.0 releases the store's `max_ttl` (`>=0.23.1.dev5,<0.24`; see [FOCA versions](#foca-versions)) |
+
+Part of federated data placement
+([generic-issues#235](https://github.com/elixir-cloud-aai/generic-issues/issues/235)):
+outputs stay at the Node that computed them, and tasks go to their data.
+This plugin is the first building block: the logical work dir and the
+location index. Writing outputs to the executing Node's storage, routing by
+the index and an egress policy are open issues (see [Limits](#limits)).
+
+## What it does
+
+The admin configures a **logical prefix** (for example `s3://work/`), which the
+workflow engine uses as its work dir, and the **physical prefix** of each
+Node's storage (for example `s3://node-a-work/` for the Node `node-a`). A
+logical URL maps to the same path below each Node's prefix:
+`s3://work/run/1/out.txt` is `s3://node-a-work/run/1/out.txt` at
+`node-a`.
+
+`forward` (per attempt, on the copy of the task for the backend):
+
+1. Rejects the task (`400`) if the path of an input or output URL below
+   the logical prefix or a Node's prefix is unsafe, as its physical URL
+   could leave the prefix: it has a dot segment (`.`, `..`, also as
+   `..;`), a backslash, `?`, `#`, whitespace or percent-encoding (`%`), or
+   it is a prefix's root with a query or fragment. Prefixes match with
+   lowercase scheme and host, with percent-encoded letters, digits, `-`,
+   `.`, `_` and `~` of the authority (host and port) decoded, and without
+   the default port of HTTP(S).
+2. Rejects the task (`422`) if an **output is in the logical work dir**
+   but no Node's storage: it would be written where the index can't find
+   it (writing outputs to the executing Node's storage is
+   [foca-plugins#115](https://github.com/elixir-cloud-aai/foca-plugins/issues/115));
+   if it has more than `max_urls` logical inputs, or more than `max_urls`
+   outputs at Nodes; or if its outputs at Nodes exceed what is left of
+   the caller's write budget (`max_writes_per_owner` entries per
+   `budget_window`). This step only checks the budget; `response` takes
+   it.
+3. Rewrites the URL of each **logical input** (`inputs[].url` below the
+   logical prefix) to the physical URL at the Node that holds the object:
+   the Node of the input's entry in the caller's index, else of the
+   nearest enclosing directory output (an output of type `DIRECTORY`, or
+   whose URL ends with `/`; file outputs cover no paths below them), else
+   the `default_node`. Without `default_node`, a logical input of unknown
+   location fails the task (`422`), as does a task whose inputs need more
+   than `max_lookups` index reads. Inputs elsewhere, and inputs with
+   `content`, stay as they are.
+4. Notes the **outputs at Nodes**: outputs (`outputs[].url`) below a
+   Node's physical prefix, with that Node and their logical path.
+
+`response` (the attempt that the backend accepted): takes the noted
+outputs from the caller's write budget, then records each of them in the
+caller's index, under its logical path, with the Node whose storage it was
+written to. A later write of the same path wins. Only accepted tasks take
+budget, once each: tasks that `forward` or a later step rejects, failed
+attempts and tasks that no backend accepts take none. Tasks of one caller
+that pass the check in `forward` at the same time may together exceed the
+budget; the outputs of those beyond it aren't recorded (`budget_exceeded`).
+
+The task that the gateway stores and returns to the client keeps its
+logical URLs: `forward` changes only the backend's copy. No logical URL
+is forwarded unresolved: logical inputs are rewritten or the task is
+rejected, and logical outputs are rejected. Errors of the plugin store
+fail the `forward` step; in `response`, after the backend accepted the
+task, they are recorded (`store_error`) instead.
+
+Annotations: the counts `inputs_from_index` and `inputs_at_default_node`
+(logical inputs resolved by the index or sent to the default Node),
+`inputs_at_other_nodes` (logical inputs at another Node than the
+backend's, if the backend has the `node_label` label), `stale_entries`
+(entries of Nodes no longer configured, ignored), `outputs_recorded` and
+`outputs_unrecorded`; the flags `budget_exceeded` and `store_error`.
+
+## Configuration
+
+```yaml
+plugins:
+  available:
+    tes.data.placement:
+      distribution: foca-plugin-tes-data-placement
+      config:
+        prefix: s3://work/
+        nodes:
+          node-a:
+            prefix: s3://node-a-work/
+          node-b:
+            prefix: https://storage.example.org/work/
+        default_node: node-b
+      # keep index entries as long as the objects (FOCA's default: 30 days)
+      store:
+        max_ttl: 7776000
+  pipeline:
+    - id: placement
+      alternatives:
+        - plugin: tes.data.placement
+```
+
+Backends name their Node with a label (`node_label`, default `node`), for example
+`labels: {node: node-a}` in proTES' backend list; it is used for the
+annotation `inputs_at_other_nodes` only.
+
+The index must be shared by all processes of the gateway: give FOCA a
+database for the plugin store. Without one, each process keeps its own
+index, and a process that didn't record an output sends its readers to
+the default Node. The same holds with the store off for the plugin
+(`plugins.available."tes.data.placement".store.enabled: false`): FOCA
+then keeps the plugin's entries in the memory of each process.
+
+| Setting | Type | Default | Description |
+| --- | --- | --- | --- |
+| `prefix` | string | required | Logical prefix of the work dir (scheme and host or bucket; no user information, query, fragment, dot segments or percent-encoding). It may equal one Node's prefix, for example of the central storage where the engine stages inputs; that Node then maps it to itself |
+| `nodes` | map of Node name to `{prefix}` | required (1-64) | Physical prefix of each Node's storage; prefixes must not overlap each other or the logical prefix (except equal to it). Names: lowercase letters, digits, `.`, `_`, `-` |
+| `node_label` | string | `node` | Label of backends that names their Node |
+| `default_node` | string | none | Node that holds the logical objects that the index doesn't know (for example staged inputs, expired entries); without, tasks reading such objects are rejected. If a Node's prefix equals the logical prefix, it must be that Node (or none) |
+| `ttl` | number (seconds, at least 1) | the store's `max_ttl` | How long index entries are kept; FOCA caps it at `plugins.available."tes.data.placement".store.max_ttl` |
+| `max_urls` | integer | `100` | Most logical inputs, and most outputs at Nodes, per task |
+| `max_lookups` | integer | `1000` | Most index reads per task (per attempt) to locate its logical inputs |
+| `max_writes_per_owner` | integer | `1000` | Most index entries per owner and `budget_window` (overwrites count too) |
+| `budget_window` | number (seconds, at least 1) | `86400` | Window of the write budgets, fixed from an owner's first write in it; at most the store's `max_ttl` for this plugin, which caps the counters' lifetime: with a longer window, the plugin fails every task (see below) |
+| `index_unattributed_clients` | boolean | `false` | Whether service clients that name no user they act for get an index (all users behind such a client would share it) |
+
+The plugin has no parameters.
+
+**Budget window and `max_ttl`:** the plugin store caps the lifetime of
+the write budget counters at its `max_ttl` for this plugin
+(`plugins.available."tes.data.placement".store.max_ttl`, else
+`plugins.defaults.store.max_ttl`; FOCA's default: 30 days), so a longer
+`budget_window` would give owners a new budget every `max_ttl`. The
+plugin therefore refuses such settings: its `forward` step fails for every
+task (a plugin error, logged with both values; clients get `503`, as no
+backend can be tried), until `budget_window` is at most `max_ttl`. FOCA exposes `max_ttl` to plugins only through the
+store of a call (`ctx.store.max_ttl`), not at startup, so the check runs
+with the first task rather than when the gateway starts.
+
+**Sizing the store:** each entry takes about 150 bytes of the namespace
+(`max_namespace_size`, FOCA's default 16 MiB, about 100,000 entries).
+Entries live for `ttl`, so one owner can keep up to `max_writes_per_owner`
+× (`ttl` / `budget_window` + 1) entries alive: at the defaults and a
+`ttl` of 30 days, about 31,000 entries (about 4.6 MB), so about 3 owners
+that use their full budget fill 16 MiB. Size `max_namespace_size`,
+`ttl` and the budget for the number of owners you expect. When the
+namespace is full, outputs of accepted tasks aren't recorded
+(`store_error`), and their readers go to the default Node, until entries
+expire.
+
+## Data stored
+
+In FOCA's plugin store (namespace of the distribution), per **owner** (the
+caller's issuer, subject type and subject, and the user a service client
+acts for) and **logical path**, both hashed into the key
+(`ctx.store.key_for()`, keyed with the operator's
+`plugins.defaults.store.key_secret` if set): `{"node": "<name>"}`, with
+`"directory": true` for directory outputs, for
+`ttl`; and per owner, the number of entries written in the current
+`budget_window` (the write budget). Nothing else: no physical URLs (they follow
+from the settings), no credentials, no task content. Callers without
+identity, and service clients that name no user they act for (unless
+`index_unattributed_clients`), get no entries: their logical inputs go to
+the default Node.
+
+Entries are per identity, so callers never learn where the objects of
+another identity are, and can't redirect its reads. With
+`index_unattributed_clients`, all users behind a service client are one
+identity: any of them can redirect the others' reads. Readers ignore
+other fields of entries, so later versions can add some (for example whether an
+object may leave its Node).
+
+## Limits
+
+- **Outputs must be written to a Node's storage**: this plugin doesn't
+  rewrite logical output URLs, and rejects them. Writing outputs to the
+  executing Node's storage is
+  [foca-plugins#115](https://github.com/elixir-cloud-aai/foca-plugins/issues/115).
+- **Routing doesn't use the index yet**: a task may be sent to another Node
+  than the one that holds its inputs, and then reads them from there
+  (`inputs_at_other_nodes`), with the backend's own storage access.
+  Routing by the index is
+  [foca-plugins#116](https://github.com/elixir-cloud-aai/foca-plugins/issues/116),
+  an egress policy for objects that must not leave their Node
+  [foca-plugins#117](https://github.com/elixir-cloud-aai/foca-plugins/issues/117).
+  FOCA's plugin store has one namespace per distribution, so plugins of
+  other distributions can't read the index.
+- **No credentials:** the plugin rewrites URLs only; whether a backend can
+  read or write a Node's storage is the backend's own business, as before.
+- **Entries expire** after `ttl` (at most the store's `max_ttl`); then the
+  object counts as unknown (default Node or rejection). Set the store's
+  `max_ttl` for this plugin to at least the retention of the work dir.
+- **Recorded at acceptance:** outputs are recorded when the backend accepts
+  the task, not when it writes them; a task that fails leaves entries for
+  objects that may not exist, which then fail the tasks that read them, as
+  they would without the plugin. Two tasks that write the same path at
+  different Nodes at the same time are recorded in the order of
+  acceptance, which may differ from the order of their writes. If the
+  store fails while recording a task's outputs (`store_error`), the
+  outputs not recorded keep their older entries.
+- **Node names are stable:** entries name the Node, not its prefix.
+  Changing a Node's prefix sends the readers of its live entries to the
+  new prefix; give the new storage a new Node name instead.
+- **Nearest entry wins:** an input resolves by its own entry first, then by
+  the nearest enclosing directory output. A file entry is not replaced when a
+  later task writes its enclosing directory at another Node, so the file
+  then resolves to its older copy. The files of a directory input written
+  by several tasks at several Nodes resolve to one Node only.
+- **Lookups:** each logical input takes up to 32 index reads (its path and
+  enclosing directories, cached per request); paths deeper than 32 levels
+  below the prefix are looked up by their 32 nearest levels.
+- **Write budget lockout:** an owner that has used its budget can't
+  submit tasks with outputs at Nodes until its `budget_window` ends.
+  Tasks of one owner submitted at the same time can pass the check
+  together; those beyond the budget run, but their outputs aren't
+  recorded (`budget_exceeded`).
+- **Paths:** logical inputs and outputs whose paths hold `%`,
+  whitespace, `?`, `#`, backslashes or dot segments are
+  rejected (`400`), even if the storage would accept them.
+- **Fail closed:** keep the step's `on_failure` at `fail` (the default):
+  with `skip`, a failed step would forward logical URLs unchanged.
+- **Same identity:** a work dir written by one identity (for example a WES
+  gateway's service client acting for a user) and read by another isn't
+  shared.
+
+## FOCA versions
+
+The plugin reads the plugin store's `max_ttl` (`ctx.store.max_ttl`), which
+FOCA adds in 0.24.0 and which is on FOCA's `dev` branch until then. Until
+FOCA releases it, the repository's development environment installs FOCA
+from `dev` (`[tool.uv.sources]` in the root `pyproject.toml`), and CI tests
+the plugin with FOCA's `dev` branch only. Meanwhile, the dependency audit
+(pip-audit) skips FOCA, as it can't audit Git sources. The plugin can't be
+released before FOCA 0.24.0; its requirement will then become
+`foca>=0.24.0,<0.25`.
+
+## Installation
+
+```bash
+pip install foca-plugin-tes-data-placement
+```
+
+## Changelog
+
+See [`CHANGELOG.md`](CHANGELOG.md).

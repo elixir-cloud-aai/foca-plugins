@@ -12,7 +12,7 @@ build-backend = "setuptools.build_meta"
 name = "foca-plugins"
 # Semantic version of the release train, derived from the changes of its
 # pins (see "Releasing" in the docs); set in the release pull request
-version = "0.4.0"
+version = "0.5.0"
 description = "Selections of the FOCA gateway plugins of ELIXIR On-Cloud"
 readme = "README.md"
 # FOCA's `requires-python`, as in the plugins
@@ -42,20 +42,37 @@ dependencies = ["foca>=0.19.0,<0.24"]
 # the example plugin `generic.example.noop` is never published, so it is in
 # no extra
 [project.optional-dependencies]
-generic = ["foca-plugin-generic-routing-random==0.2.0"]
-generic-routing = ["foca-plugin-generic-routing-random==0.2.0"]
+generic = [
+    "foca-plugin-generic-routing-carbon==0.1.0",
+    "foca-plugin-generic-routing-random==0.2.0",
+]
+generic-routing = [
+    "foca-plugin-generic-routing-carbon==0.1.0",
+    "foca-plugin-generic-routing-random==0.2.0",
+]
 tes = [
     "foca-plugin-tes-data-crypt4gh==0.1.1",
-    "foca-plugin-tes-routing-distance==0.2.0",
+    "foca-plugin-tes-data-placement==0.1.0",
+    "foca-plugin-tes-routing-carbon==0.1.0",
+    "foca-plugin-tes-routing-distance==0.3.0",
 ]
-tes-data = ["foca-plugin-tes-data-crypt4gh==0.1.1"]
-tes-routing = ["foca-plugin-tes-routing-distance==0.2.0"]
+tes-data = [
+    "foca-plugin-tes-data-crypt4gh==0.1.1",
+    "foca-plugin-tes-data-placement==0.1.0",
+]
+tes-routing = [
+    "foca-plugin-tes-routing-carbon==0.1.0",
+    "foca-plugin-tes-routing-distance==0.3.0",
+]
 wes = []
 all = []
 experimental = [
+    "foca-plugin-generic-routing-carbon==0.1.0",
     "foca-plugin-generic-routing-random==0.2.0",
     "foca-plugin-tes-data-crypt4gh==0.1.1",
-    "foca-plugin-tes-routing-distance==0.2.0",
+    "foca-plugin-tes-data-placement==0.1.0",
+    "foca-plugin-tes-routing-carbon==0.1.0",
+    "foca-plugin-tes-routing-distance==0.3.0",
 ]
 
 # The plugins that the extras may pin come from the workspace: uv refuses
@@ -63,8 +80,11 @@ experimental = [
 # entry with its first pin at the latest (checked by `python -m
 # scripts.checks check`; see "Releasing" in the docs)
 [tool.uv.sources]
+foca-plugin-generic-routing-carbon = { workspace = true }
 foca-plugin-generic-routing-random = { workspace = true }
 foca-plugin-tes-data-crypt4gh = { workspace = true }
+foca-plugin-tes-data-placement = { workspace = true }
+foca-plugin-tes-routing-carbon = { workspace = true }
 foca-plugin-tes-routing-distance = { workspace = true }
 
 [project.urls]

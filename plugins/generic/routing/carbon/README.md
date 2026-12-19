@@ -59,7 +59,7 @@ resources instead.
 
 It raises `NotApplicable` (so that the step's next alternative routes, e.g.,
 FOCA's `foca.routing.ordered` or
-[`generic.routing.random`](../random/README.md)) if no candidate has a
+[`generic.routing.random`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/generic/routing/random/README.md)) if no candidate has a
 known carbon intensity. It never rejects a request.
 
 Annotations: `cores` and `memory_gb` (the workload compared),
