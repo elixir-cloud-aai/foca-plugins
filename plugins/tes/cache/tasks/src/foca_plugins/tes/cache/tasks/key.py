@@ -1,27 +1,32 @@
-"""Cache keys of TES tasks.
+"""Pre-keys of TES tasks, and which tasks can be cached.
 
-A key is the SHA-256 hash of the canonical JSON of what determines a task's
-outputs: its executors, the content identities of its inputs, the paths and
-types of its outputs, and its volumes; not its resources, name, description,
-tags or output URLs (cf. `DESIGN.md`). Identities of inputs come from the
-caller (`identify`), as they may need the plugin store or HTTP requests.
+The pre-key is the part of a task's cache key that the gateway computes
+from the request alone: what runs (each executor's image, command,
+environment, working directory, standard streams and `ignore_error`),
+where it reads and writes (paths and types of inputs and outputs, path
+prefixes, volumes), the content of inline inputs, the backend and the
+version of the hash step; not addresses, names, tags, CPU or memory (cf.
+`DESIGN.md`). The owner is part of the store key of each entry, the hash
+of the input bytes (from the hash step) of its items. Which tasks get no
+hash step at all is decided here too (`task_parts()`, `NotCacheable`).
 """
 
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
 import hashlib
 import json
+import posixpath
 import re
 from typing import Any
 
-KEY_VERSION = 1
-"""Version of the key: part of each key, raised when its parts change."""
+KEY_VERSION = 2
+"""Version of the pre-key: part of each pre-key, raised when its parts
+change."""
 
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}|sha512:[0-9a-f]{128}")
 """Digests of images that identify their content (OCI's registered ones)."""
 
-WILDCARDS = frozenset("*?[")
-"""Characters of wildcard paths (TES 1.1 outputs), which are not cached."""
+WILDCARDS = re.compile(r"[*?\[]")
+"""Characters of wildcard paths (TES 1.1 outputs)."""
 
 EXECUTOR_FIELDS = (
     "image",
@@ -33,14 +38,21 @@ EXECUTOR_FIELDS = (
     "stderr",
     "ignore_error",
 )
-"""Fields of executors that are part of the key."""
+"""Fields of executors that are part of the pre-key."""
+
+RESERVED_PATHS = ("/.tes-cache", "/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc")
+"""Container paths of the hash step: its request file, program, interpreter
+and libraries. TES mounts a task's inputs, outputs and volumes into every
+executor, the hash step's too: a path at or below one of these (or above,
+as `/`) could change what the step prints (security decision of 18 Dec
+2026, `eoc-hashstep-python`)."""
 
 
 class NotCacheable(Exception):
-    """The task can't be cached.
+    """The task gets no hash step.
 
     Attributes:
-        reason: Reason code, e.g., `input_without_identity` (for records).
+        reason: Reason code, e.g., `no_input_address` (for annotations).
     """
 
     def __init__(self, reason: str) -> None:
@@ -107,10 +119,51 @@ def check_image(image: Any, mutable_tags: Sequence[str], require_digest: bool) -
         raise NotCacheable("mutable_image_tag")
 
 
+def reserved(path: str) -> bool:
+    """Tell whether a container path may change what the hash step prints.
+
+    Args:
+        path: Container path, e.g., of an input.
+
+    Returns:
+        Whether, after normalization (dot segments, repeated and trailing
+        slashes), it is one of `RESERVED_PATHS`, lies below one, or above
+        one (`/`); also for paths that aren't absolute or hold a null
+        character, as where they end up isn't known.
+    """
+    if not path.startswith("/") or "\0" in path:
+        return True
+    # `normpath` keeps two leading slashes (POSIX leaves their meaning open)
+    normal = "/" + posixpath.normpath(path).lstrip("/")
+    for root in RESERVED_PATHS:
+        if normal == root or normal.startswith(root + "/"):
+            return True
+        if root.startswith(normal.rstrip("/") + "/"):
+            return True
+    return False
+
+
+def _reserved_output(path: str) -> bool:
+    """Tell whether an output path may change what the hash step prints.
+
+    Args:
+        path: Container path of an output, possibly with wildcards.
+
+    Returns:
+        Whether it is reserved (cf. `reserved()`); for a wildcard path, the
+        directory before its first wildcard, which it may write anything
+        below.
+    """
+    match = WILDCARDS.search(path)
+    if match is None:
+        return reserved(path)
+    return reserved(path[: match.start()].rpartition("/")[0] or "/")
+
+
 def _executor(
     executor: Any, mutable_tags: Sequence[str], require_digest: bool
 ) -> dict[str, Any]:
-    """Get the part of an executor that is part of the key.
+    """Get the part of an executor that is part of the pre-key.
 
     Args:
         executor: Executor of the task.
@@ -118,7 +171,7 @@ def _executor(
         require_digest: Cf. `check_image()`.
 
     Returns:
-        The executor's fields of the key that are set.
+        The executor's fields of the pre-key that are set.
 
     Raises:
         NotCacheable: The executor is no mapping, or its image can't be
@@ -134,198 +187,157 @@ def _executor(
     }
 
 
-def _path(item: Any) -> str:
-    """Get the path of an input.
-
-    Args:
-        item: Input of the task.
-
-    Returns:
-        Path.
-
-    Raises:
-        NotCacheable: The item is no mapping or has no path.
-    """
-    if not isinstance(item, Mapping) or not isinstance(item.get("path"), str):
-        raise NotCacheable("invalid_task")
-    return str(item["path"])
-
-
-@dataclass(frozen=True)
-class Output:
-    """An output of a TES task, as the plugin reads it.
-
-    Attributes:
-        path: Path in the container; `None` if missing or no string.
-        url: URL; `None` if missing or no string.
-        type: Type, as given (`FILE` if `None`).
-        path_prefix: Path prefix (TES 1.1 wildcard outputs), if any.
-    """
-
-    path: str | None
-    url: str | None
-    type: Any = None
-    path_prefix: Any = None
-
-    @property
-    def writes_prefix(self) -> bool:
-        """Whether the output may write anything below its URL.
-
-        Returns:
-            Whether it is a directory, has a wildcard path, or no path.
-        """
-        return (
-            self.type == "DIRECTORY"
-            or self.path is None
-            or bool(WILDCARDS & set(self.path))
-        )
-
-
-def parse_outputs(value: Any) -> list[Output] | None:
-    """Parse the outputs of a task (its field `outputs`).
-
-    The one parser of outputs of the plugin: of keys, lineage records and
-    copy tasks.
-
-    Args:
-        value: Field `outputs` of a task; `None` for none.
-
-    Returns:
-        Outputs, in order (items that are no mapping as outputs without
-        path and URL); `None` if the value is no list.
-    """
-    if value is None:
-        return []
-    if not isinstance(value, list):
-        return None
-    return [
-        Output(
-            path=item["path"] if isinstance(item.get("path"), str) else None,
-            url=item["url"] if isinstance(item.get("url"), str) else None,
-            type=item.get("type"),
-            path_prefix=item.get("path_prefix"),
-        )
-        if isinstance(item, Mapping)
-        else Output(path=None, url=None)
-        for item in value
-    ]
-
-
-def outputs_of(task: Mapping[str, Any], max_outputs: int) -> list[dict[str, Any]]:
-    """Get the outputs of a task that are part of the key.
+def _list(task: Mapping[str, Any], field: str) -> list[Any]:
+    """Get a list field of a task.
 
     Args:
         task: TES task.
-        max_outputs: Most outputs of a task that is cached.
+        field: Name of the field.
+
+    Returns:
+        Its items; none if it is missing or `null`.
+
+    Raises:
+        NotCacheable: It is no list (`invalid_task`).
+    """
+    value = task.get(field)
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise NotCacheable("invalid_task")
+    return value
+
+
+def _inputs(task: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Get the inputs of a task that are part of the pre-key.
+
+    Args:
+        task: TES task.
+
+    Returns:
+        Path, type and, for inline inputs, the content identity of each
+        input, sorted.
+
+    Raises:
+        NotCacheable: An input is invalid (`invalid_task`), streamed
+            (`streamed_input`) or at a reserved path (`reserved_path`), or
+            no input has an address (`no_input_address`).
+    """
+    parts = []
+    addressed = False
+    for item in _list(task, "inputs"):
+        if not isinstance(item, Mapping) or not isinstance(item.get("path"), str):
+            raise NotCacheable("invalid_task")
+        content = item.get("content")
+        url = item.get("url")
+        inline = isinstance(content, str)
+        if not inline and (not isinstance(url, str) or not url):
+            raise NotCacheable("invalid_task")
+        if item.get("streamable") is True:
+            # reading a streamed input may use it up
+            raise NotCacheable("streamed_input")
+        if reserved(item["path"]):
+            raise NotCacheable("reserved_path")
+        addressed = addressed or not inline
+        parts.append(
+            {
+                "path": item["path"],
+                "type": item.get("type") or "FILE",
+                "content": content_identity(content)
+                if isinstance(content, str)
+                else None,
+            }
+        )
+    if not addressed:
+        # e.g., a download task whose command holds the URL: what is behind
+        # it may change
+        raise NotCacheable("no_input_address")
+    return sorted(parts, key=lambda part: (part["path"], part["type"]))
+
+
+def _outputs(task: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Get the outputs of a task that are part of the pre-key.
+
+    Args:
+        task: TES task.
 
     Returns:
         Path, type and path prefix of each output, sorted by path.
 
     Raises:
-        NotCacheable: The task has no outputs, too many, an invalid one, or
-            one with a wildcard path or of type `DIRECTORY` (their contents
-            can't be checked at a hit, cf. `DESIGN.md`).
+        NotCacheable: An output is invalid (`invalid_task`) or at a
+            reserved path (`reserved_path`).
     """
-    outputs = parse_outputs(task.get("outputs"))
-    if outputs is None:
-        raise NotCacheable("invalid_task")
-    if not outputs:
-        raise NotCacheable("no_outputs")
-    if len(outputs) > max_outputs:
-        raise NotCacheable("too_many_outputs")
     parts = []
-    for output in outputs:
-        if output.path is None:
+    for item in _list(task, "outputs"):
+        if not isinstance(item, Mapping) or not isinstance(item.get("path"), str):
             raise NotCacheable("invalid_task")
-        if WILDCARDS & set(output.path):
-            raise NotCacheable("wildcard_output")
-        if output.type == "DIRECTORY":
-            raise NotCacheable("directory_output")
+        prefix = item.get("path_prefix")
+        if _reserved_output(item["path"]) or (
+            isinstance(prefix, str) and reserved(prefix)
+        ):
+            raise NotCacheable("reserved_path")
         parts.append(
             {
-                "path": output.path,
-                "type": output.type or "FILE",
-                "path_prefix": output.path_prefix,
+                "path": item["path"],
+                "type": item.get("type") or "FILE",
+                "path_prefix": prefix,
             }
         )
-    return sorted(parts, key=lambda part: part["path"])
+    return sorted(parts, key=lambda part: (part["path"], part["type"]))
 
 
-def task_key(
+def task_parts(
     task: Mapping[str, Any],
-    identify: Callable[[Mapping[str, Any]], str | None],
-    probe: Callable[[Mapping[str, Any]], str] | None = None,
     *,
     mutable_tags: Sequence[str] = ("latest",),
-    require_digest: bool = False,
-    max_outputs: int = 64,
-    max_inputs: int = 64,
-) -> str:
-    """Compute the cache key of a task.
-
-    Cheap checks come first: the task's shape, outputs, images and volumes,
-    then the cheap identities of all inputs (`identify`), and only then the
-    costly ones (`probe`, e.g., HTTP requests), so that tasks that can't be
-    cached cause no requests.
+    require_digest: bool = True,
+) -> dict[str, Any]:
+    """Check that a task can get the hash step; get its parts of the pre-key.
 
     Args:
         task: TES task.
-        identify: Cheap content identity of an input (e.g., of inline
-            content, or from the plugin store); `None` if it has none that
-            is cheap; raises `NotCacheable` for inputs that can have none.
-        probe: Costly content identity of an input without a cheap one;
-            raises `NotCacheable` if it has none. If `None`, such inputs
-            have none.
         mutable_tags: Cf. `check_image()`.
         require_digest: Cf. `check_image()`.
-        max_outputs: Cf. `outputs_of()`.
-        max_inputs: Most inputs of a task that is cached (so that
-            identifying them stays bounded).
 
     Returns:
-        Hexadecimal SHA-256 of the key's parts.
+        Executors, inputs, outputs and volumes as the pre-key has them.
 
     Raises:
-        NotCacheable: The task can't be cached.
+        NotCacheable: The task gets no hash step.
     """
     executors = task.get("executors")
     if not isinstance(executors, list) or not executors:
         raise NotCacheable("invalid_task")
-    outputs = outputs_of(task, max_outputs)
     executor_parts = [
         _executor(executor, mutable_tags, require_digest) for executor in executors
     ]
-    volumes = task.get("volumes") or []
-    if not isinstance(volumes, list):
+    volumes = _list(task, "volumes")
+    if not all(isinstance(volume, str) for volume in volumes):
         raise NotCacheable("invalid_task")
-    inputs = task.get("inputs") or []
-    if not isinstance(inputs, list):
-        raise NotCacheable("invalid_task")
-    if len(inputs) > max_inputs:
-        raise NotCacheable("too_many_inputs")
-    paths = [_path(item) for item in inputs]
-    identities: list[str | None] = []
-    for item in inputs:
-        identity = identify(item)
-        if identity is None and probe is None:
-            raise NotCacheable("input_without_identity")
-        identities.append(identity)
-    for position, identity in enumerate(identities):
-        if identity is None and probe is not None:
-            identities[position] = probe(inputs[position])
-    input_parts = sorted(
-        (
-            {"path": path, "type": item.get("type") or "FILE", "identity": identity}
-            for path, item, identity in zip(paths, inputs, identities, strict=True)
-        ),
-        key=lambda part: (part["path"], part["identity"]),
-    )
+    outputs = _outputs(task)
+    inputs = _inputs(task)
+    if any(reserved(volume) for volume in volumes):
+        raise NotCacheable("reserved_path")
+    return {
+        "executors": executor_parts,
+        "inputs": inputs,
+        "outputs": outputs,
+        "volumes": sorted(volumes),
+    }
+
+
+def pre_key(parts: Mapping[str, Any], backend: str, step: Mapping[str, Any]) -> str:
+    """Compute the pre-key of a task at a backend.
+
+    Args:
+        parts: Parts of the task (cf. `task_parts()`).
+        backend: Identifier of the backend.
+        step: Version and image of the hash step.
+
+    Returns:
+        Hexadecimal SHA-256 of the pre-key's parts.
+    """
     return canonical_hash(
-        {
-            "version": KEY_VERSION,
-            "executors": executor_parts,
-            "inputs": input_parts,
-            "outputs": outputs,
-            "volumes": sorted(str(volume) for volume in volumes),
-        }
+        {"version": KEY_VERSION, **parts, "backend": backend, "step": dict(step)}
     )
