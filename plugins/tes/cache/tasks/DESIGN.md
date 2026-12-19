@@ -451,7 +451,8 @@ hashes:
   executor of the tasks that can be cached, at the backends that the
   operator lists. The step runs after the TES service downloaded the
   inputs and before the user's command, and prints one line with one
-  hash of all inputs.
+  hash of all inputs. Like the user's command, it relies on nothing
+  else changing the inputs in between (README, "Hash step", Limits).
 - The gateway reads that line once the task has finished, through a hook
   for finished stages of a task
   ([proTES#613](https://github.com/elixir-cloud-aai/proTES/issues/613)),
@@ -465,7 +466,9 @@ hashes:
 - **The safety rule:** if a task with the step fails and nothing proves
   that the user's command started (a log entry, exit code or start time
   of its first executor), the gateway runs it once more without the
-  step.
+  step. A command that started but left no such proof then runs twice,
+  as when an engine retries a failed task; tasks that declare network
+  use get no step.
 - **Phase 2, not decided:** the step stops the task on a known hash
   (exit code 79), an output step after the user's command hashes the
   outputs, and a second task copies the earlier outputs.
@@ -518,7 +521,8 @@ each case, so the safety rule doesn't cover it.
   solved, phase 2 has no output step (Claude's proposal): the copy is
   then checked without output hashes (for example, by sizes, with
   clients that refuse to hand out files changed after their task
-  ended), which is weaker. Decided with phase 2.
+  ended), which is weaker: a file replaced by another of the same size
+  passes, unless the client refuses it. Decided with phase 2.
 
 **3. With TESK's default settings, a stop runs the hash step three
 times.** TESK's chart retries a failed executor twice
@@ -541,7 +545,8 @@ Also from the test:
 
 - TESK reads whole logs into memory for view `FULL`; polled every 0.5 s
   for 4 tasks at a time, its API ran out of memory. The gateway reads
-  `FULL` once per task, when it has finished. A log that TESK can't
+  `FULL` once per task, when it has finished, and limits how many such
+  reads run at a time per backend (Claude's proposal). A log that TESK can't
   read comes back empty, without an error: then there is no line, the
   task isn't counted, and, if it failed, the safety rule decides.
 - Cost of the two steps for a 1 MB input: about 10 s on TESK (one pod
