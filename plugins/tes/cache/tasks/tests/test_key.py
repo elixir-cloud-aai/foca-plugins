@@ -265,10 +265,16 @@ def test_reserved(path: str, expected: bool) -> None:
         ("/work/*.txt", False),
         ("/work/us?", False),
         ("/[e]tc/x", True),
+        ("/data/x*/../../usr/local/bin/out", True),
+        ("/data/x*/../../work/out", False),
+        ("/data/x*/./y/../usr", False),
+        ("/data/*/..", False),
+        ("/data/x*/../..", True),
+        ("work/x*/../out", True),
     ],
 )
 def test_reserved_wildcard_outputs(path: str, expected: bool) -> None:
-    """A wildcard output is checked by the directory before its first wildcard."""
+    """Wildcard outputs are normalized, then checked before the first wildcard."""
     task = make_task(outputs=[{"url": "s3://b/c", "path": path}])
     if expected:
         assert reason(task) == "reserved_path"

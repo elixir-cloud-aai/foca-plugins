@@ -152,8 +152,12 @@ def _reserved_output(path: str) -> bool:
     Returns:
         Whether it is reserved (cf. `reserved()`); for a wildcard path, the
         directory before its first wildcard, which it may write anything
-        below.
+        below. The path is normalized first, as TES services resolve dot
+        segments after a wildcard too (`/a/x*/../../usr/f` is `/usr/f`).
     """
+    if not path.startswith("/") or "\0" in path:
+        return True
+    path = "/" + posixpath.normpath(path).lstrip("/")
     match = WILDCARDS.search(path)
     if match is None:
         return reserved(path)

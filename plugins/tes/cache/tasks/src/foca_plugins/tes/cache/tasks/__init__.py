@@ -32,6 +32,7 @@ import copy
 from datetime import UTC, datetime
 import json
 import logging
+import math
 import secrets
 from typing import Any
 
@@ -173,7 +174,7 @@ class TasksConfig(BaseModel):
     step_memory_share: float = Field(default=0.5, gt=0, le=1)
     step_entry_bytes: int = Field(default=2048, ge=512)
     cache_ttl: float = Field(default=7 * 86400, gt=0)
-    entry_tasks: int = Field(default=8, ge=1, le=64)
+    entry_tasks: int = Field(default=8, ge=1, le=16)
     mutable_image_tags: list[str] = ["latest"]
     require_image_digest: bool = True
     tag_prefix: str = Field(default="cache.", max_length=64)
@@ -451,7 +452,7 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         if record is None or not _has_step(remote, record["image"]):
             return None
         if remote.get("state") in FAILED_STATES and not user_started(remote):
-            self._safe_increment(store, event.task_id, {"rerun": True}, ("reruns", 1))
+            self._safe_increment(store, event.task_id, ("reruns", 1))
             return {"next_stage": {"name": NORMAL_STAGE, "task": _plain(event.task)}}
         if event.full and user_started(remote):
             try:
@@ -478,11 +479,11 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         line = find_line(remote, record["nonce"])
         if line is None:
             # e.g., a log that the TES service couldn't read
-            self._increment(store, event.task_id, {"line": False}, ("no_line", 1))
+            self._increment(store, event.task_id, ("no_line", 1))
             return
         kind, value = line
         if kind == "skip":
-            self._increment(store, event.task_id, {"skip": value}, ("skipped", 1))
+            self._increment(store, event.task_id, ("skipped", 1))
             return
         entry_key = record["entry"]
         items = _entry_items(store.get(entry_key))
@@ -505,12 +506,7 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
                 counts.append(("saved_run_seconds", round(seconds)))
             if core_seconds is not None:
                 counts.append(("saved_core_seconds", round(core_seconds)))
-        outcome = {
-            "repeat": repeat,
-            "run_seconds": seconds,
-            "core_seconds": core_seconds,
-        }
-        if not self._increment(store, event.task_id, outcome, *counts):
+        if not self._increment(store, event.task_id, *counts):
             return
         if repeat:
             logger.info(
@@ -538,18 +534,17 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         self,
         store: Store,
         task_id: str,
-        outcome: Mapping[str, Any],
         *counts: tuple[str, int],
     ) -> bool:
         """Count a task once: mark it, then add to the day's counters.
 
-        The mark comes first, so that a stage seen again is never counted
+        The mark is an atomic counter with the limit 1, so that a stage seen
+        again, also by another process at the same time, is never counted
         twice; a counter that fails then is lost, not doubled.
 
         Args:
             store: The plugin's store.
             task_id: Identifier of the task at the gateway.
-            outcome: What was counted for the task.
             counts: Counters and increments.
 
         Returns:
@@ -560,9 +555,8 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
             ValueError: A value is invalid.
         """
         done = store.key_for(DONE_KEY, task_id)
-        if store.get(done) is not None:
+        if store.increment(done, ttl=self.settings.cache_ttl, limit=1) is None:
             return False
-        store.set(done, dict(outcome), ttl=self.settings.cache_ttl)
         day = datetime.now(UTC).date().isoformat()
         for name, by in counts:
             store.increment(f"{REPORT_KEY}:{day}:{name}", by)
@@ -572,7 +566,6 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         self,
         store: Store,
         task_id: str,
-        outcome: Mapping[str, Any],
         *counts: tuple[str, int],
     ) -> None:
         """Count a task once, without raising (cf. `_increment()`).
@@ -580,11 +573,10 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         Args:
             store: The plugin's store.
             task_id: Identifier of the task at the gateway.
-            outcome: What was counted for the task.
             counts: Counters and increments.
         """
         try:
-            self._increment(store, task_id, outcome, *counts)
+            self._increment(store, task_id, *counts)
         except (StoreError, ValueError) as exc:
             logger.warning("Task %r not counted: %s", task_id, type(exc).__name__)
 
@@ -721,11 +713,16 @@ def _number(value: Any) -> float | None:
         value: Value.
 
     Returns:
-        The value if it is a number above 0 (not a Boolean), else `None`.
+        The value if it is a finite number above 0 (not a Boolean), else
+        `None` (JSON parsers read `1e400` as infinity).
     """
-    if isinstance(value, bool) or not isinstance(value, int | float) or value <= 0:
+    if isinstance(value, bool) or not isinstance(value, int | float):
         return None
-    return float(value)
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) and number > 0 else None
 
 
 def _resources(task: Mapping[str, Any]) -> Mapping[str, Any]:

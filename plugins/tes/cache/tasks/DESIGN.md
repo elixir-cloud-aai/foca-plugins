@@ -160,6 +160,13 @@ tasks below the backend's `max_task_bytes`, the known cause of refusals,
 and the gap is open (an API in FOCA, for example a retry of an attempt
 with a changed payload, or in proTES).
 
+The rerun is the owner's task as proTES stored it after the `request`
+phase: proTES relays later stages without running the `forward` phase
+again. Changes that other plugins make there (for example,
+`tes.data.placement` resolving logical URLs) are missing from it, so the
+plugin must not be combined with such plugins until proTES can run the
+`forward` phase for later stages, or hands the plugin the forwarded task.
+
 ## Counting
 
 For each task whose step printed a hash after the user's command
@@ -206,8 +213,8 @@ clients (`unattributed_client`), unless the operator sets
 
 In FOCA's plugin store: the gateway's database when it has one (shared by
 processes and replicas), otherwise per process. Per owner and pre-key the
-entry, per task its step's record and what was counted, each for
-`cache_ttl`; per day the counters. No task payloads, URLs, file names or
+entry, per task its step's record and an atomic mark that it was
+counted, each for `cache_ttl`; per day the counters. No task payloads, URLs, file names or
 tokens are stored. Entries are lists updated by read, change and write:
 two tasks finishing at the same moment may lose one item, which costs a
 later repeat, not a false one.

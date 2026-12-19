@@ -502,6 +502,9 @@ def test_backend_image_and_default_ram() -> None:
         ({"resources": {"cpu_cores": 1}}, {}, "no_ram"),
         ({"resources": {"ram_gb": True}}, {}, "no_ram"),
         ({"resources": None}, {}, "no_ram"),
+        ({"resources": {"ram_gb": float("inf")}}, {}, "no_ram"),
+        ({"resources": {"ram_gb": float("nan")}}, {}, "no_ram"),
+        ({"resources": {"ram_gb": 10**400}}, {}, "no_ram"),
         ({"resources": {"ram_gb": 0.05}}, {}, "step_memory"),
         ({"description": "x" * 200_000}, {}, "task_too_large"),
     ],
@@ -655,11 +658,8 @@ def test_repeat_counted() -> None:
     assert report(h, "repeats") == 1
     assert report(h, "saved_run_seconds") == 600
     assert report(h, "saved_core_seconds") == 2400
-    assert h.store.get(h.store.key_for(DONE_KEY, "t2")) == {
-        "repeat": True,
-        "run_seconds": 600.0,
-        "core_seconds": 2400.0,
-    }
+    # the task's mark: an atomic counter that can't pass 1
+    assert h.store.get(h.store.key_for(DONE_KEY, "t2")) == 1
     entry = h.store.get(h.store.get(h.store.key_for(STEP_KEY, "t2"))["entry"])
     assert [item["t"] for item in entry] == ["t2"]
     assert entry[0]["h"] == HASH
@@ -721,14 +721,15 @@ def test_failed_after_start_counted_not_stored() -> None:
     assert [item["t"] for item in entry] == ["t1"]
 
 
-def test_repeat_without_cores() -> None:
-    """Without requested cores, only the run time is counted."""
+@pytest.mark.parametrize("resources", [{"ram_gb": 1}, {"cpu_cores": float("inf")}])
+def test_repeat_without_cores(resources: dict[str, Any]) -> None:
+    """Without (finite) requested cores, only the run time is counted."""
     h = harness()
     stage(h, finished(submit(h, make_task(), task_id="t1"), task_id="t1"))
     second = submit(h, make_task(), task_id="t2")
     event = finished(second, task_id="t2")
     task = dict(event.task)
-    task["resources"] = {"ram_gb": 1}
+    task["resources"] = resources
     stage(h, StageFinished(**{**event.__dict__, "task": task}))
     assert report(h, "saved_run_seconds") == 600
     assert report(h, "saved_core_seconds") is None

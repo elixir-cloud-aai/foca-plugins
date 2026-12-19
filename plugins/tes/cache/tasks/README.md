@@ -176,9 +176,9 @@ no personal data), until the store's `max_ttl`:
 | `no_line` | Tasks with the step but without a valid line |
 | `reruns` | Tasks that the safety rule ran once more without the step |
 
-Per task, the store keeps what was counted (`repeat`, `run_seconds`,
-`core_seconds`, or the outcome without hash), by the task's identifier,
-for `cache_ttl`. Neither holds file names, URLs or hashes; log lines name
+Per task, the store keeps a mark that it was counted (an atomic
+counter), by the task's identifier, for `cache_ttl`. Neither holds file
+names, URLs or hashes; log lines name
 task identifiers, run times and core-seconds only. Core-seconds are
 allocation-based estimates (requested cores times run time), and a lower
 bound of what a cache would save: a tool that writes a date into its
@@ -265,6 +265,12 @@ output makes the next step miss, where a copy would have kept the bytes.
   counted as a repeat of the same task with other resources.
 - **Volumes** are part of the pre-key by their paths only (in TES, empty
   directories that a task's executors share).
+- **Other plugins that change tasks in the `forward` phase** (for
+  example, `tes.data.placement`, which resolves logical URLs there): the
+  safety rule sends the owner's task as proTES stored it after the
+  `request` phase, and proTES doesn't run the `forward` phase for later
+  stages, so such a rerun lacks their changes and may fail. Don't combine
+  the plugin with them (open; see [`DESIGN.md`](DESIGN.md)).
 - **Source backend:** FOCA doesn't tell hooks which attempt they serve.
   With `on_failure: skip` on the step, an attempt whose `forward` hook
   timed out is sent without the step, while the record of an earlier
@@ -305,8 +311,8 @@ Don't set `on_failure: skip` (see [Limits](#limits)).
 | `backends` | map of backend identifiers to objects | `{}` | Backends whose tasks get the hash step (FOCA's `Backend.id`, the normalized base URL unless configured otherwise), with the settings below; none by default: no task gets the step |
 | `step_memory_share` | number | `0.5` | Share of a task's memory that the step may use (above 0, at most 1) |
 | `step_entry_bytes` | integer | `2048` | Memory of the step per file or directory, in bytes (at least 512) |
-| `cache_ttl` | number | `604800` (7 days) | Seconds that entries, the steps' records and what was counted per task are kept, cut to the store's `max_ttl` if larger; above the longest run time of tasks |
-| `entry_tasks` | integer | `8` | Items kept per owner and pre-key (1 to 64) |
+| `cache_ttl` | number | `604800` (7 days) | Seconds that entries, the steps' records and the marks of counted tasks are kept, cut to the store's `max_ttl` if larger; above the longest run time of tasks |
+| `entry_tasks` | integer | `8` | Items kept per owner and pre-key (1 to 16, so that an entry stays below FOCA's default `max_entry_size` of 4 KiB) |
 | `mutable_image_tags` | list of strings | `["latest"]` | Image tags that are not cached; has an effect only with `require_image_digest: false` |
 | `require_image_digest` | boolean | `true` | Cache only images pinned by digest; turn it off only if image tags other than `mutable_image_tags` never move |
 | `tag_prefix` | string | `cache.` | Prefix of the tags that the plugin reads (`mode`, `network`); callers' tags under it are removed from every task; empty: none are read or removed |
@@ -425,7 +431,7 @@ pre-key, or of the task identifier:
   the gateway, its backend's URL, run time, core-seconds and date;
 - per task, for `cache_ttl`: the nonce of its hash step, the backend's
   URL, the step's image, the key of its entry and its `cache.mode`; and
-  what was counted for it (whether it repeated, run time, core-seconds);
+  a mark that it was counted;
 - per day, for all owners: the counters of the [Report](#report), under
   plain keys.
 
@@ -433,6 +439,15 @@ No task payloads, URLs, file names, hashes of single files or tokens are
 stored. The entries are personal data (they belong to an identifiable
 owner): set the key secret, and a `max_ttl` of the store that fits your
 retention.
+
+**Size.** Each task with the step adds about 0.9 KB as FOCA counts it
+(its record, about 0.45 KB; its mark, about 0.15 KB; a new item or
+entry, about 0.3 KB), kept for `cache_ttl`; the daily counters are
+negligible. Size the namespace (`plugins.defaults.store.max_namespace_size`,
+16 MiB by default, about 18000 tasks) for the tasks of one `cache_ttl`, or
+lower `cache_ttl`: once it is full, tasks get no step (`store_error`) and
+aren't counted until entries expire, for all owners. There is no limit
+per owner.
 
 ## Installation
 
