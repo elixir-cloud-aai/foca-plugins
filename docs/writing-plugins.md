@@ -74,10 +74,12 @@ plugins/<group>/<subgroup>/<name>/
   dependency ends up in the gateway's image. Development tools are shared,
   in the root `pyproject.toml` (dependency group `dev`); the tool
   configuration (ruff, mypy, pytest, coverage) is shared there, too.
-- **Shared code:** plugins don't depend on each other. Helpers that several
-  plugins need are copied into each of them, identical (e.g., `attach.py`
-  of the `wes.workflow` plugins); `tests/test_shared_modules.py` names the
-  copies and checks that they stay the same, so change all copies together.
+- **Shared code:** plugins don't depend on each other. Helpers that
+  several plugins need are copied into each of them, identical (for
+  example, `attach.py` of the `wes.workflow` plugins, `ranking.py` and
+  `live.py` of the carbon routing plugins); `tests/test_shared_modules.py`
+  names the copies and checks that they stay the same (and copies of their
+  tests, apart from the import path), so change all copies together.
 - **README:** keep the summary between the `summary` markers: the [plugin
   catalogue](catalogue.md) shows it. Document every setting (`Config`) and
   parameter (`Params`), the phases, what the plugin records (annotations),
@@ -157,7 +159,8 @@ version"); every plugin is tested with FOCA's `dev` branch:
 a plugin that needs an unreleased feature of FOCA requires
 `foca>=<next patch version>.dev0` (e.g., `foca>=0.22.1.dev0,<0.24`, as
 `wes.workflow.trs`, `wes.workflow.git` and `wes.routing.workflow-type`
-do), so that CI tests it with
+do, or `foca>=0.23.1.dev5,<0.24`, as `tes.data.placement` does), so that
+CI tests it with
 FOCA's `dev` branch only, and reports its coverage from there. Such a
 plugin can't be released before FOCA releases the feature: then raise its
 lower bound to that release, and remove the Git source.

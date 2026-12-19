@@ -1,0 +1,935 @@
+"""Logical work dir and location index, for gateways of any API.
+
+The API-independent part of the plugin (an abstract plugin plus
+service-specific ones): settings, the mapping of a logical storage prefix
+to the physical storage of each Node, the location index in FOCA's plugin
+store, and the abstract plugin `LocationIndexPlugin`, whose subclasses say
+where the input and output URLs of their API's requests are (e.g.,
+`inputs[].url` and `outputs[].url` of TES tasks).
+
+The index records, per owner and logical URL, the Node whose storage holds
+the object, and nothing else: no credentials, no physical URLs (they follow
+from the settings), no request data.
+"""
+
+from collections.abc import Iterable, Mapping, MutableMapping
+from dataclasses import dataclass, field
+import re
+from typing import Any, ClassVar
+
+from foca.plugins import (
+    BackendResponse,
+    Context,
+    OutboundRequest,
+    Plugin,
+    PluginError,
+    Principal,
+    Rejected,
+    Store,
+    StoreError,
+)
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+LOCATION_KEY = "location"
+"""First part of the keys of index entries (cf. `Store.key_for()`)."""
+
+WRITES_KEY = "writes"
+DIRECTORY_KEY = "directory"
+"""First part of the keys of the owners' write budgets."""
+
+MAX_URL_DEPTH = 32
+"""Most store reads per URL: the URL and its nearest enclosing directories,
+up to the logical prefix (directory outputs are recorded once, by their
+URL)."""
+
+NODE_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+"""Names of Nodes (they appear in annotations)."""
+
+_SCHEME = re.compile(r"[a-z][a-z0-9+.-]*")
+"""Schemes of URLs (RFC 3986), lowercase."""
+
+
+def unsafe_path(path: str) -> bool:
+    """Check whether a path below a prefix could leave it.
+
+    A path is unsafe if it has percent-encoding (`%`: encoded and plain
+    spellings of one path would get different index entries, and encoded
+    dots or slashes could leave the prefix), a dot segment (`.` or `..`,
+    also with path parameters such as `..;`), a backslash, `?`, `#` or
+    whitespace.
+
+    Args:
+        path: Path below a prefix, as in the URL.
+
+    Returns:
+        Whether the path is unsafe.
+    """
+    if any(char in path for char in "%?#\\"):
+        return True
+    if any(char.isspace() for char in path):
+        return True
+    return any(part.split(";")[0] in (".", "..") for part in path.split("/"))
+
+
+class NodeStorage(BaseModel):
+    """Storage of a Node.
+
+    Attributes:
+        prefix: Physical prefix that the logical prefix maps to at the
+            Node, e.g., `s3://node-a-work/` or `https://storage.example.org/w/`;
+            no user information, query or fragment (the index never holds
+            or passes credentials).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    prefix: str = Field(min_length=1, max_length=1024)
+
+    @field_validator("prefix")
+    @classmethod
+    def _valid_prefix(cls, value: str) -> str:
+        """Check and normalize the prefix.
+
+        Args:
+            value: Prefix.
+
+        Returns:
+            Normalized prefix, ending with `/`.
+        """
+        return check_prefix(value)
+
+
+class LocationIndexConfig(BaseModel):
+    """Admin settings of location index plugins.
+
+    Attributes:
+        prefix: Logical prefix of the work dir that engines use, e.g.,
+            `s3://work/`; URLs below it are logical. It may equal the
+            prefix of one Node (e.g., the central storage, where engines
+            stage inputs), which then maps to itself.
+        nodes: Storage of each Node, by Node name (e.g., `node-a`).
+        node_label: Label of backends whose value names their Node (cf.
+            the backends' `labels`); only for annotations.
+        default_node: Node whose storage holds the logical objects that the
+            index doesn't know (e.g., inputs staged by the engine, objects
+            whose entries expired); without, tasks that read such objects
+            are rejected.
+        ttl: Seconds that index entries are kept; at most the operator's
+            `max_ttl` of the plugin store, which is also the default (FOCA
+            caps it).
+        max_urls: Most logical inputs, and most outputs at Nodes, per
+            request; requests with more are rejected.
+        max_lookups: Most store reads per request (per attempt) for
+            logical inputs; requests that need more are rejected.
+        max_writes_per_owner: Most index entries that one owner writes per
+            `budget_window` (overwrites count too); tasks beyond are
+            rejected until the window ends (tasks that passed the check
+            together run, but their outputs beyond the budget aren't
+            recorded), so that no owner can fill the store for all.
+        budget_window: Seconds of the windows of the write budgets, fixed
+            from an owner's first write in a window; at most the store's
+            `max_ttl`, which caps the budgets' lifetime (checked per call:
+            with a longer window, `forward` fails).
+        index_unattributed_clients: Whether service clients that name no
+            user they act for get an index; all users behind such a client
+            would share it, and could redirect each other's reads.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    prefix: str = Field(min_length=1, max_length=1024)
+    nodes: dict[str, NodeStorage] = Field(min_length=1, max_length=64)
+    node_label: str = Field(default="node", min_length=1, max_length=63)
+    default_node: str | None = None
+    ttl: float | None = Field(default=None, ge=1, allow_inf_nan=False)
+    max_urls: int = Field(default=100, ge=1, le=10_000)
+    max_lookups: int = Field(default=1000, ge=1, le=100_000)
+    max_writes_per_owner: int = Field(default=1000, ge=1, le=10_000_000)
+    budget_window: float = Field(default=86_400, ge=1, allow_inf_nan=False)
+    index_unattributed_clients: bool = False
+
+    @field_validator("prefix")
+    @classmethod
+    def _valid_prefix(cls, value: str) -> str:
+        """Check and normalize the logical prefix.
+
+        Args:
+            value: Prefix.
+
+        Returns:
+            Normalized prefix, ending with `/`.
+        """
+        return check_prefix(value)
+
+    @field_validator("nodes")
+    @classmethod
+    def _valid_names(cls, value: dict[str, NodeStorage]) -> dict[str, NodeStorage]:
+        """Check the names of the Nodes.
+
+        Args:
+            value: Storage by Node name.
+
+        Returns:
+            The same.
+
+        Raises:
+            ValueError: A name is invalid.
+        """
+        for name in value:
+            if not NODE_NAME.fullmatch(name):
+                raise ValueError(
+                    f"Invalid Node name {name!r}: lowercase letters, digits,"
+                    " '.', '_' and '-', at most 64 characters"
+                )
+        return value
+
+    @model_validator(mode="after")
+    def _consistent(self) -> "LocationIndexConfig":
+        """Check that prefixes don't overlap, and the default Node exists.
+
+        Returns:
+            The settings.
+
+        Raises:
+            ValueError: Prefixes overlap (other than a Node's prefix equal
+                to the logical one), or the default Node isn't configured.
+        """
+        if self.default_node is not None and self.default_node not in self.nodes:
+            raise ValueError(f"default_node {self.default_node!r} is not in nodes")
+        identity = [n for n, s in self.nodes.items() if s.prefix == self.prefix]
+        if identity and self.default_node not in (None, identity[0]):
+            raise ValueError(
+                f"default_node must be {identity[0]!r}, whose prefix is the"
+                " logical prefix: it holds the objects that the index doesn't"
+                " know, for example staged inputs"
+            )
+        named = [(f"node {name!r}", n.prefix) for name, n in self.nodes.items()]
+        for index, (first, one) in enumerate(named):
+            for second, other in named[index + 1 :]:
+                if one.startswith(other) or other.startswith(one):
+                    raise ValueError(f"Prefixes of {first} and {second} overlap")
+            logical = self.prefix
+            if one != logical and (one.startswith(logical) or logical.startswith(one)):
+                raise ValueError(
+                    f"Prefix of {first} overlaps the logical prefix; it may"
+                    " only equal it"
+                )
+        return self
+
+
+def check_prefix(value: str) -> str:
+    """Check and normalize a storage prefix.
+
+    Args:
+        value: Prefix, e.g., `S3://Work`.
+
+    Returns:
+        Normalized prefix (lowercase scheme and host), ending with `/`.
+
+    Raises:
+        ValueError: The prefix has no scheme or host, has user information,
+            a percent-encoded host, a query, a fragment, dot segments or
+            whitespace.
+    """
+    scheme, separator, rest = value.partition("://")
+    if not separator or not _SCHEME.fullmatch(scheme.lower()):
+        raise ValueError("Prefixes need a scheme, e.g., 's3://bucket/'")
+    authority = rest.partition("/")[0]
+    if not authority:
+        raise ValueError("Prefixes need a host or bucket")
+    if "@" in authority:
+        raise ValueError("Prefixes must not hold user information (credentials)")
+    if "%" in authority:
+        # encoded and plain spellings of a host would map differently
+        raise ValueError("Prefixes must not have a percent-encoded host")
+    if any(char in value for char in "?#") or any(c.isspace() for c in value):
+        raise ValueError("Prefixes must not have a query, fragment or whitespace")
+    if unsafe_path(rest.partition("/")[2]):
+        raise ValueError(
+            "Prefixes must not have dot segments ('.', '..'), backslashes or"
+            " percent-encoding"
+        )
+    normal = normalize(value)
+    return normal if normal.endswith("/") else f"{normal}/"
+
+
+def normalize(url: str) -> str:
+    """Normalize a URL for matching and keys.
+
+    Args:
+        url: URL.
+
+    Returns:
+        The URL with lowercase scheme and authority (host, port, user
+        information), percent-encoded unreserved characters of the
+        authority decoded (RFC 3986, 6.2.2.2), and without the default port
+        of HTTP(S); path and other parts keep their case.
+    """
+    scheme, separator, rest = url.partition("://")
+    if not separator:
+        return url
+    authority, slash, path = rest.partition("/")
+    authority = _ENCODED.sub(_decode_unreserved, authority)
+    scheme, authority = scheme.lower(), authority.lower()
+    default_port = _DEFAULT_PORTS.get(scheme)
+    if default_port and authority.endswith(default_port):
+        authority = authority.removesuffix(default_port)
+    return f"{scheme}://{authority}{slash}{path}"
+
+
+_DEFAULT_PORTS = {"http": ":80", "https": ":443"}
+
+_ENCODED = re.compile(r"%([0-9A-Fa-f]{2})")
+"""Percent-encoded octets."""
+
+_UNRESERVED = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+)
+"""Unreserved characters of URLs (RFC 3986), equal to their encodings."""
+
+
+def _decode_unreserved(match: re.Match[str]) -> str:
+    """Decode a percent-encoded octet if it is an unreserved character.
+
+    Args:
+        match: Match of `_ENCODED`.
+
+    Returns:
+        The character, or the encoding as it was.
+    """
+    char = chr(int(match.group(1), 16))
+    return char if char in _UNRESERVED else match.group(0)
+
+
+def _below(normal: str, prefix: str) -> str | None:
+    """Get the path of a normalized URL below a prefix.
+
+    Args:
+        normal: Normalized URL.
+        prefix: Normalized prefix with trailing `/`.
+
+    Returns:
+        Path below the prefix (empty for the prefix itself, with or
+        without trailing `/`), or `None` if the URL isn't below it.
+
+    Raises:
+        InvalidUrl: The URL is below the prefix, but its path is unsafe,
+            or it is the prefix's root with a query or fragment.
+    """
+    root = prefix.rstrip("/")
+    if normal == root:
+        return ""
+    if normal.startswith(root) and normal[len(root)] in "?#":
+        raise InvalidUrl(UNSAFE_MESSAGE)
+    if not normal.startswith(prefix):
+        return None
+    path = normal[len(prefix) :]
+    if unsafe_path(path):
+        raise InvalidUrl(UNSAFE_MESSAGE)
+    return path
+
+
+class InvalidUrl(ValueError):
+    """A URL can't be mapped safely (e.g., it has dot segments)."""
+
+
+UNSAFE_MESSAGE = (
+    "paths in the work dir must not have dot segments, backslashes, '?',"
+    " '#', whitespace or double percent-encoding"
+)
+"""Message of `InvalidUrl` for unsafe paths."""
+
+
+class LookupBudgetExceeded(Exception):
+    """A request needs more store reads than `max_lookups`."""
+
+
+@dataclass(frozen=True)
+class StorageMap:
+    """Mapping of the logical prefix to the physical storage of each Node.
+
+    Attributes:
+        prefix: Logical prefix (normalized, ending with `/`).
+        nodes: Physical prefix by Node name (normalized, ending with `/`).
+    """
+
+    prefix: str
+    nodes: Mapping[str, str] = field(hash=False)
+
+    @classmethod
+    def from_config(cls, config: LocationIndexConfig) -> "StorageMap":
+        """Build the mapping from the admin settings.
+
+        Args:
+            config: Admin settings.
+
+        Returns:
+            Mapping.
+        """
+        return cls(
+            prefix=config.prefix,
+            nodes={name: node.prefix for name, node in config.nodes.items()},
+        )
+
+    def relative(self, url: str) -> str | None:
+        """Get the path of a logical URL below the logical prefix.
+
+        Args:
+            url: URL.
+
+        Returns:
+            Path below the prefix (empty for the prefix itself, with or
+            without trailing `/`), or `None` if the URL isn't logical.
+
+        Raises:
+            InvalidUrl: The URL is logical, but its path is unsafe (cf.
+                `unsafe_path()`): its physical URL could leave the Node's
+                prefix.
+        """
+        return _below(normalize(url), self.prefix)
+
+    def physical(self, path: str, node: str) -> str:
+        """Get the physical URL of a logical path at a Node.
+
+        Args:
+            path: Path below the logical prefix (cf. `relative()`).
+            node: Name of a configured Node.
+
+        Returns:
+            Physical URL.
+        """
+        return f"{self.nodes[node]}{path}"
+
+    def locate(self, url: str) -> tuple[str, str] | None:
+        """Get the Node and logical path of a physical URL.
+
+        Args:
+            url: URL, e.g., of an output.
+
+        Returns:
+            Node name and path below the prefixes, or `None` if the URL is
+            below no Node's prefix.
+
+        Raises:
+            InvalidUrl: The URL is below a Node's prefix, but its path is
+                unsafe (cf. `unsafe_path()`).
+        """
+        normal = normalize(url)
+        for name, prefix in self.nodes.items():
+            path = _below(normal, prefix)
+            if path is not None:
+                return name, path
+        return None
+
+
+def enclosing(path: str) -> list[str]:
+    """Get a logical path and the directories that enclose it.
+
+    E.g., `run/a/b.txt` has `run/a/b.txt`, `run/a`, `run` and `` (the
+    logical prefix). Trailing slashes are ignored.
+
+    Args:
+        path: Path below the logical prefix.
+
+    Returns:
+        The path and its enclosing directories, longest first, at most
+        `MAX_URL_DEPTH`.
+    """
+    parts = path.rstrip("/").split("/") if path else []
+    paths = ["/".join(parts[:end]) for end in range(len(parts), -1, -1)]
+    return paths[:MAX_URL_DEPTH]
+
+
+def owner(
+    principal: Principal, *, unattributed_clients: bool = False
+) -> tuple[str, ...] | None:
+    """Get the owner of a request, as parts of store keys.
+
+    Args:
+        principal: Caller.
+        unattributed_clients: Whether service clients that name no user
+            they act for are owners.
+
+    Returns:
+        Issuer, subject type, subject and the user acted for (empty strings
+        for none), or `None` for unidentified callers, and for service
+        clients without a user unless `unattributed_clients`.
+    """
+    if not principal.subject or principal.subject_type is None:
+        return None
+    if (
+        principal.subject_type == "client"
+        and not principal.acting_for
+        and not unattributed_clients
+    ):
+        return None
+    return (
+        principal.issuer or "",
+        principal.subject_type,
+        principal.subject,
+        principal.acting_for or "",
+    )
+
+
+class LocationIndex:
+    """Location index of one owner, in the plugin store.
+
+    Entries are `{"node": <name>}`, by a hash of the owner and the logical
+    path (`Store.key_for()`); readers ignore other fields, so that later
+    versions may add some (e.g., whether an object may leave its Node).
+
+    Attributes:
+        store: Plugin store.
+        owner: Owner (cf. `owner()`).
+        nodes: Names of the configured Nodes; entries of others are stale.
+        ttl: Seconds that entries are kept, if not the store's maximum.
+        max_reads: Most store reads of this index object, if limited.
+        reads: Store reads so far.
+        stale: Entries read that were ignored: of a Node that isn't
+            configured, or of another shape.
+    """
+
+    def __init__(
+        self,
+        store: Store,
+        owner: tuple[str, ...],
+        nodes: Iterable[str],
+        ttl: float | None = None,
+        max_reads: int | None = None,
+    ) -> None:
+        """Create the index of an owner.
+
+        Args:
+            store: Plugin store.
+            owner: Owner.
+            nodes: Names of the configured Nodes.
+            ttl: Seconds that entries are kept.
+            max_reads: Most store reads, if limited.
+        """
+        self.store = store
+        self.owner = owner
+        self.nodes = frozenset(nodes)
+        self.ttl = ttl
+        self.max_reads = max_reads
+        self.reads = 0
+        self._cache: dict[str, tuple[str, bool] | None] = {}
+        self.stale = 0
+
+    def within_budget(self, writes: int, limit: int) -> bool:
+        """Check, without taking them, whether the owner's budget allows writes.
+
+        Args:
+            writes: Number of entries to be written.
+            limit: Most entries per window.
+
+        Returns:
+            Whether the budget of the current window has room for them.
+
+        Raises:
+            StoreError: The store failed.
+        """
+        taken = self.store.get(self.store.key_for(WRITES_KEY, *self.owner), 0)
+        return bool(taken + writes <= limit)
+
+    def reserve(self, writes: int, limit: int, window: float) -> bool:
+        """Take writes from the owner's budget of the current window.
+
+        Args:
+            writes: Number of entries to be written.
+            limit: Most entries per window.
+            window: Seconds of the window (fixed, from the first write).
+
+        Returns:
+            Whether the budget allows them (then they are taken).
+
+        Raises:
+            StoreError: The store failed.
+        """
+        key = self.store.key_for(WRITES_KEY, *self.owner)
+        return self.store.increment(key, writes, ttl=window, limit=limit) is not None
+
+    def key(self, path: str) -> str:
+        """Get the store key of a logical path.
+
+        Args:
+            path: Path below the logical prefix (without trailing `/`).
+
+        Returns:
+            Key.
+        """
+        return self.store.key_for(LOCATION_KEY, *self.owner, path)
+
+    def node(self, path: str) -> str | None:
+        """Get the Node of a logical object.
+
+        The entry of the path itself, else of the nearest enclosing
+        directory output (entries of file outputs don't cover paths below
+        them).
+
+        Args:
+            path: Path below the logical prefix.
+
+        Returns:
+            Node name, or `None` if neither the path nor an enclosing
+            directory has an entry of a configured Node.
+
+        Raises:
+            StoreError: The store failed.
+            LookupBudgetExceeded: More than `max_reads` reads would be
+                needed.
+        """
+        for level, candidate in enumerate(enclosing(path)):
+            if candidate not in self._cache:
+                if self.max_reads is not None and self.reads >= self.max_reads:
+                    raise LookupBudgetExceeded(self.max_reads)
+                self.reads += 1
+                self._cache[candidate] = self._read(candidate)
+            found = self._cache[candidate]
+            if found is not None and (level == 0 or found[1]):
+                return found[0]
+        return None
+
+    def _read(self, path: str) -> tuple[str, bool] | None:
+        """Read the entry of a path.
+
+        Args:
+            path: Path without trailing `/`.
+
+        Returns:
+            Node name and whether the entry is of a directory, or `None` if
+            there's no valid entry of a configured Node (counted in `stale`
+            otherwise).
+        """
+        value = self.store.get(self.key(path))
+        if value is None:
+            return None
+        node = value.get("node") if isinstance(value, dict) else None
+        if not isinstance(node, str) or node not in self.nodes:
+            self.stale += 1
+            return None
+        return node, value.get(DIRECTORY_KEY) is True
+
+    def record(self, path: str, node: str, directory: bool = False) -> None:
+        """Record the Node of a logical object (the latest write wins).
+
+        Args:
+            path: Path below the logical prefix; a trailing `/` marks a
+                directory.
+            node: Node name.
+            directory: Whether the object is a directory, whose entry
+                covers the paths below it.
+
+        Raises:
+            StoreError: The store failed (e.g., its namespace is full).
+        """
+        directory = directory or path.endswith("/")
+        path = path.rstrip("/")
+        entry: dict[str, Any] = {"node": node}
+        if directory:
+            entry[DIRECTORY_KEY] = True
+        self.store.set(self.key(path), entry, ttl=self.ttl)
+        self._cache[path] = (node, directory)
+
+
+class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
+    """Resolve logical input URLs, and record where outputs are written.
+
+    Abstract: subclasses implement `inputs()` and `outputs()` for their
+    API.
+
+    `forward` (per attempt): rewrites the URL of each logical input to the
+    physical URL at the Node that the index names for it (or the default
+    Node); records the outputs below a Node's prefix for the `response`
+    phase. `response` (the accepted attempt): records those outputs in the
+    index.
+
+    Attributes:
+        settings: Validated admin settings.
+        storage: Mapping of the logical prefix.
+    """
+
+    Config: ClassVar[type[BaseModel]] = LocationIndexConfig
+    capabilities = frozenset({"logical-work-dir", "data-location-index"})
+    data_stored = (
+        "Per owner (a hash of the caller's identity) and logical output"
+        " URL (hashed): the name of the Node whose storage holds the"
+        " object; for up to 'ttl'",
+        "Per owner (hashed): the number of index entries written in the"
+        " current 'budget_window' (the owner's write budget)",
+    )
+
+    settings: LocationIndexConfig
+    storage: StorageMap
+
+    def setup(self, config: LocationIndexConfig) -> None:
+        """Keep the settings; idempotent.
+
+        Args:
+            config: Validated admin settings.
+        """
+        self.settings = config
+        self.storage = StorageMap.from_config(config)
+
+    def inputs(self, payload: Any) -> list[MutableMapping[str, Any]]:
+        """Get the inputs of a request that have URLs.
+
+        Args:
+            payload: Payload of the outbound request (changeable).
+
+        Returns:
+            Inputs, each a mapping whose `url` is a string; changes to them
+            change the payload.
+
+        Raises:
+            NotImplementedError: Always; subclasses implement it.
+        """
+        raise NotImplementedError
+
+    def outputs(self, payload: Any) -> list[Mapping[str, Any]]:
+        """Get the outputs of a request that have URLs.
+
+        Args:
+            payload: Payload of the outbound request.
+
+        Returns:
+            Outputs, each a mapping whose `url` is a string.
+
+        Raises:
+            NotImplementedError: Always; subclasses implement it.
+        """
+        raise NotImplementedError
+
+    def on_forward(self, outbound: OutboundRequest, ctx: Context) -> None:
+        """Resolve the logical inputs; note the outputs at Nodes.
+
+        Args:
+            outbound: Outbound request to a backend (changed in place).
+            ctx: Context of the call.
+
+        Raises:
+            Rejected: An input or output URL in the work dir or at a Node
+                is unsafe (400); an output is in the logical work dir, but
+                no Node's storage; an input's location is unknown and
+                there's no default Node; the request has more than
+                `max_urls` logical inputs or outputs at Nodes, needs more
+                than `max_lookups` store reads, or exceeds the owner's
+                `max_writes_per_owner` (422).
+            StoreError: The store failed (the step fails: logical URLs are
+                never forwarded unresolved).
+            PluginError: `budget_window` is longer than the store's
+                `max_ttl` (the step fails for every task).
+        """
+        ctx.state.pop("written", None)
+        self._check_window(ctx)
+        inputs = self.inputs(outbound.payload)
+        logical: list[tuple[MutableMapping[str, Any], str]] = []
+        for item in inputs:
+            try:
+                path = self.storage.relative(item["url"])
+                if path is None:
+                    self.storage.locate(item["url"])  # unsafe paths at Nodes
+            except InvalidUrl as exc:
+                raise Rejected(f"Input URL {item['url']!r}: {exc}") from exc
+            if path is not None:
+                logical.append((item, path))
+        written = self._written(outbound.payload)
+        if (
+            len(logical) > self.settings.max_urls
+            or len(written) > self.settings.max_urls
+        ):
+            raise Rejected(
+                f"At most {self.settings.max_urls} logical inputs and outputs at"
+                " Nodes per request",
+                status=422,
+            )
+        index = self._index(ctx)
+        here = outbound.backend.labels.get(self.settings.node_label)
+        counts = {"index": 0, "default": 0, "remote": 0}
+        for item, path in logical:
+            try:
+                node = index.node(path) if index is not None else None
+            except LookupBudgetExceeded as exc:
+                raise Rejected(
+                    f"Locating the inputs needs more than {exc} index reads",
+                    status=422,
+                ) from exc
+            if node is None:
+                node = self.settings.default_node
+                if node is None:
+                    raise Rejected(
+                        f"Input URL {item['url']!r} is in the logical work dir,"
+                        " but its location is unknown",
+                        status=422,
+                    )
+                counts["default"] += 1
+            else:
+                counts["index"] += 1
+            if here is not None and node != here:
+                counts["remote"] += 1
+            item["url"] = self.storage.physical(path, node)
+        if logical:
+            ctx.record("inputs_from_index", counts["index"])
+            ctx.record("inputs_at_default_node", counts["default"])
+            if here is not None:
+                ctx.record("inputs_at_other_nodes", counts["remote"])
+        if index is not None and index.stale:
+            ctx.record("stale_entries", index.stale)
+        # only checked here: the budget is taken in `response`, by the
+        # accepted attempt, so that tasks that a later step rejects, or that
+        # no backend accepts, take none of it
+        if (
+            written
+            and index is not None
+            and not index.within_budget(
+                len(written), self.settings.max_writes_per_owner
+            )
+        ):
+            raise Rejected(
+                "The caller's budget of location index entries is used up"
+                f" ({self.settings.max_writes_per_owner} per"
+                f" {self.settings.budget_window:g} seconds)",
+                status=422,
+            )
+        if written:
+            ctx.state["written"] = [list(entry) for entry in written]
+
+    def on_response(self, response: BackendResponse, ctx: Context) -> None:
+        """Take the outputs from the owner's budget, and record them.
+
+        Store errors are recorded (annotation `store_error`), not raised:
+        the backend has accepted the request. Outputs beyond the budget
+        (of tasks that passed the check in `forward` together) aren't
+        recorded (annotation `budget_exceeded`).
+
+        Args:
+            response: Response to the client (left unchanged).
+            ctx: Context of the call.
+        """
+        written = ctx.state.get("written") or []
+        index = self._index(ctx)
+        if not written or index is None:
+            if written:
+                ctx.record("outputs_unrecorded", len(written))
+            return
+        recorded = 0
+        try:
+            # taken here, by the accepted attempt only (checked in `forward`;
+            # tasks of one owner that passed the check together may exceed it)
+            if not index.reserve(
+                len(written),
+                self.settings.max_writes_per_owner,
+                self.settings.budget_window,
+            ):
+                ctx.record("budget_exceeded", True)
+                ctx.record("outputs_unrecorded", len(written))
+                return
+            for node, path, directory in written:
+                index.record(path, node, directory)
+                recorded += 1
+        except StoreError:
+            ctx.record("store_error", True)
+        ctx.record("outputs_recorded", recorded)
+        if recorded < len(written):
+            ctx.record("outputs_unrecorded", len(written) - recorded)
+
+    def is_directory(self, item: Mapping[str, Any]) -> bool:
+        """Check whether an output is a directory.
+
+        Outputs whose URL ends with `/` are directories anyway.
+
+        Args:
+            item: Output (cf. `outputs()`).
+
+        Returns:
+            `False`; subclasses whose API types outputs override it.
+        """
+        return False
+
+    def _written(self, payload: Any) -> list[tuple[str, str, bool]]:
+        """Get the outputs that are written to a Node's storage.
+
+        Args:
+            payload: Payload of the outbound request.
+
+        Returns:
+            Node name, logical path and whether it's a directory, of each
+            output below a Node's prefix, without duplicates, in order.
+
+        Raises:
+            Rejected: An output's path at a Node, or in the logical work
+                dir, is unsafe (400); an output is in the logical work dir,
+                but no Node's storage (422): it would be written where the
+                index can't find it.
+        """
+        found: dict[tuple[str, str], bool] = {}
+        for item in self.outputs(payload):
+            url = item["url"]
+            try:
+                located = self.storage.locate(url)
+                logical = self.storage.relative(url) if located is None else None
+            except InvalidUrl as exc:
+                raise Rejected(f"Output URL {url!r}: {exc}") from exc
+            if logical is not None:
+                raise Rejected(
+                    f"Output URL {url!r} is in the logical work dir; outputs"
+                    " must be written to a Node's storage",
+                    status=422,
+                )
+            if located is not None:
+                node, path = located
+                directory = path.endswith("/") or self.is_directory(item)
+                key = (node, path.rstrip("/"))
+                found[key] = found.get(key, False) or directory
+        return [(node, path, directory) for (node, path), directory in found.items()]
+
+    def _check_window(self, ctx: Context) -> None:
+        """Check that the store keeps the write budgets for their window.
+
+        The store caps the lifetime of the budget counters at its `max_ttl`
+        (the operator's, for this plugin); with a longer `budget_window`,
+        owners would get a new budget every `max_ttl`. FOCA exposes the cap
+        to plugins only through the store of a call, so the check runs per
+        call rather than at startup.
+
+        Args:
+            ctx: Context of the call.
+
+        Raises:
+            PluginError: `budget_window` is longer than the store's
+                `max_ttl`.
+        """
+        if ctx.store is None:
+            return
+        max_ttl = ctx.store.max_ttl
+        if self.settings.budget_window > max_ttl:
+            raise PluginError(
+                f"budget_window ({self.settings.budget_window:g} s) of"
+                f" {self.id!r} is longer than the max_ttl ({max_ttl:g} s) of"
+                " its plugin store, which caps the write budgets' lifetime:"
+                " lower budget_window, or raise"
+                f' plugins.available."{self.id}".store.max_ttl'
+            )
+
+    def _index(self, ctx: Context) -> LocationIndex | None:
+        """Get the index of the caller.
+
+        Args:
+            ctx: Context of the call.
+
+        Returns:
+            Index, or `None` without store or identified caller (then
+            nothing is looked up or recorded).
+        """
+        parts = owner(
+            ctx.principal,
+            unattributed_clients=self.settings.index_unattributed_clients,
+        )
+        if ctx.store is None or parts is None:
+            return None
+        return LocationIndex(
+            ctx.store,
+            parts,
+            self.storage.nodes,
+            self.settings.ttl,
+            max_reads=self.settings.max_lookups,
+        )
