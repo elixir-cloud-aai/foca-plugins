@@ -20,7 +20,7 @@ no request data.
 | Maturity | experimental |
 | Data transfers | none |
 | Data stored | per owner and logical output URL (both hashed), the name of the Node that holds the object (see [Data stored](#data-stored)) |
-| FOCA | 0.19, 0.20, 0.21, 0.22, 0.23 (`>=0.19.0,<0.24`) |
+| FOCA | FOCA's `dev` branch, until FOCA 0.24.0 releases the store's `max_ttl` (`>=0.23.1.dev0,<0.24`; see [FOCA versions](#foca-versions)) |
 
 Part of federated data placement
 ([generic-issues#235](https://github.com/elixir-cloud-aai/generic-issues/issues/235)):
@@ -137,10 +137,21 @@ then keeps the plugin's entries in the memory of each process.
 | `max_urls` | integer | `100` | Most logical inputs, and most outputs at Nodes, per task |
 | `max_lookups` | integer | `1000` | Most index reads per task (per attempt) to locate its logical inputs |
 | `max_writes_per_owner` | integer | `1000` | Most index entries per owner and `budget_window` (overwrites count too) |
-| `budget_window` | number (seconds, at least 1) | `86400` | Window of the write budgets, fixed from an owner's first write in it; at most the store's `max_ttl`, which caps the counters' lifetime |
+| `budget_window` | number (seconds, at least 1) | `86400` | Window of the write budgets, fixed from an owner's first write in it; at most the store's `max_ttl` for this plugin, which caps the counters' lifetime: with a longer window, the plugin fails every task (see below) |
 | `index_unattributed_clients` | boolean | `false` | Whether service clients that name no user they act for get an index (all users behind such a client would share it) |
 
 The plugin has no parameters.
+
+**Budget window and `max_ttl`:** the plugin store caps the lifetime of
+the write budget counters at its `max_ttl` for this plugin
+(`plugins.available."tes.data.placement".store.max_ttl`, else
+`plugins.defaults.store.max_ttl`; FOCA's default: 30 days), so a longer
+`budget_window` would give owners a new budget every `max_ttl`. The
+plugin therefore refuses such settings: its `forward` step fails for every
+task (a plugin error, logged with both values), until `budget_window` is
+at most `max_ttl`. FOCA exposes `max_ttl` to plugins only through the
+store of a call (`ctx.store.max_ttl`), not at startup, so the check runs
+with the first task rather than when the gateway starts.
 
 **Sizing the store:** each entry takes about 150 bytes of the namespace
 (`max_namespace_size`, FOCA's default 16 MiB, about 100,000 entries).
@@ -227,6 +238,15 @@ object may leave its Node).
 - **Same identity:** a work dir written by one identity (for example a WES
   gateway's service client acting for a user) and read by another isn't
   shared.
+
+## FOCA versions
+
+The plugin reads the plugin store's `max_ttl` (`ctx.store.max_ttl`), which
+FOCA adds in 0.24.0 and which is on FOCA's `dev` branch until then. Until
+FOCA releases it, the repository's development environment installs FOCA
+from `dev` (`[tool.uv.sources]` in the root `pyproject.toml`), and CI tests
+the plugin with FOCA's `dev` branch only. The plugin can't be released
+before FOCA 0.24.0; its lower bound will then become that release.
 
 ## Installation
 

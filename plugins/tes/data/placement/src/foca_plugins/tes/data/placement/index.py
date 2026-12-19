@@ -22,6 +22,7 @@ from foca.plugins import (
     Context,
     OutboundRequest,
     Plugin,
+    PluginError,
     Principal,
     Rejected,
     Store,
@@ -126,7 +127,9 @@ class LocationIndexConfig(BaseModel):
             together run, but their outputs beyond the budget aren't
             recorded), so that no owner can fill the store for all.
         budget_window: Seconds of the windows of the write budgets, fixed
-            from an owner's first write in a window.
+            from an owner's first write in a window; at most the store's
+            `max_ttl`, which caps the budgets' lifetime (checked per call:
+            with a longer window, `forward` fails).
         index_unattributed_clients: Whether service clients that name no
             user they act for get an index; all users behind such a client
             would share it, and could redirect each other's reads.
@@ -713,8 +716,11 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
                 `max_writes_per_owner` (422).
             StoreError: The store failed (the step fails: logical URLs are
                 never forwarded unresolved).
+            PluginError: `budget_window` is longer than the store's
+                `max_ttl` (the step fails for every task).
         """
         ctx.state.pop("written", None)
+        self._check_window(ctx)
         inputs = self.inputs(outbound.payload)
         logical: list[tuple[MutableMapping[str, Any], str]] = []
         for item in inputs:
@@ -875,6 +881,34 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
                 key = (node, path.rstrip("/"))
                 found[key] = found.get(key, False) or directory
         return [(node, path, directory) for (node, path), directory in found.items()]
+
+    def _check_window(self, ctx: Context) -> None:
+        """Check that the store keeps the write budgets for their window.
+
+        The store caps the lifetime of the budget counters at its `max_ttl`
+        (the operator's, for this plugin); with a longer `budget_window`,
+        owners would get a new budget every `max_ttl`. FOCA exposes the cap
+        to plugins only through the store of a call, so the check runs per
+        call rather than at startup.
+
+        Args:
+            ctx: Context of the call.
+
+        Raises:
+            PluginError: `budget_window` is longer than the store's
+                `max_ttl`.
+        """
+        if ctx.store is None:
+            return
+        max_ttl = ctx.store.max_ttl
+        if self.settings.budget_window > max_ttl:
+            raise PluginError(
+                f"budget_window ({self.settings.budget_window:g} s) of"
+                f" {self.id!r} is longer than the max_ttl ({max_ttl:g} s) of"
+                " its plugin store, which caps the write budgets' lifetime:"
+                " lower budget_window, or raise"
+                f' plugins.available."{self.id}".store.max_ttl'
+            )
 
     def _index(self, ctx: Context) -> LocationIndex | None:
         """Get the index of the caller.

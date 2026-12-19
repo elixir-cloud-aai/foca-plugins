@@ -41,8 +41,9 @@ in no extra yet: they can't be released before FOCA releases the WES run
 requests of its plugin API, which they need (see their READMEs).
 `generic.routing.carbon`, `tes.routing.carbon`, `tes.cache.tasks` and
 `tes.data.placement` are in no extra yet either: they join their groups'
-and subgroups' extras and `[experimental]` with their first release (they
-don't wait for FOCA).
+and subgroups' extras and `[experimental]` with their first release (only
+`tes.data.placement` waits for FOCA: it needs the plugin store's `max_ttl`
+of FOCA 0.24.0).
 
 For example:
 

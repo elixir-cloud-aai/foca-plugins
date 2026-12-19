@@ -12,7 +12,14 @@ from importlib.metadata import entry_points
 import time
 from typing import Any
 
-from foca.plugins import Backend, Context, Principal, Rejected, StoreError
+from foca.plugins import (
+    Backend,
+    Context,
+    PluginError,
+    Principal,
+    Rejected,
+    StoreError,
+)
 from foca.plugins.base import check_plugin_class
 from foca.plugins.config import PluginsConfig
 from foca.plugins.engine import PluginHost
@@ -184,7 +191,13 @@ def forward(
 
 
 class FailingStore:
-    """Plugin store whose operations fail."""
+    """Plugin store whose operations fail.
+
+    Attributes:
+        max_ttl: Operator's `max_ttl` of the store, in seconds.
+    """
+
+    max_ttl: float = 30 * 86_400
 
     def key_for(self, *parts: str) -> str:
         """Join the parts.
@@ -592,6 +605,76 @@ def test_store_off_keeps_index_per_process() -> None:
         assert urls(attempt.outbound.payload) == ["s3://fi-work/x"]
     finally:
         host.close()
+
+
+def window_host(max_ttl: float, **changes: Any) -> PluginHost:
+    """Create a plugin host whose plugin store has a given `max_ttl`.
+
+    Args:
+        max_ttl: Operator's `max_ttl` of the plugin's store, in seconds.
+        changes: Settings that differ from `CONFIG`.
+
+    Returns:
+        Host whose default pipeline runs the plugin.
+    """
+    conf = PluginsConfig.model_validate(
+        {
+            "available": {
+                PLUGIN_ID: {
+                    "config": CONFIG | changes,
+                    "store": {"max_ttl": max_ttl},
+                }
+            },
+            "pipeline": [{"id": "placement", "alternatives": [{"plugin": PLUGIN_ID}]}],
+        }
+    )
+    return PluginHost(conf, api="tes")
+
+
+def test_budget_window_longer_than_max_ttl_fails_forwarding() -> None:
+    """A budget window that the store can't keep fails every task.
+
+    The store caps the counters' lifetime at its `max_ttl`, so a longer
+    window would give owners a new budget every `max_ttl`.
+    """
+    host = window_host(3600)
+    try:
+        assert host.store(PLUGIN_ID).max_ttl == 3600
+        run = host.start(make_inbound(make_task()), ALICE, request_id="r1")
+        run.request()
+        with pytest.raises(NoBackendAvailable):
+            next(run.attempts([fi()]))
+        assert [(e.phase, e.outcome) for e in run.executions] == [("forward", "error")]
+        store = host.store(PLUGIN_ID)
+        key = store.key_for("writes", "https://issuer.example.org", "user", "alice", "")
+        assert store.get(key) is None
+    finally:
+        host.close()
+
+
+def test_budget_window_up_to_max_ttl_is_accepted() -> None:
+    """A budget window of at most the store's `max_ttl` works."""
+    host = window_host(3600, budget_window=3600)
+    try:
+        run = host.start(
+            make_inbound(make_task(outputs=["s3://fi-work/a"])), ALICE, request_id="r1"
+        )
+        run.request()
+        next(run.attempts([fi()])).succeeded(make_response(), remote_id="remote-1")
+        assert run.executions[-1].annotations == {"outputs_recorded": 1}
+    finally:
+        host.close()
+
+
+def test_budget_window_check_names_both_settings() -> None:
+    """The error says which settings to change."""
+    plugin = Placement(PLUGIN_ID, PlacementConfig.model_validate(CONFIG))
+    store = FailingStore()
+    store.max_ttl = 3600
+    outbound = make_outbound(make_task(), backend=fi())
+    message = r"budget_window \(86400 s\).*max_ttl \(3600 s\)"
+    with pytest.raises(PluginError, match=message):
+        plugin.on_forward(outbound, make_context(store=store))
 
 
 def test_failed_attempts_take_no_budget(host: PluginHost) -> None:
