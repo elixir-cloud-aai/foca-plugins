@@ -158,14 +158,17 @@ stages start only after a task finished: no merged API lets a plugin
 resend a refused request to the same backend. The plugin therefore keeps
 tasks below the backend's `max_task_bytes`, the known cause of refusals,
 and the gap is open (an API in FOCA, for example a retry of an attempt
-with a changed payload, or in proTES).
+with a changed payload, or in proTES), now designed in
+[foca#874](https://github.com/elixir-cloud-aai/foca/issues/874); the plugin is
+released only once it uses it.
 
 The rerun is the owner's task as proTES stored it after the `request`
 phase: proTES relays later stages without running the `forward` phase
 again. Changes that other plugins make there (for example,
 `tes.data.placement` resolving logical URLs) are missing from it, so the
 plugin must not be combined with such plugins until proTES can run the
-`forward` phase for later stages, or hands the plugin the forwarded task.
+`forward` phase for later stages
+([proTES#617](https://github.com/elixir-cloud-aai/proTES/issues/617)).
 
 ## Counting
 
@@ -214,7 +217,10 @@ clients (`unattributed_client`), unless the operator sets
 In FOCA's plugin store: the gateway's database when it has one (shared by
 processes and replicas), otherwise per process. Per owner and pre-key the
 entry, per task its step's record and an atomic mark that it was
-counted, each for `cache_ttl`; per day the counters. No task
+counted, each for `cache_ttl`; per day the counters, and per owner
+and day a budget: an owner's tasks get the step only up to
+`owner_daily_tasks` a day, so that one owner can't fill the store, which
+would switch the cache off for all. No task
 payloads, task URLs, file names or tokens are stored. Entries are lists
 updated by read, change and write: two tasks finishing at the same
 moment may lose one item, which costs a later repeat, not a false one.

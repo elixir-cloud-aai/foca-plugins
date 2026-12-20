@@ -8,7 +8,7 @@ the plugin doesn't depend on proTES).
 
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from importlib.metadata import entry_points
 import json
 import time
@@ -31,7 +31,9 @@ from foca.plugins.testing import (
 from pydantic import ValidationError
 import pytest
 
+import foca_plugins.tes.cache.tasks as tasks_module
 from foca_plugins.tes.cache.tasks import (
+    BUDGET_KEY,
     DONE_KEY,
     REPORT_KEY,
     STEP_KEY,
@@ -437,6 +439,7 @@ def test_settings() -> None:
     assert defaults.step_memory_share == 0.5
     assert defaults.step_entry_bytes == 2048
     assert defaults.entry_tasks == 8
+    assert defaults.owner_daily_tasks == 500
     for config in (
         {},
         {"step_image": "docker.io/elixircloud/hashstep:0.1.0"},
@@ -444,6 +447,7 @@ def test_settings() -> None:
         {"step_image": STEP_IMAGE, "backends": {"a": {"image": "mirror:1"}}},
         {"step_image": STEP_IMAGE, "backends": {"a": {"unknown": 1}}},
         {"step_image": STEP_IMAGE, "step_memory_share": 0},
+        {"step_image": STEP_IMAGE, "owner_daily_tasks": 0},
         {"step_image": STEP_IMAGE, "lineage_locations": []},
     ):
         with pytest.raises(ValidationError):
@@ -620,6 +624,82 @@ def test_tags_read_and_removed() -> None:
     plain = submit(harness(tag_prefix=""), make_task(tags={"cache.mode": "off"}))
     assert plain.payload["tags"] == {"cache.mode": "off"}
     assert plain.annotations["response"] == {"cache": "hashed"}
+
+
+def test_owner_budget() -> None:
+    """Each owner gets the step for at most `owner_daily_tasks` tasks a day."""
+    h = harness(owner_daily_tasks=2)
+    for task_id in ("t1", "t2"):
+        sent = submit(h, make_task(), task_id=task_id)
+        assert sent.annotations["response"] == {"cache": "hashed"}
+    third = submit(h, make_task(), task_id="t3")
+    assert third.annotations["response"] == {
+        "cache": "skipped",
+        "reason": "owner_budget",
+    }
+    assert third.payload == make_task()
+    assert h.store.get(h.store.key_for(STEP_KEY, "t3")) is None
+    # other owners, also users that a client acts for, have budgets of their own
+    other = submit(h, make_task(), task_id="t4", principal=alice("bob"))
+    assert other.annotations["response"] == {"cache": "hashed"}
+    # the budget is per day
+    day = datetime.now(UTC).date().isoformat()
+    owner = ["https://login.example.org", "user", "alice", ""]
+    assert h.store.get(h.store.key_for(BUDGET_KEY, *owner, day)) == 2
+
+
+def test_owner_budget_once_per_task() -> None:
+    """A task tried at several backends uses one unit of its owner's budget."""
+    h = harness(owner_daily_tasks=1)
+    run = h.start(make_inbound(make_task()), alice())
+    run.task_id = "t1"
+    run.request()
+    payloads = []
+    for attempt in run.attempts([make_backend("a"), make_backend("b")]):
+        payloads.append(attempt.outbound.payload)
+        if attempt.backend.id == "a":
+            attempt.failed("http_503")
+        else:
+            attempt.succeeded(
+                make_response(client_payload={"id": "t1"}), remote_id="remote-1"
+            )
+    assert [p["executors"][0]["image"] for p in payloads] == [STEP_IMAGE, MIRROR]
+
+
+def test_owner_budget_per_day(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The budget starts anew each day (UTC).
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    h = harness(owner_daily_tasks=1)
+    assert submit(h, make_task(), task_id="t1").annotations["response"] == {
+        "cache": "hashed"
+    }
+    assert submit(h, make_task(), task_id="t2").annotations["response"] == {
+        "cache": "skipped",
+        "reason": "owner_budget",
+    }
+
+    class Tomorrow(datetime):
+        """`datetime` a day later."""
+
+        @classmethod
+        def now(cls, tz: Any = None) -> "Tomorrow":
+            """Get the time a day from now.
+
+            Args:
+                tz: Time zone.
+
+            Returns:
+                The time.
+            """
+            return cast(Tomorrow, datetime.now(tz) + timedelta(days=1))
+
+    monkeypatch.setattr(tasks_module, "datetime", Tomorrow)
+    assert submit(h, make_task(), task_id="t3").annotations["response"] == {
+        "cache": "hashed"
+    }
 
 
 def test_pre_key_ignores_addresses() -> None:

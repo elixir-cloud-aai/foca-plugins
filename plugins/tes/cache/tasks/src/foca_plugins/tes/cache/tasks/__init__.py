@@ -67,6 +67,12 @@ ENTRY_KEY = "task"
 STEP_KEY = "step"
 """First part of the keys of the steps added to tasks (per task)."""
 
+BUDGET_KEY = "budget"
+"""First part of the keys of the owners' daily budgets of tasks."""
+
+BUDGET_TTL = 86400.0
+"""Seconds that an owner's daily budget is kept (its key names the day)."""
+
 DONE_KEY = "done"
 """First part of the keys of tasks already counted (per task)."""
 
@@ -165,6 +171,9 @@ class TasksConfig(BaseModel):
             removed from every task. Empty: no tags are read or removed.
         cache_unattributed_clients: Whether service clients that name no
             user they act for are cached, as one owner per client.
+        owner_daily_tasks: Most tasks per owner and day (UTC) that get the
+            hash step, so that one owner can't fill the plugin's store and
+            switch the cache off for all.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -179,6 +188,7 @@ class TasksConfig(BaseModel):
     require_image_digest: bool = True
     tag_prefix: str = Field(default="cache.", max_length=64)
     cache_unattributed_clients: bool = False
+    owner_daily_tasks: int = Field(default=500, ge=1)
 
     @field_validator("step_image")
     @classmethod
@@ -223,6 +233,8 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         "Per owner (hashed) and pre-key (a hash of the task's executors and"
         " paths): the hash of the input bytes, identifiers of the tasks at"
         " the gateway, run times and dates, for up to 'cache_ttl'",
+        "Per owner (hashed) and day: the number of tasks that got the hash"
+        " step, for one day",
         "Per task identifier: the nonce of its hash step, its backend's URL,"
         " the step's image and the key of its entry, and a mark that it was"
         " counted, for up to 'cache_ttl'",
@@ -394,6 +406,17 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
             return "task_too_large"
         key = pre_key(parts, backend.id, {"version": STEP_VERSION, "image": image})
         try:
+            if not ctx.state.get("budgeted"):
+                # once per task, not per attempt
+                day = datetime.now(UTC).date().isoformat()
+                used = store.increment(
+                    store.key_for(BUDGET_KEY, *ctx.state["owner"], day),
+                    ttl=BUDGET_TTL,
+                    limit=self.settings.owner_daily_tasks,
+                )
+                if used is None:
+                    return "owner_budget"
+                ctx.state["budgeted"] = True
             store.set(
                 store.key_for(STEP_KEY, task_id),
                 {

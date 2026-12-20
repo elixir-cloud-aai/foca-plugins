@@ -86,6 +86,9 @@ The design, its limits and the tests that shaped it are in
   (half of the memory, 2 KiB per entry), a task with 1 GB gets about
   228000 entries, one with 0.1 GB about 8000, one with 4 GB about
   960000, and one with about 4.2 GB or more the ceiling of 1000000;
+- the owner's budget isn't used up: each owner's tasks get the step for
+  at most `owner_daily_tasks` tasks a day (UTC), counted once per task,
+  also if it is tried at several backends (`owner_budget`);
 - the task with the step, as compact JSON, is at most the backend's
   `max_task_bytes` (`task_too_large`).
 
@@ -158,7 +161,8 @@ Codes only, in the gateway's provenance records: `cache` (`hashed`,
 | `no_ram` | `response` | The task requests no memory, and the backend has no `default_ram_gb` |
 | `step_memory` | `response` | Fewer files and directories fit into the step's share of the task's memory than the task has inputs |
 | `task_too_large` | `response` | The task with the step is larger than the backend's `max_task_bytes` |
-| `store_error` | `response` | The step's record couldn't be stored |
+| `owner_budget` | `response` | The owner's tasks with the step today (UTC) reached `owner_daily_tasks` |
+| `store_error` | `response` | The step's record or the owner's budget couldn't be stored |
 
 ### Report
 
@@ -218,7 +222,8 @@ output makes the next step miss, where a copy would have kept the bytes.
 - **A backend that refuses the task with the step** fails that attempt;
   the gateway then tries the next candidate, which may get the step too.
   The plugin can't send the same task to the same backend once more
-  without the step: FOCA's plugin API has no hook for it (open; see
+  without the step: FOCA's plugin API has no hook for it yet
+  ([foca#874](https://github.com/elixir-cloud-aai/foca/issues/874); see
   [`DESIGN.md`](DESIGN.md)). `max_task_bytes` keeps the known cause, too
   large tasks, away; with one candidate, a refusal reaches the client as a
   failure.
@@ -244,8 +249,10 @@ output makes the next step miss, where a copy would have kept the bytes.
 - **Records:** the step's record lives `cache_ttl` (7 days): a task that
   runs longer, or whose record the store lost or can't read when it
   finishes, is treated as a task without the step (its log stays
-  visible, and the safety rule doesn't apply). Set `cache_ttl` above the
-  longest run time of tasks.
+  visible, and the safety rule doesn't apply). This is an accepted
+  limit: the record is stored before the task is sent, so it needs a
+  store failure or a task that runs longer than `cache_ttl`. Set
+  `cache_ttl` above the longest run time of tasks.
 - **Entries** keep `entry_tasks` items (8) per owner and pre-key, newest
   first, for `cache_ttl`; two tasks finishing at the same moment may lose
   one item, which costs a later repeat, nothing else.
@@ -270,7 +277,9 @@ output makes the next step miss, where a copy would have kept the bytes.
   safety rule sends the owner's task as proTES stored it after the
   `request` phase, and proTES doesn't run the `forward` phase for later
   stages, so such a rerun lacks their changes and may fail. Don't combine
-  the plugin with them (open; see [`DESIGN.md`](DESIGN.md)).
+  the plugin with them until
+  [proTES#617](https://github.com/elixir-cloud-aai/proTES/issues/617) runs
+  the `forward` phase for later stages (see [`DESIGN.md`](DESIGN.md)).
 - **Source backend:** FOCA doesn't tell hooks which attempt they serve.
   With `on_failure: skip` on the step, an attempt whose `forward` hook
   timed out is sent without the step, while the record of an earlier
@@ -317,6 +326,7 @@ Don't set `on_failure: skip` (see [Limits](#limits)).
 | `require_image_digest` | boolean | `true` | Cache only images pinned by digest; turn it off only if image tags other than `mutable_image_tags` never move |
 | `tag_prefix` | string | `cache.` | Prefix of the tags that the plugin reads (`mode`, `network`); callers' tags under it are removed from every task; empty: none are read or removed |
 | `cache_unattributed_clients` | boolean | `false` | Cache service clients that name no user they act for, as one owner per client (see [Limits](#limits)) |
+| `owner_daily_tasks` | integer | `500` | Most tasks per owner and day (UTC) that get the step (at least 1); further tasks run without it (`owner_budget`), so that one owner can't fill the store (see [Data stored](#data-stored)) |
 
 Per backend (`backends.<id>`):
 
@@ -394,10 +404,9 @@ through Python's `hashlib`.
 **Limits.** TES mounts a task's inputs, outputs and volumes into every
 executor, the hash step's too. A path at, below or above (`/`)
 `/.tes-cache`, `/usr`, `/lib`, `/lib64`, `/bin`, `/sbin` or `/etc` could
-replace the request file,
-the step, the interpreter or its libraries, and so change the line: the
-plugin gives tasks with such paths no step (`reserved_path`, see [What it
-does](#what-it-does)); other gateways that add the step must do the same.
+replace the request file, the step, the interpreter or its libraries,
+and so change the line: the plugin gives tasks with such paths no step
+(`reserved_path`, see [What it does](#what-it-does)); other gateways that add the step must do the same.
 The hash covers paths and contents, not file modes or owners. The step
 assumes that nothing else writes to the inputs while it runs or before
 the user's command starts (TES runs a task's executors one after the
@@ -432,6 +441,8 @@ pre-key, or of the task identifier:
 - per task, for `cache_ttl`: the nonce of its hash step, the backend's
   URL, the step's image, the key of its entry and its `cache.mode`; and
   a mark that it was counted;
+- per owner and day, for one day: the number of tasks that got the step
+  (for `owner_daily_tasks`);
 - per day, for all owners: the counters of the [Report](#report), under
   plain keys.
 
@@ -441,13 +452,20 @@ entries are personal data (they belong to an identifiable owner): set
 the key secret, and a `max_ttl` of the store that fits your retention.
 
 **Size.** Each task with the step adds about 0.9 KB as FOCA counts it
-(its record, about 0.45 KB; its mark, about 0.15 KB; a new item or
-entry, about 0.3 KB), kept for `cache_ttl`; the daily counters are
-negligible. Size the namespace (`plugins.defaults.store.max_namespace_size`,
-16 MiB by default, about 18000 tasks) for the tasks of one `cache_ttl`, or
-lower `cache_ttl`: once it is full, tasks get no step (`store_error`) and
-aren't counted until entries expire, for all owners. There is no limit
-per owner.
+(its record, about 0.45 KB; its mark, about 0.15 KB; a new entry,
+about 0.3 KB, or a further item of one, about 0.13 KB), kept for
+`cache_ttl`; the daily counters and
+budgets are negligible. Once the namespace
+(`plugins.defaults.store.max_namespace_size`, 16 MiB by default, about
+18000 tasks) is full, tasks get no step (`store_error`) and aren't
+counted until entries expire, for all owners. So each owner gets the
+step for at most `owner_daily_tasks` tasks a day (500 by default, about
+3 MiB per owner over 7 days): size the namespace for the owners you
+expect, or lower `owner_daily_tasks` or `cache_ttl`. A service client
+that names the users it acts for has a budget per user, so a client
+that names a new user in each request isn't bounded: enable such
+clients only if you trust them to name users truthfully, as the owner
+scope already requires (see [Limits](#limits)).
 
 ## Installation
 

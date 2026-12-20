@@ -39,6 +39,9 @@ docs).
   above `/.tes-cache`, `/usr`, `/lib`, `/lib64`, `/bin`, `/sbin` or `/etc`
   get no hash step, as they could replace the step's request, program or
   interpreter (#139).
+- Each owner's tasks get the hash step only up to `owner_daily_tasks` (500)
+  a day, so that one owner can't fill the plugin's store and switch the cache
+  off for all (#139).
 - The step's `max_entries` is derived from the task's requested memory, so
   that the step skips inputs with more files than fit instead of running
   out of the task's memory (#139).
