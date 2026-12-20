@@ -1,9 +1,13 @@
 # Design of `tes.cache.tasks`
 
-A job cache at a TES gateway: a task that an owner already ran is not run
-again; its earlier outputs are copied to where the new task wants them.
-This note explains the choices behind the plugin; the README describes
-what it does and how to configure it.
+A job cache at a TES gateway, scoped to each task's owner, that
+recognises a task's inputs by a hash of their bytes. This version
+(phase 1) only **counts** the tasks that could have been copied; it
+doesn't stop or copy any. This note explains the choices behind the
+plugin; the README describes what it does and how to configure it. The
+model was agreed in
+[#133](https://github.com/elixir-cloud-aai/foca-plugins/issues/133) and
+[#139](https://github.com/elixir-cloud-aai/foca-plugins/issues/139).
 
 ## Goal and scope
 
@@ -11,469 +15,236 @@ Workflow engines cache within their own runs (Nextflow's `-resume`,
 Cromwell's call caching, Snakemake's between-workflow cache); Galaxy reuses
 equivalent jobs of one instance (its job cache: tool ID and version,
 parameters, inputs, output state). A TES gateway sees the tasks of all runs
-and all engines of an owner, so it can reuse outputs across runs and
+and all engines of an owner, so it can recognise repeats across runs and
 engines: re-runs of a workflow, a workflow started anew after a failure,
 the same step in two workflows.
 
-The plugin reuses outputs **of the same owner only**. Owners never see the
-outputs, run details or even the existence of other owners' tasks through
-the cache: a shared cache would leak them (whether someone ran a task with
-given inputs is itself information) and would make one owner's results
-depend on another's.
+The plugin compares tasks **of the same owner only**. Owners never learn
+anything about other owners' tasks through the cache: a shared cache would
+leak them (whether someone ran a task with given inputs is itself
+information) and would make one owner's results depend on another's.
 
-## Cache key
+An earlier version recognised inputs by their addresses (`immutable_urls`,
+`ETag`s, lineage of output URLs recorded by the gateway) and copied earlier
+outputs. Addresses prove little, and clients that give every task its own
+expiring URLs (most workflow engines) got no hits. So the gateway now lets
+the TES service hash the bytes, and compares the hashes; it never reads the
+files, and needs no storage credentials.
 
-The key is a SHA-256 hash of the canonical JSON (sorted keys, compact) of
-what determines a task's outputs:
+## Two keys: pre-key and input hash
 
-| Part | In the key | Why |
+A task could have been copied if an earlier task of the same owner had
+
+1. the same **pre-key**: a SHA-256 of the canonical JSON (sorted keys,
+   compact) of what the gateway sees and what determines the outputs,
+   plus the backend and the step's version and image; and
+2. the same **input hash**: what the hash step printed for the bytes of
+   all inputs, as the user's command sees them.
+
+| Part of the pre-key | In it | Why |
 | --- | --- | --- |
 | executors | `image`, `command`, `workdir`, `env`, `stdin`, `stdout`, `stderr`, `ignore_error`, in order | what runs |
-| inputs | `path`, `type`, and a **content identity** (below), sorted by path | what it runs on |
+| inputs | `path`, `type`, and the SHA-256 of inline `content`, sorted by path | where the inputs lie; their bytes are in the input hash |
 | outputs | `path`, `type`, `path_prefix`, sorted by path | what it produces, where |
 | volumes | sorted | part of the file system |
+| backend | its identifier | the hash is the backend's word (see "Trust") |
+| step | version and image | another step may hash otherwise |
+| input URLs, output URLs | no | they change per run; the bytes count, not the address |
 | resources | no | they change speed, not results (as in Galaxy, Cromwell, Snakemake) |
-| name, description, tags, output URLs | no | they don't change results; output URLs are where the copies go |
+| name, description, tags | no | they don't change results |
 
-A version number in the key lets later versions change it without wrong
-hits.
+A version number in the pre-key lets later versions change it without
+false repeats.
 
 Images are inputs too, and tags move (`:dev`, `:main`, `:3`, and also
 tags that are immutable only by convention), so by default only images
-pinned by a well-formed digest (`@sha256:` and 64, or `@sha512:` and 128
-lowercase hexadecimal digits) are cached; a malformed digest is never
+pinned by a well-formed digest are cached; a malformed digest is never
 accepted. Operators whose registries never move tags may turn
 `require_image_digest` off: then only images of `mutable_image_tags`
-(default `latest`, also images without tag) are refused, and every other
-tag is trusted not to move.
+(default `latest`, also images without tag) are refused.
 
-### Content identity of inputs
+What is never cached: tasks without any input with an address (only
+inline inputs, as in download tasks whose command holds a URL: what is
+behind it may change), tasks with streamed inputs (reading may use them
+up), tasks that declare network use (`cache.network`), tasks of callers
+that opted out (`cache.mode=off`), and tasks with a path at a reserved
+location (below).
 
-TES inputs have no checksum, and the same URL can point to new content
-tomorrow, so a URL alone is not an identity. Identity comes from content
-the plugin can check, or from an operator's explicit trust; when neither
-gives one, the task is not cached (fail closed). An input has one if:
+## The hash step
 
-1. it has inline `content`: its SHA-256;
-2. its URL matches a pattern of `immutable_urls` (for example,
-   content-addressed or versioned stores, DRS URIs), which the operator
-   vouches for: the URL itself; URLs that clients may resolve to another
-   location than they read as (for example, with dot segments; listed in
-   the README) never match;
-3. `probe_etags` is on and an `https` URL of a file answers a `HEAD`
-   request with a strong `ETag`: URL and ETag (the `ETag` of a directory
-   URL says nothing about the files below it);
-4. the input is a file at a URL in one of the operator's
-   `lineage_locations` (none by default) that is an output of an earlier
-   task of the same owner that went through the plugin: the key of that
-   task and the output's path (provenance-based identity, as in Galaxy's
-   job cache). This is what makes caches of whole workflows work: the
-   outputs of a cached step have the identity of the step that made them,
-   wherever they were copied to.
+The gateway adds the **hash step** (README, "Hash step") as the first
+executor of the tasks that can be cached, at the backends that the
+operator lists. It runs after the TES service downloaded the inputs and
+before the user's command, and prints one line with one hash of all
+inputs, and the task's nonce. The step always exits with 0, so the user's
+command always runs. The task that the gateway stores, and its owner
+sees, stays without the step: the plugin adds it per attempt, in the
+`forward` phase, after proTES stored the owner's task.
 
-A task with any other input is not cached. Cheap identities (content,
-lineage, immutable URLs) are taken for all inputs, after the cheap checks
-of the task (shape, outputs, images, volumes), before any `ETag` is
-probed, so that tasks that can't be cached cause no requests.
+**Reserved paths.** TES mounts a task's inputs, outputs and volumes into
+every executor, the step's too. A task with a path at or below
+`/.tes-cache` (the step's request file), `/usr`, `/lib`, `/lib64`, `/bin`,
+`/sbin` or `/etc` (the step's program, interpreter and libraries) could
+make the step print a hash of its choice, so it gets no step (a security
+decision of 18 Dec 2026, recorded in #139). Paths are normalized first
+(dot segments, repeated and trailing slashes), paths above a reserved one
+(`/`) and paths that aren't absolute count too, and a wildcard output
+counts by the directory before its first wildcard. Only the task's owner
+could abuse such a path, against their own entries, so what remains is
+accepted (README, "Trust assumptions").
 
-### Lineage
+**Memory.** The step runs with the task's memory, and its memory grows
+with the files and directories it lists (about 1.5 KiB per entry with
+paths of 500 bytes). It can't stop the task from being killed when it runs
+out, so the plugin derives the step's `max_entries` from the task's
+`resources.ram_gb` (or the backend's `default_ram_gb`):
+`step_memory_share` of it, less 32 MiB for the interpreter, divided by
+`step_entry_bytes`, capped at the step's ceiling of 1000000. If that
+leaves fewer entries than the task has inputs, the task gets no step;
+otherwise inputs with more files than fit are skipped by the step
+(`skip=count`), and the task isn't counted. A task without memory request
+at a backend without `default_ram_gb` gets no step.
 
-Lineage follows the writes of output URLs by tasks through the gateway, of
-**all** callers: one record per URL (keyed by a hash of the URL, with
-lowercase scheme and host and without default port), replaced whenever any
-accepted task writes the URL, also tasks that the plugin skips (callers
-without identity, unattributed service clients, tasks that can't be
-cached) and tasks whose `request` step failed (their outputs are read from
-the original request). A record holds the writer's task identifier, its
-cache key, and hashes of its owner and output path; owners see nothing of
-each other's records, which only ever tell them "no lineage".
+**Size.** The step adds an executor and an inline input of a few hundred
+bytes per input path. proTES limits inline content (128 KiB per task) and
+TESK keeps a task in a Kubernetes annotation (256 KiB per job); the
+per-backend `max_task_bytes` keeps tasks with the step below that.
 
-Only **plain** URLs get records: those with one spelling, which the README
-lists. A write to any other URL (for example, `/x/../a`, `/%61` or
-`/a?versionId=1`) may change a file that has a record under its plain URL.
-So it marks the file that it may name as written, like a directory output
-(see below), the whole host if its path may lead elsewhere, or everything
-if clients may not agree on its host. Scheme and host are checked against
-what is allowed, not against known tricks.
+## Reading the result: finished stages
 
-A record gives lineage only if it fails none of these checks:
+FOCA's plugin API has no phase after a task finished (`response` runs
+when a backend accepted it). proTES calls a hook of its plugins, which
+FOCA doesn't define, when a stage of a task finished at its backend
+([proTES#613](https://github.com/elixir-cloud-aai/proTES/issues/613),
+[proTES#614](https://github.com/elixir-cloud-aai/proTES/pull/614)):
+`on_stage_finished(event, store)`, with the owner's task, the finished
+remote task (view `FULL` if proTES got it), the backend's URL and the
+stage. The plugin answers with the executor logs that the owner sees (all
+but the step's), or with a next stage (below). proTES may call the hook
+more than once for a stage, so the plugin counts a task only once: it
+marks the task first, then adds to the counters (a counter lost on a
+store error is lost, never doubled).
 
-- **The location is listed.** The URL or one of its prefixes is one of
-  `lineage_locations`, compared by the hashes of the prefixes, so that
-  it also works for URLs that earlier tasks read, of which only hashes
-  are stored. Writes are recorded everywhere, so that a location that is
-  added to others has its history.
+The plugin knows a task has its step by the record it stored under the
+gateway's task identifier in the `forward` phase (nonce, backend URL,
+image, entry key, mode), and checks that the finished task ran at that
+backend and begins with that image. Records are stored before the task is
+sent, so the hook never misses a step that was sent; a record the store
+can't keep means no step.
 
-- **The writer completed.** A record is written when a backend accepts
-  the task, before it writes anything, so it only counts once its writer
-  is `COMPLETE`: at a hit, the record of each earlier output URL must name
-  the very task (or copy task) that the lookup just read as `COMPLETE`;
-  for an input's lineage identity, the plugin reads the writer from the
-  gateway, with the caller's token, at most `max_lineage_checks` tasks per
-  phase (default 4), each once. A canceled rewriter, or a copy task
-  whose copy failed, thus leaves no lineage. A hit reads the generation
-  again, so a reset since the request started revokes it.
-- **No earlier writer may have written after it.** A record is
-  *contested* if, when its writer was accepted, the URL's earlier writer
-  may still have been running: another owner's or an unidentified task,
-  one that wasn't finished (read from the gateway, within the same
-  bound; only `COMPLETE`, `EXECUTOR_ERROR`, `SYSTEM_ERROR`, `CANCELED`
-  and `PREEMPTED` are finished, `CANCELING` is not), one whose record
-  was contested itself, or one whose record was written after the new
-  writer was forwarded to its backend (the `response` step of an older
-  writer that ran late, after a newer writer had replaced its data; the
-  times are the gateway processes' clocks). A file record is contested,
-  too, if the URL or a prefix of it is marked as written by a directory
-  (see below), so that it doesn't give lineage once the mark expires.
-  Contested records
-  give no lineage; the URL gets lineage again once its record expires
-  (`cache_ttl` after its last write) or a later writer is accepted after
-  an uncontested, finished one.
-- **No directory write.** Directory and wildcard outputs write anything
-  below their URL. Their URL is marked as written (for all owners, for
-  `cache_ttl`), and a file URL has no lineage while it or one of its
-  prefixes is marked (one store read per prefix; URLs with more than 32
-  parts have none). Directory inputs never get a lineage identity. Marks
-  have no time, so files written below a marked prefix later have no
-  lineage either, until the mark expires, nor after it (their records
-  are contested).
-- **The current generation.** Records carry the lineage generation they
-  were written in. A task with more than `max_outputs` outputs marks the
-  directories that hold its outputs, instead of one store call per output
-  (at most `max_outputs`, shortened towards the root as needed, or up to
-  1024 top-level locations), so that files there have no lineage, and
-  files that later writers write there are contested. Only if its outputs
-  lie in more locations does it start a new generation, as it can't be
-  told otherwise where it writes: a caller can thus still revoke
-  everyone's lineage on purpose, which costs hits, not correctness. Any
-  failed write of lineage (for example, a full store) starts a new
-  generation as well, which revokes all lineage at once. If the store
-  refuses that too, the generation is deleted (a new one is made at the
-  next read); if even that fails, lineage is suspended in that gateway
-  process (no lineage, no hits) until a reset succeeds. Records have one
-  size, and replacements are written before new records, so they never
-  grow the store; the generation always exists, so a reset replaces it
-  with a value of the same size, which even a full store accepts. Without
-  a stored generation (a full store before the first write), nothing has
-  lineage.
+The line is valid only with the task's nonce, which the owner never sees
+(the request file is added per attempt), so a user's command can't print
+a line that counts; standard output and error of the step's log are both
+searched, as TES services may mix them, and all lines with the nonce must
+agree.
 
-Writes from outside the gateway (uploads, tasks sent to backends directly)
-are not seen, so lineage is a trust assumption of the operator. It is made
-per location, not for the whole gateway, as it is rarely true for all the
-storage that tasks write to: operators list a location only if nothing but
-tasks through the gateway writes there. Elsewhere, earlier outputs can't
-be checked, and there are no hits. By default, no location is listed, and
-the plugin only records tasks. As long as none is, lineage is off, and
-every task with outputs deletes the lineage generation, so that records
-from before can't give lineage once a location is listed again (also
-across replicas whose settings differ for a while). Tasks accepted while
-it was off leave no other trace, so operators list the first location only
-once these have ended.
+## The safety rule
 
-The generation holds a hash of the list of locations, and one made with
-another list is replaced when it is next read. Changing the list thus
-revokes all lineage: in a location that wasn't listed, others may have
-written. That also ends reuse in the locations that stay listed, which
-costs hits once, but needs no history per location. A list that is changed
-and changed back with no task with outputs in between goes unnoticed.
+A step that can't start (an image that can't be pulled, a node without
+it) must never cost the user their task. If a task with the step failed
+(`EXECUTOR_ERROR`, `SYSTEM_ERROR`) and nothing proves that the user's
+command started (an exit code, start or end time, or output of an
+executor after the step's, in any task log), the plugin asks proTES to
+run the owner's task once more without the step, at the same backend
+(next stage `normal`). A command that started but left no such proof
+then runs twice, as when an engine retries a failed task; tasks that
+declare network use get no step. `CANCELED` and `PREEMPTED` tasks aren't
+run again: someone ended them on purpose, or the backend will.
 
-An input's lineage identity also needs the writer's item in its entry
-(it may have been evicted or have expired), and the writer's own `reads`
-must still hold, so that the outputs of a reader of rewritten data don't
-pass as the writer's.
+The issue also asks to send a task without the step if the backend
+**refuses** it with the step. FOCA's attempts move to the next backend
+after a refusal, a routing step can't list a backend twice, and proTES'
+stages start only after a task finished: no merged API lets a plugin
+resend a refused request to the same backend. The plugin therefore keeps
+tasks below the backend's `max_task_bytes`, the known cause of refusals,
+and the gap is open (an API in FOCA, for example a retry of an attempt
+with a changed payload, or in proTES), now designed in
+[foca#874](https://github.com/elixir-cloud-aai/foca/issues/874); the plugin is
+released only once it uses it.
 
-Remaining gaps, all needing writes that the gateway doesn't see in time:
+The rerun is the owner's task as proTES stored it after the `request`
+phase: proTES relays later stages without running the `forward` phase
+again. Changes that other plugins make there (for example,
+`tes.data.placement` resolving logical URLs) are missing from it, so the
+plugin must not be combined with such plugins until proTES can run the
+`forward` phase for later stages
+([proTES#617](https://github.com/elixir-cloud-aai/proTES/issues/617)).
 
-- Between the check and the read: a URL that a task reads by lineage
-  (an input with a lineage identity, or an earlier output that a copy
-  task copies) and that another task rewrites after the check, while the
-  reader waits or runs, is read as it is then. The store keeps what the
-  reader read by lineage and from which writer (`reads`: one small entry
-  per file, with hashes instead of URLs, as these may hold credentials);
-  the reader is reused, and its outputs give lineage, only while each of
-  these URLs still has the lineage of that writer. A rewrite thus reaches
-  the reader's own outputs, but no later hit and no reader of them. A
-  task that rewrites a URL that it read itself (such as a copy onto the
-  same URL) stays valid if its record replaced that very writer's; if
-  another task wrote in between, its record is contested.
-- A writer whose record couldn't be stored (for example, a full store),
-  and that finishes after a later writer of the same URL: the generation
-  reset revokes the lineage before, but not the later writer's.
-- A writer that the plugin never sees accepted: the backend accepted the
-  task, but the gateway didn't get its answer (a timeout, a lost
-  connection, a `5xx` status), or the step timed out in the `response`
-  phase. The `forward` phase has marked the records of the URLs that it
-  writes as contested, so that they give no lineage, also if no backend
-  took the task. URLs without a record get none then: a later writer of
-  such a URL isn't contested, though the unseen one may still write.
-- Two writers of one URL whose `response` steps record it at the same
-  moment: both read the earlier record before either writes, so neither
-  marks the other as contested (the store has no compare-and-set), and
-  the surviving record may not name the task that writes last.
-- A writer that runs longer than `cache_ttl`: its record expires, and a
-  later writer of the URL sees none, so `cache_ttl` must exceed the
-  longest run time of tasks (default 7 days).
-- A late `response` step whose gateway process's clock lags behind the
-  one that recorded the newer writer by more than the delay.
-- A failed write whose reset and delete fail as well, in other gateway
-  processes than the one that suspends lineage.
-- Tasks accepted while no location was listed that still run when the
-  first one is (see above), or a generation that couldn't be deleted then
-  (annotation `store_error`).
-- A writer with more than `max_outputs` outputs in more than 1024
-  top-level locations (annotation `lineage_unmarked`), or whose marks
-  can't be stored.
+## Counting
 
-Tasks without outputs are not cached, as they may exist for their side
-effects. Tasks with wildcard output paths (TES 1.1) or directory outputs
-are not cached either: which files they wrote isn't known, so the plugin
-can't check each of them at a hit.
+For each task whose step printed a hash after the user's command
+started, the plugin reads the entry of the task's owner and pre-key: up
+to `entry_tasks` items (input hash, task identifier, run
+time, core-seconds, date), newest first. If an item has the same hash and
+another task identifier, the task is a **repeat**: it could have been
+copied. Unless the caller asked for `cache.mode=refresh`, the plugin adds
+the run time of its user's executors (first start to last end) and that
+time multiplied by its requested CPU cores to the day's counters, and logs
+the repeat at level `INFO` (task identifier and numbers only). Tasks that
+completed become the newest item of their entry; an item with the same
+hash is replaced, so a refresh renews it.
+
+The counters are kept per day (UTC) in the plugin's store, for all owners
+together (`report:<YYYY-MM-DD>:<counter>`, README "Report"), with the
+store's `max_ttl`. They hold no personal data, so they can be read
+without the owners' keys; the provenance records of the gateway hold,
+per task, whether it got the step (`cache: hashed`) or why not.
+
+Core-seconds are allocation-based estimates: requested cores times run
+time, as the gateway's footprints. They are a lower bound of what a cache
+would save: a tool that writes a date into its output makes the next
+step's inputs differ, where a copy would have kept the bytes.
 
 ## Owner scoping
 
 The owner is the caller as FOCA identifies it: issuer, subject type,
-subject (namespaced by issuer) and the user a service client acts for
-(`Principal.acting_for`). All four go into the store keys
-(`ctx.store.key_for()`, hashed, HMACs if the operator sets a key secret),
-so that two owners never share an entry, also when a service client acts
-for several users (whatever ownership the gateway gives such tasks, the
-cache stays per user). Callers without subject or subject type are not
-cached; callers without token are recorded, but never get hits, as the
-lookup needs their token.
+subject and the user a service client acts for (`Principal.acting_for`).
+All four go into the entry's store key (`ctx.store.key_for()`, hashed,
+HMACs if the operator sets a key secret), so that two owners never share
+an entry, also when a service client acts for several users. Callers
+without subject or subject type are not cached.
 
 That only holds if the gateway names the user in `Principal.acting_for`.
 proTES does after version 0.10.0
-([proTES#605](https://github.com/elixir-cloud-aai/proTES/pull/605)): it
-passes the user that a service client names when it creates a task, as
-stored with the task (with the client's issuer), and keeps the client as
-the caller and owner of the task. `acting_for` only separates entries and
-lineage, and never grants access. The check below can't tell two users of
-one client apart, as both tasks are the client's: the key alone does, so
-the plugin relies on the client to name the right user. A service client
-that names no user may serve many users: the plugin skips such clients
-(`unattributed_client`), unless the operator sets
-`cache_unattributed_clients` for clients that act for one user, or whose
-users may share outputs.
-
-Each hit is checked a second time by the gateway itself: the plugin reads
-the earlier task from the gateway's own `GET /tasks/{id}` with the caller's
-token, which answers only for tasks the caller owns. A cache entry that
-named another owner's task (for example, after a bug) would give `403` or `404`
-and be dropped, never reused.
+([proTES#605](https://github.com/elixir-cloud-aai/proTES/pull/605)).
+`acting_for` only separates entries, and never grants access. A service
+client that names no user may serve many users: the plugin skips such
+clients (`unattributed_client`), unless the operator sets
+`cache_unattributed_clients` for clients that act for one user.
 
 ## Where entries live
 
-In FOCA's plugin store (`ctx.store`): the gateway's database when it has
-one (shared by processes and replicas), otherwise per process. Entries:
+In FOCA's plugin store: the gateway's database when it has one (shared by
+processes and replicas), otherwise per process. Per owner and pre-key the
+entry, per task its step's record and an atomic mark that it was
+counted, each for `cache_ttl`; per day the counters, and per owner
+and day a budget: an owner's tasks get the step only up to
+`owner_daily_tasks` a day, so that one owner can't fill the store, which
+would switch the cache off for all. No task
+payloads, task URLs, file names or tokens are stored. Entries are lists
+updated by read, change and write: two tasks finishing at the same
+moment may lose one item, which costs a later repeat, not a false one.
 
-- per owner and key, the identifiers of up to `entry_tasks` tasks at the
-  gateway and of the backends that accepted them, with the number of
-  files that each read by lineage (`reads`), for copy tasks also the task
-  they reuse, its backend and core-seconds, and the task they copied;
-  newest first, with a TTL (`cache_ttl`, default 7 days), and a flag
-  while a copy is on its way;
-- per file that a task read by lineage, hashes of its URL and the URL's
-  prefixes, and its writer's identifier;
-- per output URL, for all owners, the last writer (task identifier, key,
-  hashes of owner and output path), or a mark that a directory or
-  wildcard output wrote it, and one lineage generation, with the same
-  TTL.
+## Trust
 
-No task payloads, URLs, outputs or tokens are stored; the gateway keeps the
-tasks themselves. Entries are written in the `response` phase, when a
-backend has accepted the task (so the gateway's task identifier is known),
-and checked at the next lookup (below).
+- The TES service hashes the inputs and reports the line: a malicious TES
+  service can report any hash, as it can report any result today. The
+  backend is part of the pre-key, so tasks are compared only within one
+  backend.
+- The owner can't forge another owner's counts (entries are per owner),
+  and can't reach the step's files through the task (reserved paths);
+  what remains is accepted.
+- Determinism: a task that reads the network without saying so is counted
+  as a repeat although its result may differ; in phase 1 that only makes
+  the numbers too high.
 
-Slim gateways, without database and workers, are in tension with this: the
-cache needs a shared store and the gateway's task endpoint. A slim gateway
-can keep a shared store (for example, Redis behind FOCA's store API) and
-read tasks from the backends instead of its own endpoint, or the cache
-moves into a separate service; the cache key and owner scoping stay.
+## Phase 2 (not decided)
 
-## Learning outcomes: the task-finished event
+The step stops the task on a known hash (exit code 79), an output step
+after the user's command hashes the outputs, and a second task copies the
+earlier outputs. The findings below decide what phase 2 may do.
 
-The plugin API has no phase after a task finished: `response` runs when a
-backend accepted it. Until gateways tell plugins about finished tasks (a
-"task finished" event, planned in proTES), the plugin checks the earlier
-tasks of an entry when it looks them up, from the gateway's own task
-endpoint (`GET <gateway_url>/tasks/{id}?view=BASIC`, through `ctx.http`
-with the caller's token):
-
-| Earlier task | Lookup |
-| --- | --- |
-| `COMPLETE`, all requested output paths among its outputs, their URLs still with the lineage of the key and path | hit |
-| `COMPLETE`, an output URL outside `lineage_locations` | next task of the entry |
-| `COMPLETE`, an output URL rewritten since | the task leaves the entry: miss |
-| `COMPLETE`, a requested output path missing | miss |
-| `QUEUED`, `INITIALIZING`, `RUNNING`, `PAUSED`, `CANCELING`, `UNKNOWN` | next task of the entry |
-| `EXECUTOR_ERROR`, `SYSTEM_ERROR`, `CANCELED`, `PREEMPTED` | the task leaves the entry, for a copy task with the task that it copied; next task of the entry |
-| `401`, `403`, `404` | the task leaves the entry; next task of the entry |
-| other answers, network errors | miss; the entry stays |
-
-The first complete task in `lineage_locations` decides, so a lookup reads
-at most `entry_tasks` tasks (2 by default). The reads are synchronous
-calls of the gateway to itself while it handles the request: the gateway
-needs spare request threads, or more than one replica, for them (cf. the
-README's "Limits"). An in-process lookup, without HTTP, would need a
-gateway API for plugins and is left for later.
-
-With the event, the plugin will mark entries complete or remove them when
-tasks finish, and look up only complete ones; the check through the
-gateway's endpoint stays, as the second owner check.
-
-## The copy task
-
-On a hit, the plugin rewrites the new task into a copy task (variant (a)
-of the design; answering with a task "born complete" would need a gateway
-change and is left for later):
-
-- inputs: for each output of the new task, the earlier task's output with
-  the same path (its URL and type), at that path;
-- outputs: those of the new task, unchanged;
-- one executor, `copy_image` running `copy_command` (default `["true"]`):
-  the backend's filer downloads the inputs and uploads the outputs, so the
-  copy works with every storage the backend supports (S3, FTP, HTTP, file
-  systems), with the backend's credentials, which the gateway never has;
-- resources: `copy_resources` (small), with the disk of the new task;
-- name, description and other tags as the new task; plus tags
-  `<tag_prefix>source_task` (the task whose outputs are reused, through
-  copies), `<tag_prefix>source_backend` (the backend that ran it) and
-  `<tag_prefix>avoided_core_seconds`, which the owner sees.
-
-Like any task with lineage inputs, a complete copy task is reused only
-while what it read still has the lineage of the task it read it from
-(its `reads`, see "Remaining gaps" above).
-
-The copy task is pinned to the backend that accepted the task whose
-outputs it copies: those lie at that backend's storage, which other
-backends can't read, and a URL such as `s3://bucket/key` may name another
-object at another backend, which a copy would take for the earlier output.
-The plugin's `route` hook keeps only that backend. If it is no candidate,
-or doesn't accept the copy, no backend gets it, as a copy can't be turned
-back into the original task after the `request` phase: the request fails.
-No hook runs then, so the `route` hook flags the entry before, and storing
-the accepted copy clears the flag: the first lookup that finds it, usually
-the retry's, removes it and runs the task instead of making another copy
-that may fail. So the first identical task submitted while a copy is on
-its way runs as well, and while the backend stays unavailable, identical
-tasks alternate between running and failing until a newer run completes
-elsewhere. If the store has no room for the flag, the entry is deleted (a
-miss). The `forward` hook refuses any other backend, and the `response`
-hook doesn't record a copy that went elsewhere all the same. For the same
-reason, a task whose input has a lineage identity is only recorded if the
-backend that accepted it is the one that accepted the input's writer:
-elsewhere, it may have read another object than the writer wrote.
-
-The copy task itself becomes the newest task of the entry: once complete,
-it is reused as well, with fresher outputs (cf. retention below).
-
-## Invalidation
-
-- Entries expire after `cache_ttl`, which operators set below the retention of
-  the storage that outputs live in (for example, storage that deletes run data
-  after 30 days: a TTL of a few days).
-- Failed, canceled or vanished tasks, and tasks whose outputs were
-  rewritten, leave their entry (table above).
-- Outputs deleted before the TTL: the copy task fails at the backend
-  (`SYSTEM_ERROR`); at the next lookup, its failure removes it and the
-  task that it copied (`copied`) from the entry, and a retry runs the
-  task anew. Clients see one failed task: engines that retry failed tasks
-  recover on their own.
-- Entries are lists updated by read, change and write: two tasks of one
-  owner with the same key accepted at the same time may lose one entry,
-  which costs a miss, not a wrong hit.
-
-## Evidence
-
-The plugin records per task, in the gateway's provenance records (counts
-and codes only, no personal data): `cache` (`hit`, `miss`, `skipped`),
-the reason of a miss or skip (for example, `input_without_identity`), for hits
-`source_backend` (the backend that ran the reused task) and
-`avoided_core_seconds` (CPU cores requested by the earlier task times its
-run time), and `cache_stored` in the `response` phase. Hits are also
-visible to the owner in the copy task's tags (`source_task`,
-`source_backend`, `avoided_core_seconds`).
-
-The backend comes from FOCA's plugin API, so it works with any gateway:
-the `forward` phase notes the backend of each attempt (`Backend.id`), and
-the `response` phase, which runs for the attempt that the backend
-accepted, stores it with the task's item of the entry; copy tasks keep the
-backend of the task they reuse. FOCA doesn't tell hooks which attempt
-they serve, so the step must not have `on_failure: skip`: an attempt
-whose `forward` hook timed out would be sent anyway, and the backend of
-an earlier attempt recorded. Callers can't set the plugin's tags (those
-under `tag_prefix` are removed from every task), but the provenance
-records are the evidence, the tags a convenience for the owner.
-
-What to show:
-
-1. A run of a workflow with inputs that have an identity (for example,
-   test data at a versioned URL), then a re-run: hits for the tasks of the
-   re-run, per task in the provenance and tags.
-2. Avoided core-hours: the sum of `avoided_core_seconds` / 3600.
-3. Avoided energy and CO2e: avoided core-hours times the gateway's
-   footprint parameters (power per core, PUE, carbon intensity of the
-   backend that ran the earlier task, `source_backend`), as the gateway's
-   own footprint estimates compute them; allocation-based estimates,
-   labelled as such.
-
-Limits to state with the numbers: only tasks whose inputs have an identity
-are cached; engines that place each run's scripts at new URLs without
-content identity (for example, a work directory per run) need `immutable_urls`,
-`probe_etags` or a client that sends scripts as inline content.
-
-## Trust assumptions
-
-Identity comes from content the plugin checks (inline content, image
-digests) or from an operator's explicit trust (`immutable_urls`,
-`probe_etags`, `lineage_locations`, `require_image_digest` off);
-everything else fails closed. What each of these still trusts is listed
-once, in the README ("Trust assumptions"), for the operators who choose
-them.
-
-Checksums of inputs and outputs (a TES specification change) would replace
-the `ETag` and lineage assumptions with checks. A task-finished event of
-the gateway
-([proTES#594](https://github.com/elixir-cloud-aai/proTES/issues/594))
-narrows lineage's gaps (see "Learning outcomes").
-
-## Next: inputs identified by hash
-
-The model above recognises files by their addresses, which proves
-little, and gives no hits to clients that send every task its own
-expiring URLs. The model agreed in
-[#133](https://github.com/elixir-cloud-aai/foca-plugins/issues/133)
-recognises inputs by a hash of their bytes. The gateway must not read
-the files, so the TES service hashes them, and the gateway only compares
-hashes:
-
-- The gateway adds the **hash step** (README, "Hash step") as the first
-  executor of the tasks that can be cached, at the backends that the
-  operator lists. The step runs after the TES service downloaded the
-  inputs and before the user's command, and prints one line with one
-  hash of all inputs. Like the user's command, it relies on nothing
-  else changing the inputs in between (README, "Hash step", Limits).
-- The gateway reads that line once the task has finished, through a hook
-  for finished stages of a task
-  ([proTES#613](https://github.com/elixir-cloud-aai/proTES/issues/613)),
-  and cuts the step out of the logs that the client sees.
-- **Phase 1 only counts**
-  ([#139](https://github.com/elixir-cloud-aai/foca-plugins/issues/139)):
-  the step always exits with 0, the user's command always runs, and the
-  plugin records which tasks could have been copied. Lineage,
-  `immutable_urls`, `probe_etags` and the copy task go (copying comes
-  back, if at all, in phase 2).
-- **The safety rule:** if a task with the step fails and nothing proves
-  that the user's command started (a log entry, exit code or start time
-  of its first executor), the gateway runs it once more without the
-  step. A command that started but left no such proof then runs twice,
-  as when an engine retries a failed task; tasks that declare network
-  use get no step.
-- **Phase 2, not decided:** the step stops the task on a known hash
-  (exit code 79), an output step after the user's command hashes the
-  outputs, and a second task copies the earlier outputs.
-
-### What TESK and Poiesis allow
+## What TESK and Poiesis allow
 
 A test on local TESK (chart 0.5.1, tesk-api 2.1.1, tesk-core 0.13.0)
 and Poiesis (`c506d9d`), default settings
@@ -560,14 +331,13 @@ Also from the test:
   pods are deleted early, proTES itself, and the real hash step (a
   shell command stood in for it).
 
+
 ## Not in this version
 
-- Answering hits without a copy task (a task created as `COMPLETE`).
-- Wildcard and directory outputs, directory inputs with lineage, and
-  inputs inside output directories of earlier tasks.
-- Lookups without HTTP calls of the gateway to itself (an in-process
-  task lookup for plugins).
-- Checksums of outputs (TES has none; a TES specification issue may add
-  them), which would make lineage independent of the gateway.
+- Stopping tasks and copying earlier outputs (phase 2).
+- Sending a task that a backend refused with the step once more without
+  it (no API for it, see "The safety rule").
+- Hashing outputs (TES has no checksums; a TES specification issue may add
+  them).
 - Sharing entries across owners in a group, which would need consent and
   is out of scope.

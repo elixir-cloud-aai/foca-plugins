@@ -9,19 +9,39 @@ docs).
 
 ## Unreleased
 
+### Breaking changes
+
+- The plugin recognises a task's inputs by a hash of their bytes, which a
+  first executor (the hash step) computes at the TES service, and only
+  counts the tasks of an owner that could have been copied, with the run
+  time and core-seconds that copying would have saved: it no longer
+  rewrites tasks into copy tasks, routes or reads the gateway's tasks. The
+  settings `gateway_url`, `copy_image`, `copy_command`, `copy_resources`,
+  `max_outputs`, `max_inputs`, `immutable_urls`, `probe_etags`,
+  `lineage_locations` and `max_lineage_checks` and the parameter `reuse`
+  are gone; `step_image` is required, and `backends` lists the backends
+  whose tasks get the step. It needs proTES' hook of finished stages
+  (proTES#614). Configurations of the earlier, unreleased
+  version are refused (#139).
+
 ### Features
 
-- Add the plugin `tes.cache.tasks`: an owner-scoped job cache that rewrites a
-  repeated task into a copy of the earlier outputs, pinned to the backend that
-  holds them. It fails closed on inputs whose identity can't be verified:
-  images need a well-formed digest by default (`require_image_digest`), outputs
-  are reused only in the storage locations that the operator lists
-  (`lineage_locations`, none by default), `ETag`s identify files only,
-  ambiguous URLs never match `immutable_urls`, and tasks (copies included) are
-  not reused once a file that they read by lineage was rewritten, or may have
-  been by a task whose backend didn't answer; the remaining trust assumptions
-  are documented (#107, #112, #123, #124, #125, #128, #130, #131, #132).
+- Add the plugin `tes.cache.tasks`: an owner-scoped job cache for TES
+  gateways (#107, #112, #123, #124, #125, #128, #130, #131, #132, #139).
 - Add the hash step, a program for a TES task's first executor that hashes
   the inputs that the TES service downloaded and prints one line with their
-  combined hash, and its image `foca-plugin-tes-cache-tasks-hashstep`; the
-  plugin doesn't use it yet (#138, #140).
+  combined hash, and its image `foca-plugin-tes-cache-tasks-hashstep`
+  (#138, #140).
+
+### Security
+
+- Tasks with an input, output, output path prefix or volume at, below or
+  above `/.tes-cache`, `/usr`, `/lib`, `/lib64`, `/bin`, `/sbin` or `/etc`
+  get no hash step, as they could replace the step's request, program or
+  interpreter (#139).
+- Each owner's tasks get the hash step only up to `owner_daily_tasks` (500)
+  a day, so that one owner can't fill the plugin's store and switch the cache
+  off for all (#139).
+- The step's `max_entries` is derived from the task's requested memory, so
+  that the step skips inputs with more files than fit instead of running
+  out of the task's memory (#139).

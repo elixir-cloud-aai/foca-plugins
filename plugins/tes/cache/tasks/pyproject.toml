@@ -13,7 +13,7 @@ name = "foca-plugin-tes-cache-tasks"
 # SemVer, bumped in the release pull request (tag
 # `foca-plugin-tes-cache-tasks-v<version>`; see "Releasing" in the docs)
 version = "0.1.0"
-description = "FOCA gateway plugin that reuses the outputs of an owner's identical earlier TES tasks"
+description = "FOCA gateway plugin that counts an owner's TES tasks that repeat earlier ones, by a hash of their inputs"
 readme = "README.md"
 # FOCA's `requires-python` (plugins run in the environments of FOCA apps)
 requires-python = ">=3.11"
