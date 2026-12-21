@@ -25,6 +25,13 @@ The train adds FOCA 0.24: each plugin is tested against FOCA 0.19, 0.20,
 - `foca-plugin-tes-routing-carbon` 0.1.0
 - `foca-plugin-tes-routing-distance` 0.3.0
 
+### Breaking changes
+
+- The extras `tes`, `tes-data` and `experimental` now need FOCA 0.24, as
+  they pin `tes.data.placement`; on FOCA 0.19 to 0.23, install
+  `generic`, `generic-routing`, `tes-routing` or single plugins instead
+  (#136, #137).
+
 ### Features
 
 - Pin `generic.routing.carbon` 0.1.0 in the extras `generic`,

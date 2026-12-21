@@ -35,7 +35,9 @@ FOCA versions that it declares.
 | `foca-plugins[experimental]` | all experimental plugins | all six plugins |
 
 The column "Now" shows the extras on `dev`, for the next release train;
-those of `foca-plugins` 0.5.0 are the same.
+those of `foca-plugins` 0.5.0 are the same. `[tes]`, `[tes-data]` and
+`[experimental]` need FOCA 0.24, as `tes.data.placement` does; on FOCA 0.19
+to 0.23, install the other extras or single plugins.
 `wes.workflow.trs`, `wes.workflow.git` and `wes.routing.workflow-type` are
 in no extra yet: they can't be released before FOCA releases the WES run
 requests of its plugin API, which they need (see their READMEs).
