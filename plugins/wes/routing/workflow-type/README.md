@@ -20,7 +20,7 @@ are kept or dropped, as the admin configures.
 | Maturity | experimental |
 | Data transfers | none (service infos come from the candidate backends, requested without request data; see [Requests](#requests)) |
 | Data stored | none (the cache is in the memory of each process) |
-| FOCA | FOCA's `dev` branch, until FOCA releases the WES run requests of the plugin API (`>=0.22.1.dev0,<0.24`; see [FOCA versions](#foca-versions)) |
+| FOCA | FOCA's `dev` branch, until FOCA releases the WES run requests of the plugin API (`>=0.22.1.dev0,<0.25`; see [FOCA versions](#foca-versions)) |
 
 ## What it does
 

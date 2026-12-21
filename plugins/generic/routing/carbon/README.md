@@ -23,7 +23,7 @@ resources instead.
 | Maturity | experimental |
 | Data transfers | none by default; with `live`, grid zones to Wattnet (see [Data transfers](#data-transfers)) |
 | Data stored | none (no plugin store) |
-| FOCA | 0.19, 0.20, 0.21, 0.22, 0.23 (`>=0.19.0,<0.24`); WES gateways need 0.23 |
+| FOCA | 0.19, 0.20, 0.21, 0.22, 0.23, 0.24 (`>=0.19.0,<0.25`); WES gateways need 0.23 |
 
 ## What it does
 

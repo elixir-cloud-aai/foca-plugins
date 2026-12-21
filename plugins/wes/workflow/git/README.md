@@ -20,7 +20,7 @@ that every WES backend can run it.
 | Maturity | experimental |
 | Data transfers | the hosts at `allowed_hosts` (for `github.com`, `codeload.github.com`): repository and ref (see [Data transfers](#data-transfers)) |
 | Data stored | none |
-| FOCA | FOCA's `dev` branch, until FOCA releases the WES run requests of the plugin API (`>=0.22.1.dev0,<0.24`; see [FOCA versions](#foca-versions)) |
+| FOCA | FOCA's `dev` branch, until FOCA releases the WES run requests of the plugin API (`>=0.22.1.dev0,<0.25`; see [FOCA versions](#foca-versions)) |
 
 ## What it does
 

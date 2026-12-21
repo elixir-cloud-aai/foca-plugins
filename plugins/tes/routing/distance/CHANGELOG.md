@@ -12,7 +12,7 @@ in the docs).
 The plugin can now record the bytes of each routed task's inputs per
 location (opt-in, `measure_input_bytes`, off by default), so that data
 locality can be measured; with the default settings it routes as 0.2.0
-did.
+did. It also installs alongside FOCA 0.24.
 
 ### Features
 
@@ -31,6 +31,11 @@ did.
 
 - Link `generic.routing.random` by absolute URL in the README, so that the
   link works on PyPI (#136, #137).
+
+### Maintenance
+
+- Support FOCA 0.24 (`foca>=0.19.0,<0.25`), tested against FOCA 0.24.0
+  (#136, #137).
 
 ## 0.2.0
 

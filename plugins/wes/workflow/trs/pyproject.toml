@@ -41,7 +41,7 @@ dependencies = [
     # `Attachment`), on FOCA's `dev` branch (0.22.1.dev...) until FOCA
     # releases them: raise the lower bound to that release, and the upper
     # bound once CI has tested the next minor version
-    "foca>=0.22.1.dev0,<0.24",
+    "foca>=0.22.1.dev0,<0.25",
     "pydantic>=2.7,<3",
 ]
 

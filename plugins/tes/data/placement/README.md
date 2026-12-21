@@ -20,7 +20,7 @@ no request data.
 | Maturity | experimental |
 | Data transfers | none |
 | Data stored | per owner and logical output URL (both hashed), the name of the Node that holds the object (see [Data stored](#data-stored)) |
-| FOCA | FOCA's `dev` branch, until FOCA 0.24.0 releases the store's `max_ttl` (`>=0.23.1.dev5,<0.24`; see [FOCA versions](#foca-versions)) |
+| FOCA | 0.24 (`>=0.24.0,<0.25`; see [FOCA versions](#foca-versions)) |
 
 Part of federated data placement
 ([generic-issues#235](https://github.com/elixir-cloud-aai/generic-issues/issues/235)):
@@ -242,13 +242,9 @@ object may leave its Node).
 ## FOCA versions
 
 The plugin reads the plugin store's `max_ttl` (`ctx.store.max_ttl`), which
-FOCA adds in 0.24.0 and which is on FOCA's `dev` branch until then. Until
-FOCA releases it, the repository's development environment installs FOCA
-from `dev` (`[tool.uv.sources]` in the root `pyproject.toml`), and CI tests
-the plugin with FOCA's `dev` branch only. Meanwhile, the dependency audit
-(pip-audit) skips FOCA, as it can't audit Git sources. The plugin can't be
-released before FOCA 0.24.0; its requirement will then become
-`foca>=0.24.0,<0.25`.
+FOCA adds in 0.24.0, so it needs FOCA 0.24.0 or later
+(`foca>=0.24.0,<0.25`); CI tests it with FOCA 0.24.0 and FOCA's `dev`
+branch.
 
 ## Installation
 
