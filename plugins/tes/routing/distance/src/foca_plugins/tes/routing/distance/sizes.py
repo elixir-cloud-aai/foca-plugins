@@ -11,12 +11,21 @@ by the measurement's deadline. Answers are cached by a hash of the URL:
 URLs can hold credentials (e.g., presigned query strings).
 
 The guarded client resolves the host of each request once more, in a
-thread of FOCA's own that nothing bounds and that can outlive the request
+thread of FOCA's own. FOCA 0.24.0 bounds these threads
+(https://github.com/elixir-cloud-aai/foca/pull/858); with FOCA 0.19 to
+0.23, nothing bounds them and they can outlive the request
 (https://github.com/elixir-cloud-aai/foca/issues/855). The plugin
 therefore asks only for URLs whose hosts its own bounded resolver has just
-resolved, so that the system usually answers from its cache; a name server
-that answers the plugin's lookup but hangs on FOCA's can still hold such
-threads until FOCA bounds them.
+resolved, so that the system usually answers from its cache; with FOCA
+0.19 to 0.23, a name server that answers the plugin's lookup but hangs on
+FOCA's can still hold such threads.
+
+The requests go to URLs that clients choose, from the gateway's network
+position, and the sizes come back to the task's owner in annotations: a
+client can learn whether objects exist, and their sizes, at servers that
+trust the gateway's address (e.g., by an IP allow list) but not the
+client's. Operators turn the measurement on only where no such server is
+reachable (see the README).
 """
 
 from collections.abc import Callable, Iterable
