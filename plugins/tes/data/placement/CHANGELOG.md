@@ -26,5 +26,5 @@ not the one that writes last (README, "Limits").
   inputs are resolved by (#114, #121). It needs FOCA 0.24.0, whose plugin
   store tells plugins its `max_ttl`: a `budget_window` longer than that
   fails the plugin's `forward` step. Rejection messages show URLs without
-  user information, query or fragment, as failure records keep them
-  (#146, #147).
+  user information, query, fragment and what follows a `%`, backslash or
+  whitespace, as failure records keep them (#146, #147).

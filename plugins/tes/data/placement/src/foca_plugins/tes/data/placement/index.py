@@ -339,15 +339,20 @@ def redact(url: str) -> str:
         url: URL from a client.
 
     Returns:
-        The URL without user information, query and fragment: scheme,
-        host, port and path.
+        The URL without user information, and cut before its first `?`,
+        `#`, `%`, backslash or whitespace (a query, a fragment, or one
+        that is percent-encoded or follows whitespace): scheme, host,
+        port and the path up to there.
     """
-    url = re.split(r"[?#]", url, maxsplit=1)[0]
     scheme, separator, rest = url.partition("://")
-    if not separator:
-        return url
-    authority, slash, path = rest.partition("/")
-    return f"{scheme}://{authority.rpartition('@')[2]}{slash}{path}"
+    if separator:
+        authority, slash, path = rest.partition("/")
+        url = f"{scheme}://{authority.rpartition('@')[2]}{slash}{path}"
+    return _REDACTED.split(url, maxsplit=1)[0]
+
+
+_REDACTED = re.compile(r"[?#%\\\s]")
+"""Characters of a URL from which messages leave it out."""
 
 
 class InvalidUrl(ValueError):

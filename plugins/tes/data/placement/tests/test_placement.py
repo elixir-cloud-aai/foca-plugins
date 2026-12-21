@@ -459,7 +459,11 @@ def test_unsafe_logical_inputs_are_rejected(url: str) -> None:
         h.run_forward(fi(), make_inbound(make_task([url])), ALICE)
     assert info.value.code == 400
     assert str(info.value).endswith(UNSAFE_MESSAGE)
-    assert "percent-encoding ('%')" in UNSAFE_MESSAGE
+    assert UNSAFE_MESSAGE == (
+        "paths in the logical work dir or at a Node's storage must not have"
+        " dot segments, backslashes, percent-encoding ('%'), '?', '#' or"
+        " whitespace"
+    )
 
 
 @pytest.mark.parametrize(
@@ -510,6 +514,18 @@ def test_unsafe_inputs_at_nodes_are_rejected() -> None:
             [],
             ["s3://work/x#SECRET"],
             "Output URL 's3://work/x':",
+            "cz",
+        ),
+        (
+            ["s3://work/a%3FX-Amz-Signature%3DSECRET"],
+            [],
+            "Input URL 's3://work/a':",
+            "cz",
+        ),
+        (
+            ["s3://work/a\tSECRET"],
+            [],
+            "Input URL 's3://work/a':",
             "cz",
         ),
         (
