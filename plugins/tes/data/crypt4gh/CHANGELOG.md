@@ -13,6 +13,11 @@ Support for FOCA 0.24: the plugin now installs alongside FOCA 0.19 to
 `elixircloud/foca-plugin-tes-data-crypt4gh-decrypt:0.1.2` on an updated
 base image; it changes nothing else.
 
+### Documentation
+
+- Link the changelog, the image's files and the end-to-end test by
+  absolute URL in the README, so that the links work on PyPI (#146, #147).
+
 ### Maintenance
 
 - Support FOCA 0.24 (`foca>=0.19.0,<0.25`), tested against FOCA 0.24.0

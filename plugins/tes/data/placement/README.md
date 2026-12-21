@@ -272,4 +272,4 @@ pip install foca-plugin-tes-data-placement
 
 ## Changelog
 
-See [`CHANGELOG.md`](CHANGELOG.md).
+See [`CHANGELOG.md`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/data/placement/CHANGELOG.md).

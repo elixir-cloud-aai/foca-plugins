@@ -590,4 +590,4 @@ plugins/tes/cache/tasks/image/smoke.sh foca-plugin-tes-cache-tasks-hashstep:dev
 
 ## Changelog
 
-See [`CHANGELOG.md`](CHANGELOG.md).
+See [`CHANGELOG.md`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/cache/tasks/CHANGELOG.md).
