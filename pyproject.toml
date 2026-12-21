@@ -21,11 +21,11 @@ build-constraint-dependencies = ["setuptools==84.2.1"]
 
 # FOCA from the head of its `dev` branch (locked to a commit in `uv.lock`),
 # as the `wes` plugins (`wes.workflow.trs`, `wes.workflow.git`,
-# `wes.routing.workflow-type`) need the WES run requests of the plugin API,
-# which no FOCA release has yet. Applies to all packages of the workspace
-# (they share one resolution); CI still tests each plugin with the FOCA
-# releases that its dependencies allow. Remove it, and re-lock, once FOCA
-# releases them, with the lower bounds of the `wes` plugins raised to that
+# `wes.routing.workflow-type`) needed the WES run requests of the plugin API
+# before FOCA released them (in 0.23.0). Applies to all packages of the
+# workspace (they share one resolution); CI still tests each plugin with the
+# FOCA releases that its dependencies allow. Remove it, and re-lock, with
+# the lower bounds of the `wes` plugins raised to 0.23.0, before their first
 # release. Meanwhile, the dependency audit (pip-audit, `ci.yml`) skips FOCA,
 # as it can't audit Git sources
 [tool.uv.sources]

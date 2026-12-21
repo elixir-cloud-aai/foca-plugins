@@ -160,10 +160,9 @@ CI skips the checks of the FOCA releases that a plugin's `foca`
 requirement excludes (`python -m scripts.packages foca`, step "Check FOCA
 version"); every plugin is tested with FOCA's `dev` branch. A plugin that
 needs an unreleased feature of FOCA requires
-`foca>=<next patch version>.dev0` (e.g., `foca>=0.22.1.dev0,<0.25`, as
-`wes.workflow.trs`, `wes.workflow.git` and `wes.routing.workflow-type`
-do), so that CI tests it with FOCA's `dev` branch and the releases above
-that version, and reports its coverage from the `dev` entry. Such a
+`foca>=<next patch version>.dev0` (e.g., `foca>=0.24.1.dev0,<0.25`), so
+that CI tests it with FOCA's `dev` branch and the releases above that
+version, and reports its coverage from the `dev` entry. Such a
 plugin can't be released before FOCA releases the feature: then raise its
 lower bound to that release, and remove the Git source.
 
