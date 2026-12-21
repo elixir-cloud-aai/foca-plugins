@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -1257,8 +1257,8 @@ wheels = [
 
 [[package]]
 name = "foca"
-version = "0.23.1.dev5+g1ecb23089"
-source = { git = "https://github.com/elixir-cloud-aai/foca?branch=dev#1ecb230890bcfb193fc7ad7f705918098462f204" }
+version = "0.24.0"
+source = { git = "https://github.com/elixir-cloud-aai/foca?branch=dev#ed1c579ec3ff90628c693fdd48cd46a4060e2f1a" }
 dependencies = [
     { name = "addict" },
     { name = "celery" },
@@ -1313,7 +1313,7 @@ requires-dist = [
 
 [[package]]
 name = "foca-plugin-generic-routing-random"
-version = "0.2.0"
+version = "0.2.1"
 source = { editable = "plugins/generic/routing/random" }
 dependencies = [
     { name = "foca" },
@@ -1343,7 +1343,7 @@ requires-dist = [
 
 [[package]]
 name = "foca-plugin-tes-data-crypt4gh"
-version = "0.1.1"
+version = "0.1.2"
 source = { editable = "plugins/tes/data/crypt4gh" }
 dependencies = [
     { name = "foca" },

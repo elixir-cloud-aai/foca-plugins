@@ -10,8 +10,8 @@ dependencies (and scanner findings) out of their images.
 
 !!! note "Experimental plugins only"
 
-    The plugins released so far, `generic.routing.random` (0.2.0),
-    `tes.routing.distance` (0.3.0), `tes.data.crypt4gh` (0.1.1),
+    The plugins released so far, `generic.routing.random` (0.2.1),
+    `tes.routing.distance` (0.3.0), `tes.data.crypt4gh` (0.1.2),
     `generic.routing.carbon`, `tes.routing.carbon` and
     `tes.data.placement` (0.1.0 each), are experimental; the latest
     release train is `foca-plugins` 0.5.0, which pins all six.
