@@ -15,8 +15,9 @@ index: the plugins of 0.4.0 in new versions, plus `generic.routing.carbon`,
 `tes.routing.carbon` and `tes.data.placement`.
 The train adds FOCA 0.24: each plugin is tested against FOCA 0.19, 0.20,
 0.21, 0.22, 0.23 and 0.24 (`foca>=0.19.0,<0.25`), except
-`tes.data.placement`, which needs FOCA 0.24 (`foca>=0.24.0,<0.25`).
-`tes.cache.tasks` is not part of this train. Pins:
+`tes.data.placement`, which needs FOCA 0.24 (`foca>=0.24.0,<0.25`), so
+the extras `tes`, `tes-data` and `experimental` now need FOCA 0.24 (see
+Breaking changes). `tes.cache.tasks` is not part of this train. Pins:
 
 - `foca-plugin-generic-routing-carbon` 0.1.0
 - `foca-plugin-generic-routing-random` 0.2.1
