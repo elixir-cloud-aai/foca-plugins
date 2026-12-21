@@ -179,7 +179,7 @@ URLs that clients choose, from the gateway's network position and with its
 IP address, and the sizes come back to the task's owner in the step's
 annotations (`input_bytes` and the others). So a client can learn whether
 an object exists and how big it is at servers that trust the gateway's
-address but not the client's (e.g., an IP allow list of a public host):
+address but not the client's (for example, an IP allow list of a public host):
 the guard against private addresses doesn't cover them. Turn
 `measure_input_bytes` on only if no server reachable from the gateway
 grants it such access.

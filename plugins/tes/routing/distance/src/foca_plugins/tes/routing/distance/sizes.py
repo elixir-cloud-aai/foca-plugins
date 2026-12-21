@@ -23,7 +23,7 @@ FOCA's can still hold such threads.
 The requests go to URLs that clients choose, from the gateway's network
 position, and the sizes come back to the task's owner in annotations: a
 client can learn whether objects exist, and their sizes, at servers that
-trust the gateway's address (e.g., by an IP allow list) but not the
+trust the gateway's address (for example, by an IP allow list) but not the
 client's. Operators turn the measurement on only where no such server is
 reachable (see the README).
 """
