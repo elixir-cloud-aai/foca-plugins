@@ -226,8 +226,12 @@ of some countries) in 15-minute steps, with flow tracing of imports.
 - **Rate limits:** Wattnet's Free level allows 60 requests per minute
   (bursts of 20), counted per account, so for all processes and gateways
   that use it together. A refresh sends one request per zone in each
-  process. With many workers or zones, raise `request_interval` (for
-  example, to 10 s for 8 workers) or `refresh_interval`.
+  process and in each plugin: with both `generic.routing.carbon` and
+  `tes.routing.carbon` on `live`, each has its own refresh, token and
+  requests, so requests count per process and per plugin (twice as many
+  with both on the same account). With many workers, zones or both
+  plugins, raise `request_interval` (for example, to 10 s for 8 workers,
+  20 s for 8 workers with both plugins) or `refresh_interval`.
 - **Requests** go through FOCA's guarded HTTP client: `https` only, to
   public addresses, without redirects, within `live.wattnet.timeout`
   (10 s).
