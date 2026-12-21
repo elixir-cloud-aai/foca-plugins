@@ -25,4 +25,6 @@ not the one that writes last (README, "Limits").
   storage of each Node, and a location index of task outputs that logical
   inputs are resolved by (#114, #121). It needs FOCA 0.24.0, whose plugin
   store tells plugins its `max_ttl`: a `budget_window` longer than that
-  fails the plugin's `forward` step.
+  fails the plugin's `forward` step. Rejection messages show URLs without
+  user information, query or fragment, as failure records keep them
+  (#146, #147).

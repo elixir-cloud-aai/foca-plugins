@@ -19,6 +19,7 @@ from foca_plugins.tes.data.placement.index import (
     enclosing,
     normalize,
     owner,
+    redact,
     unsafe_path,
 )
 
@@ -455,3 +456,27 @@ def test_store_errors_propagate_from_index() -> None:
 
     with pytest.raises(StoreError):
         LocationIndex(Failing(), OWNER, ["fi"]).node("a")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("url", "shown"),
+    [
+        ("s3://work/a?X-Amz-Signature=SECRET", "s3://work/a"),
+        (
+            "https://alice:SECRET@host.org:8443/a/../b?s=SECRET",
+            "https://host.org:8443/a/../b",
+        ),
+        ("https://host.org/a#SECRET?x", "https://host.org/a"),
+        ("https://host.org?SECRET", "https://host.org"),
+        ("https://[bad/a?SECRET", "https://[bad/a"),
+        ("relative/a?SECRET", "relative/a"),
+    ],
+)
+def test_redact(url: str, shown: str) -> None:
+    """URLs in messages keep scheme, host, port and path only.
+
+    Args:
+        url: URL.
+        shown: Redacted URL.
+    """
+    assert redact(url) == shown
