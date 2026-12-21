@@ -26,7 +26,8 @@ build-constraint-dependencies = ["setuptools==84.2.1"]
 # (they share one resolution); CI still tests each plugin with the FOCA
 # releases that its dependencies allow. Remove it, and re-lock, once FOCA
 # releases them, with the lower bounds of the `wes` plugins raised to that
-# release
+# release. Meanwhile, the dependency audit (pip-audit, `ci.yml`) skips FOCA,
+# as it can't audit Git sources
 [tool.uv.sources]
 foca = { git = "https://github.com/elixir-cloud-aai/foca", branch = "dev" }
 

@@ -13,3 +13,8 @@ in the docs).
 
 - Add the plugin `wes.routing.workflow-type`: route WES runs to the
   backends that support their workflow type and engine (#86, #92).
+
+### Maintenance
+
+- Support FOCA 0.24 (`foca>=0.22.1.dev0,<0.25`), tested against FOCA 0.24.0
+  (#136, #137).

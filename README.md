@@ -41,13 +41,12 @@ repositories work the same way.
 <!-- --8<-- [start:status] -->
 **Status:** the plugin API is new in FOCA 0.18.0; the plugins support
 FOCA 0.19 (the first release with the plugin store) to 0.24
-(`tes.data.placement` needs 0.24). Plugins so
-far, all experimental: `generic.routing.random`,
-`tes.routing.distance`, `tes.data.crypt4gh`, `generic.routing.carbon`
-and `tes.routing.carbon` (route to the backends with the lowest estimated
-carbon emissions first), and `tes.data.placement` (a logical work dir and
-location index for TES gateways), plus the example `generic.example.noop`, the
-template of new plugins (never published).
+(`tes.data.placement` needs 0.24). Plugins so far, all experimental:
+`generic.routing.random`, `tes.routing.distance`, `tes.data.crypt4gh`,
+`generic.routing.carbon` and `tes.routing.carbon` (route to the backends
+with the lowest estimated carbon emissions first), and `tes.data.placement`
+(a logical work dir and location index for TES gateways), plus the example
+`generic.example.noop`, the template of new plugins (never published).
 `wes.workflow.trs` and `wes.workflow.git` (run WES workflows from a TRS
 or from Git repositories) and `wes.routing.workflow-type` (route WES runs
 by their workflow type) are not released yet: they need FOCA's WES run

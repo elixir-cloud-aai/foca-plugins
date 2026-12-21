@@ -13,3 +13,8 @@ docs).
 
 - Add the plugin `wes.workflow.trs`: run WES workflows from a GA4GH TRS
   (#87, #89).
+
+### Maintenance
+
+- Support FOCA 0.24 (`foca>=0.22.1.dev0,<0.25`), tested against FOCA 0.24.0
+  (#136, #137).
