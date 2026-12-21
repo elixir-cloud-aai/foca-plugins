@@ -7,7 +7,17 @@ Features, Security, Fixes, Documentation, Maintenance; empty ones left
 out), each entry with its issue and pull request numbers (see "Releasing"
 in the docs).
 
-## Unreleased
+## 0.1.0
+
+The first release of the plugin (experimental): it maps a logical work dir
+that workflow engines use to the storage of each Node, records per owner
+at which Node each output of an accepted task was written, and rewrites
+logical input URLs to the Node that holds the object. The index holds Node
+names only, and each owner's writes are limited by a budget. It needs FOCA
+0.24.0. Outputs are recorded when a backend accepts the task, as FOCA has
+no hook for the end of a task: of two tasks that write one path at
+different Nodes at the same time, the index names the one accepted last,
+not the one that writes last (README, "Limits").
 
 ### Features
 

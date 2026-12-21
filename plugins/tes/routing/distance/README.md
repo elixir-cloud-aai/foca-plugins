@@ -19,7 +19,7 @@ successor of proTES's distance-based task distribution.
 | Maturity | experimental |
 | Data transfers | none by default; with `provider: dbip`, db-ip.com and Nominatim; with `measure_input_bytes`, `HEAD` requests to the servers of inputs (see [Data transfers](#data-transfers)) |
 | Data stored | none by default; with `provider: dbip`, located addresses and daily lookup counts per caller, by hashes (see [Data stored](#data-stored)) |
-| FOCA | 0.19, 0.20, 0.21, 0.22, 0.23 (`>=0.19.0,<0.24`) |
+| FOCA | 0.19, 0.20, 0.21, 0.22, 0.23, 0.24 (`>=0.19.0,<0.25`) |
 
 ## What it does
 
@@ -48,7 +48,7 @@ successor of proTES's distance-based task distribution.
    dropped.
 
 It raises `NotApplicable` (so that the step's next alternative routes, e.g.,
-[`generic.routing.random`](../../../generic/routing/random/README.md) or
+[`generic.routing.random`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/generic/routing/random/README.md) or
 FOCA's `foca.routing.ordered`) if the task has no input URLs, if none of
 its inputs could be located, or if none of the candidates could be
 located. It never rejects a request.

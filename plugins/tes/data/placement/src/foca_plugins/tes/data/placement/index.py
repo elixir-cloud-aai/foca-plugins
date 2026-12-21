@@ -610,7 +610,7 @@ class LocationIndex:
         return node, value.get(DIRECTORY_KEY) is True
 
     def record(self, path: str, node: str, directory: bool = False) -> None:
-        """Record the Node of a logical object (the latest write wins).
+        """Record the Node of a logical object (the latest record wins).
 
         Args:
             path: Path below the logical prefix; a trailing `/` marks a
@@ -641,7 +641,10 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
     physical URL at the Node that the index names for it (or the default
     Node); records the outputs below a Node's prefix for the `response`
     phase. `response` (the accepted attempt): records those outputs in the
-    index.
+    index. FOCA has no hook for the end of a task, so the index follows the
+    order in which backends accept tasks: of two tasks that write one path
+    at different Nodes, it names the Node of the one accepted last, even if
+    the other writes last.
 
     Attributes:
         settings: Validated admin settings.

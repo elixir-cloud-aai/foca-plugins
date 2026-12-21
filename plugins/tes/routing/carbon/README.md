@@ -21,7 +21,7 @@ leaves the gateway. The TES variant of `generic.routing.carbon`.
 | Maturity | experimental |
 | Data transfers | none by default; with `live`, grid zones to Wattnet (see [Data transfers](#data-transfers)) |
 | Data stored | none (no plugin store) |
-| FOCA | 0.19, 0.20, 0.21, 0.22, 0.23 (`>=0.19.0,<0.24`) |
+| FOCA | 0.19, 0.20, 0.21, 0.22, 0.23, 0.24 (`>=0.19.0,<0.25`) |
 
 ## What it does
 
@@ -57,7 +57,7 @@ leaves the gateway. The TES variant of `generic.routing.carbon`.
 
 It raises `NotApplicable` (so that the step's next alternative routes, e.g.,
 FOCA's `foca.routing.ordered` or
-[`generic.routing.random`](../../../generic/routing/random/README.md)) if no
+[`generic.routing.random`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/generic/routing/random/README.md)) if no
 candidate has a known carbon intensity. It never rejects a request.
 
 Annotations: `cores` and `memory_gb` (the workload compared),

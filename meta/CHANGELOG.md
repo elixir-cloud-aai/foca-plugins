@@ -8,6 +8,49 @@ release notes (Breaking changes, Features, Security, Fixes, Documentation,
 Maintenance; empty ones left out), each entry with its issue and pull
 request numbers (see "Releasing" in the docs).
 
+## 0.5.0
+
+Release train with the carbon-aware routing plugins and the location
+index: the plugins of 0.4.0 in new versions, plus `generic.routing.carbon`,
+`tes.routing.carbon` and `tes.data.placement`.
+The train adds FOCA 0.24: each plugin is tested against FOCA 0.19, 0.20,
+0.21, 0.22, 0.23 and 0.24 (`foca>=0.19.0,<0.25`), except
+`tes.data.placement`, which needs FOCA 0.24 (`foca>=0.24.0,<0.25`), so
+the extras `tes`, `tes-data` and `experimental` now need FOCA 0.24 (see
+Breaking changes). `tes.cache.tasks` is not part of this train. Pins:
+
+- `foca-plugin-generic-routing-carbon` 0.1.0
+- `foca-plugin-generic-routing-random` 0.2.1
+- `foca-plugin-tes-data-crypt4gh` 0.1.2
+- `foca-plugin-tes-data-placement` 0.1.0
+- `foca-plugin-tes-routing-carbon` 0.1.0
+- `foca-plugin-tes-routing-distance` 0.3.0
+
+### Breaking changes
+
+- The extras `tes`, `tes-data` and `experimental` now need FOCA 0.24, as
+  they pin `tes.data.placement`; on FOCA 0.19 to 0.23, install
+  `generic`, `generic-routing`, `tes-routing` or single plugins instead
+  (#136, #137).
+
+### Features
+
+- Pin `generic.routing.carbon` 0.1.0 in the extras `generic`,
+  `generic-routing` and `experimental`, and `tes.routing.carbon` 0.1.0 in
+  `tes`, `tes-routing` and `experimental` (#136, #137).
+- Pin `tes.routing.distance` 0.3.0, which can record the input bytes per
+  location of routed tasks (#120, #136, #137).
+- Pin `tes.data.placement` 0.1.0, a logical work dir and location index
+  for TES gateways, in the extras `tes`, `tes-data` and `experimental`
+  (#114, #121, #136, #137).
+
+### Maintenance
+
+- Support FOCA 0.24 in the meta distribution (`foca>=0.19.0,<0.25`),
+  tested against FOCA 0.24.0 (#136, #137).
+- Pin the plugins' versions for FOCA 0.24: `generic.routing.random` 0.2.1
+  and `tes.data.crypt4gh` 0.1.2 (#136, #137).
+
 ## 0.4.0
 
 Release train for FOCA 0.23: the plugins of 0.3.0 in new versions, plus

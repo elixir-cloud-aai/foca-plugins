@@ -219,8 +219,10 @@ releases a new minor version (Dependabot proposes it for `uv.lock`):
    `generic.example.noop` (new plugins start from it) and of the meta
    distribution.
 3. Old FOCA versions are dropped for all plugins at once, as the matrix
-   tests every plugin with every FOCA version: raise the lower bounds of
-   the plugins and of the meta distribution, remove the old versions from
+   tests every plugin with every FOCA version that it allows: raise the
+   lower bounds of the plugins (those that need a later FOCA release, such
+   as `tes.data.placement`, keep their higher ones) and of the meta
+   distribution, remove the old versions from
    the matrix and move `coverage: true` to the new lowest entry.
 4. Release the plugins whose range changed (a patch release if the range
    only widened; dropped FOCA versions are a breaking change), then a

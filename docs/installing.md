@@ -10,12 +10,12 @@ dependencies (and scanner findings) out of their images.
 
 !!! note "Experimental plugins only"
 
-    The plugins released so far, `generic.routing.random` and
-    `tes.routing.distance` (0.2.0 each) and `tes.data.crypt4gh` (0.1.1),
-    are experimental; the latest release train is `foca-plugins` 0.4.0,
-    which pins all three.
-    `tes.cache.tasks` and `tes.data.placement` (experimental) are not
-    released yet.
+    The plugins released so far, `generic.routing.random` (0.2.1),
+    `tes.routing.distance` (0.3.0), `tes.data.crypt4gh` (0.1.2),
+    `generic.routing.carbon`, `tes.routing.carbon` and
+    `tes.data.placement` (0.1.0 each), are experimental; the latest
+    release train is `foca-plugins` 0.5.0, which pins all six.
+    `tes.cache.tasks` (experimental) is not released yet.
     Distributions named below that don't exist yet are examples of the
     naming scheme.
 
@@ -29,26 +29,26 @@ FOCA versions that it declares.
 
 | Extra | Installs | Now |
 | --- | --- | --- |
-| `foca-plugins[<group>]` (`generic`, `tes`, `wes`) | the stable and experimental plugins of a group | `[generic]`: `generic.routing.random`; `[tes]`: `tes.data.crypt4gh`, `tes.routing.distance`; `[wes]`: empty |
+| `foca-plugins[<group>]` (`generic`, `tes`, `wes`) | the stable and experimental plugins of a group | `[generic]`: `generic.routing.carbon`, `generic.routing.random`; `[tes]`: `tes.data.crypt4gh`, `tes.data.placement`, `tes.routing.carbon`, `tes.routing.distance`; `[wes]`: empty |
 | `foca-plugins[<group>-<subgroup>]`, e.g., `[tes-routing]` | those of a subgroup | `[generic-routing]`, `[tes-data]`, `[tes-routing]` (a subgroup's extra is added with its first plugin) |
 | `foca-plugins[all]` | all stable plugins | empty |
-| `foca-plugins[experimental]` | all experimental plugins | all three plugins |
+| `foca-plugins[experimental]` | all experimental plugins | all six plugins |
 
 The column "Now" shows the extras on `dev`, for the next release train;
-those of `foca-plugins` 0.4.0 are the same.
+those of `foca-plugins` 0.5.0 are the same. `[tes]`, `[tes-data]` and
+`[experimental]` need FOCA 0.24, as `tes.data.placement` does; on FOCA 0.19
+to 0.23, install the other extras or single plugins.
 `wes.workflow.trs`, `wes.workflow.git` and `wes.routing.workflow-type` are
 in no extra yet: they can't be released before FOCA releases the WES run
 requests of its plugin API, which they need (see their READMEs).
-`generic.routing.carbon`, `tes.routing.carbon`, `tes.cache.tasks` and
-`tes.data.placement` are in no extra yet either: they join their groups'
-and subgroups' extras and `[experimental]` with their first release (only
-`tes.data.placement` waits for FOCA: it needs the plugin store's `max_ttl`
-of FOCA 0.24.0).
+`tes.cache.tasks` is in no extra yet either: it joins its group's and
+subgroup's extras and `[experimental]` with its first release (it doesn't
+wait for FOCA).
 
 For example:
 
 ```bash
-pip install "foca-plugins[tes-routing]==0.4.0"
+pip install "foca-plugins[tes-routing]==0.5.0"
 ```
 
 The example plugin `generic.example.noop` is never published, so it is in
@@ -61,7 +61,7 @@ of this repository with those of others, e.g. (the second name is an
 example):
 
 ```bash
-pip install "foca-plugin-tes-routing-distance==0.2.0" "org-example-cost-routing==<version>"
+pip install "foca-plugin-tes-routing-distance==0.3.0" "org-example-cost-routing==<version>"
 ```
 
 Each plugin declares the FOCA versions that it supports (`foca>=X,<Y`) and

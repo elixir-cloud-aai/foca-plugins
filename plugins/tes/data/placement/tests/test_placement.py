@@ -320,13 +320,41 @@ def test_directory_outputs_cover_their_files() -> None:
 
 
 def test_latest_write_wins() -> None:
-    """An object written again at another Node is found there."""
+    """An object recorded again at another Node is found there."""
     h = harness()
     submit(h, fi(), make_task(outputs=["s3://fi-work/x"]))
     submit(h, cz(), make_task(outputs=["https://cz.example.org/work/x"]))
     assert urls(forward(h, fi(), make_task(["s3://work/x"]))) == [
         "https://cz.example.org/work/x"
     ]
+
+
+def test_concurrent_writes_follow_acceptance_order() -> None:
+    """Writes of one path at two Nodes are indexed in acceptance order.
+
+    FOCA's gateway pipelines run when a task is created, not when it ends,
+    so the index follows the order in which backends accept the tasks, not
+    the order in which they write (documented under "Limits").
+    """
+    for accepted_last in ("fi", "cz"):
+        h = harness()
+        attempts = {}
+        # both tasks are forwarded (submitted) before either is accepted
+        for backend, url in (
+            (fi(), "s3://fi-work/x"),
+            (cz(), "https://cz.example.org/work/x"),
+        ):
+            run = h.start(make_inbound(make_task(outputs=[url])), ALICE)
+            run.request()
+            attempts[backend.labels["node"]] = next(iter(run.attempts([backend])))
+        accepted_first = "cz" if accepted_last == "fi" else "fi"
+        # `succeeded()` is the backend's acceptance: the `response` phase
+        attempts[accepted_first].succeeded(make_response(), remote_id="t1")
+        attempts[accepted_last].succeeded(make_response(), remote_id="t2")
+        expected = {"fi": "s3://fi-work/x", "cz": "https://cz.example.org/work/x"}
+        assert urls(forward(h, fi(), make_task(["s3://work/x"]))) == [
+            expected[accepted_last]
+        ]
 
 
 def test_unknown_inputs_go_to_default_node() -> None:

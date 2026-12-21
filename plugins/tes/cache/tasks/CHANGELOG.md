@@ -25,3 +25,8 @@ docs).
   the inputs that the TES service downloaded and prints one line with their
   combined hash, and its image `foca-plugin-tes-cache-tasks-hashstep`; the
   plugin doesn't use it yet (#138, #140).
+
+### Maintenance
+
+- Support FOCA 0.24 (`foca>=0.19.0,<0.25`), tested against FOCA 0.24.0
+  (#136, #137).

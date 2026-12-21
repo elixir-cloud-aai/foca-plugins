@@ -13,3 +13,8 @@ The example is never released (see its README).
 ### Features
 
 - Add the example plugin `generic.example.noop`, the template of new plugins.
+
+### Maintenance
+
+- Support FOCA 0.24 (`foca>=0.19.0,<0.25`), tested against FOCA 0.24.0
+  (#136, #137).

@@ -20,7 +20,7 @@ no request data.
 | Maturity | experimental |
 | Data transfers | none |
 | Data stored | per owner and logical output URL (both hashed), the name of the Node that holds the object (see [Data stored](#data-stored)) |
-| FOCA | FOCA's `dev` branch, until FOCA 0.24.0 releases the store's `max_ttl` (`>=0.23.1.dev5,<0.24`; see [FOCA versions](#foca-versions)) |
+| FOCA | 0.24 (`>=0.24.0,<0.25`; see [FOCA versions](#foca-versions)) |
 
 Part of federated data placement
 ([generic-issues#235](https://github.com/elixir-cloud-aai/generic-issues/issues/235)):
@@ -72,7 +72,9 @@ logical URL maps to the same path below each Node's prefix:
 `response` (the attempt that the backend accepted): takes the noted
 outputs from the caller's write budget, then records each of them in the
 caller's index, under its logical path, with the Node whose storage it was
-written to. A later write of the same path wins. Only accepted tasks take
+written to. Of two tasks that write the same path, the one accepted
+last wins, not the one that writes last (see
+[Limits](#limits), "Recorded at acceptance"). Only accepted tasks take
 budget, once each: tasks that `forward` or a later step rejects, failed
 attempts and tasks that no backend accepts take none. Tasks of one caller
 that pass the check in `forward` at the same time may together exceed the
@@ -207,13 +209,29 @@ object may leave its Node).
   object counts as unknown (default Node or rejection). Set the store's
   `max_ttl` for this plugin to at least the retention of the work dir.
 - **Recorded at acceptance:** outputs are recorded when the backend accepts
-  the task, not when it writes them; a task that fails leaves entries for
-  objects that may not exist, which then fail the tasks that read them, as
-  they would without the plugin. Two tasks that write the same path at
-  different Nodes at the same time are recorded in the order of
-  acceptance, which may differ from the order of their writes. If the
-  store fails while recording a task's outputs (`store_error`), the
-  outputs not recorded keep their older entries.
+  the task, not when it writes them: FOCA runs gateway plugins when a task
+  is created, and has no hook for the end of a task. So:
+  - A task that fails leaves entries for objects that may not exist, which
+    then fail the tasks that read them, as they would without the plugin.
+  - **Concurrent writes of one path at two Nodes:** if a task writes a
+    logical path at one Node while an earlier task that writes the same
+    path at another Node still runs, the index names the Node of the task
+    accepted last, even if the other task writes last. Readers then get the
+    copy of the task accepted last; the other Node keeps a copy that the
+    index doesn't name. Nothing is overwritten (each Node has its own
+    storage), but the index can disagree with what a shared file system
+    would show. Writes of one path at the same Node aren't affected (the
+    storage keeps the last write, and the index names that Node). Outputs
+    are recorded path by path: of two tasks whose acceptances are recorded
+    at the same moment (by several gateway processes), each may win some
+    of the paths they share.
+    Engines that give each task a work dir of its own (for example
+    Nextflow, whose task dirs are named by a unique hash) don't write one
+    path twice; engines that write fixed paths can, if two runs share a
+    work dir. Clients should give each run a work dir of its own below
+    the logical prefix.
+  - If the store fails while recording a task's outputs (`store_error`),
+    the outputs not recorded keep their older entries.
 - **Node names are stable:** entries name the Node, not its prefix.
   Changing a Node's prefix sends the readers of its live entries to the
   new prefix; give the new storage a new Node name instead.
@@ -242,13 +260,9 @@ object may leave its Node).
 ## FOCA versions
 
 The plugin reads the plugin store's `max_ttl` (`ctx.store.max_ttl`), which
-FOCA adds in 0.24.0 and which is on FOCA's `dev` branch until then. Until
-FOCA releases it, the repository's development environment installs FOCA
-from `dev` (`[tool.uv.sources]` in the root `pyproject.toml`), and CI tests
-the plugin with FOCA's `dev` branch only. Meanwhile, the dependency audit
-(pip-audit) skips FOCA, as it can't audit Git sources. The plugin can't be
-released before FOCA 0.24.0; its requirement will then become
-`foca>=0.24.0,<0.25`.
+FOCA adds in 0.24.0, so it needs FOCA 0.24.0 or later
+(`foca>=0.24.0,<0.25`); CI tests it with FOCA 0.24.0 and FOCA's `dev`
+branch.
 
 ## Installation
 
