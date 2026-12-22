@@ -129,7 +129,9 @@ release lists the commits that changed the package's directory instead
    new version and `date-released` to the planned release date (refresh it
    right before merging if the date moves): Zenodo archives each release
    with the `CITATION.cff` of its commit, and GitHub's "Cite this
-   repository" shows it.
+   repository" shows it. A plugin released on its own, between trains,
+   leaves `CITATION.cff` as it is: the file describes the latest train, and
+   the plugin's own version is cited next to it.
 2. Merge it, then move `main` forward to that commit (a fast-forward, as the
    rulesets allow). It must stay a fast-forward: the release workflow requires
    a successful CI run for a push of the tagged commit to `dev`, and a commit
