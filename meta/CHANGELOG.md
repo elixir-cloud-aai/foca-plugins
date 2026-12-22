@@ -51,7 +51,8 @@ Breaking changes).
   (#136, #137, #148, #149).
 - Pin the plugins' versions for FOCA 0.24: `generic.routing.random` 0.3.0
   and `tes.data.crypt4gh` 0.2.0 (minor bumps, as they drop FOCA 0.19
-  to 0.23), whose decryption image has an updated base image
+  to 0.23, see Breaking changes); the decryption image of
+  `tes.data.crypt4gh` has an updated base image
   (`python:3.13-slim-trixie`, new digest) (#102, #136, #137, #146,
   #147, #148, #149).
 

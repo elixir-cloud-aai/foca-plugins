@@ -224,8 +224,9 @@ minor version (Dependabot proposes it for `uv.lock`), in one pull request:
 2. Raise both bounds of every plugin, of the template and of the meta
    distribution to the new minor (for example `foca>=0.25.0,<0.26`), and
    re-lock (`uv lock`).
-3. Release every plugin (dropped FOCA versions are a breaking change:
-   a major bump, the minor one before 1.0.0), then a release train that
+3. Release every released plugin (unreleased ones and the template only
+   get the new bounds; dropped FOCA versions are a breaking change: a
+   major bump, the minor one before 1.0.0), then a release train that
    pins them, versioned as in [Versions](#versions) (dropping FOCA versions
    counts as major).
 
