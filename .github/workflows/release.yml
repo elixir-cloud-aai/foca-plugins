@@ -2,9 +2,10 @@
 # `foca-plugin-tes-routing-distance-v1.2.0` or `foca-plugins-v0.2.0`)
 # is pushed. Fails safe: before anything is built, the tag is checked
 # against the package (`python -m scripts.release release`: a package of
-# this repository, its version on the tagged commit, not the example plugin)
-# and the commit against `main`; CI must have passed for the commit (job
-# `prepare`, which then builds the distributions). Then it builds the
+# this repository, its version on the tagged commit, not the example plugin),
+# then, with the shared action `check-release` of `elixir-cloud-aai/.github`,
+# that it is annotated, signed and verified by GitHub and points to the
+# commit, which is on `main` and passed CI. Then it builds the
 # distributions with pinned tools (`prepare`) and attests their build
 # provenance (`attest`; GitHub artifact attestations). A package with an
 # image (e.g., `tes.data.crypt4gh`: the decryption image) then gets it
@@ -12,7 +13,7 @@
 # smoke tested without credentials (`scan`), and only then attested, signed
 # and tagged with the version (`image`); packages without an image skip
 # these jobs.
-# Then it releases the distributions to PyPI (`pypi`)
+# Then it releases the distributions to PyPI (`pypi`; TestPyPI in forks)
 # with trusted publishing (no API token; each PyPI project trusts this
 # workflow file in the `release` environment) and PEP 740 attestations, and
 # creates the GitHub release (`publish`) with the notes of the package's
@@ -43,6 +44,10 @@ env:
   # that forks publish to their own organization (set it before pushing a
   # test tag). Fully qualified (`docker.io/`), as the attestation needs it
   IMAGE_REGISTRY: docker.io/${{ vars.DOCKERHUB_ORG || 'elixircloud' }}
+  # The package index: PyPI for this repository, TestPyPI for forks, so that
+  # a test tag in a fork (a dry run of this workflow) runs every job and
+  # never touches PyPI (their TestPyPI projects trust the fork's workflow)
+  PYPI_HOST: ${{ github.repository == 'elixir-cloud-aai/foca-plugins' && 'pypi.org' || 'test.pypi.org' }}
 
 # One run per tag, so that tags pushed together (at most 3 per `git push`:
 # GitHub creates no events for more) are all released; re-runs of a tag wait
@@ -63,7 +68,9 @@ jobs:
       path: ${{ steps.package.outputs.path }}
       name: ${{ steps.package.outputs.name }}
       version: ${{ steps.package.outputs.version }}
-      prerelease: ${{ steps.package.outputs.prerelease }}
+      # GitHub pre-releases: alphas, betas, release candidates, and all
+      # packages before 1.0.0 (plugins and the meta distribution)
+      prerelease: ${{ steps.release.outputs.prerelease }}
       image: ${{ steps.image.outputs.image }}
     steps:
       # The pushed commit (`github.sha`), not the tag, which may have moved
@@ -72,8 +79,6 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          # Full history, to check that the release commit is on `main`
-          fetch-depth: 0
       # The scripts use the standard library only
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -90,16 +95,25 @@ jobs:
           for key in path name version image; do
               echo "${key}=$(jq -r ".${key}" <<< "${package}")" >> "${GITHUB_OUTPUT}"
           done
-          version="$(jq -r .version <<< "${package}")"
-          # GitHub pre-releases: alphas, betas, release candidates and dev
-          # releases (also with a post release, e.g., `1.0rc1.post1`; in
-          # normalized versions, these letters mark nothing else), and all
-          # packages before 1.0.0 (plugins and the meta distribution)
-          if [[ "${version}" =~ (a|b|rc|\.dev)[0-9] || "${version}" == 0.* ]]; then
-              echo "prerelease=true" >> "${GITHUB_OUTPUT}"
-          else
-              echo "prerelease=false" >> "${GITHUB_OUTPUT}"
-          fi
+      # Guards against accidental releases from unmerged commits (the
+      # `release` environment's protection rules are what actually control
+      # publishing), with the organization's shared checks, from the GitHub
+      # API only: the tag is annotated, signed with a key that GitHub
+      # verified, named `<distribution>-v<version>` with a release version
+      # (`MAJOR.MINOR.PATCH`, optionally with an `a`, `b` or `rc` pre-release;
+      # no dev or post releases) that is the package's, and points to the
+      # pushed commit; the commit is on `main`; and CI (`ci.yml`) passed for a
+      # push of it to `dev` (runs for pull requests test merge commits, not
+      # the commit itself; a successful re-run counts; fails while CI is still
+      # running). No version in `CITATION.cff`: the repository holds several
+      # distributions with versions of their own
+      - name: Check release
+        id: release
+        uses: elixir-cloud-aai/.github/actions/check-release@dcd7fa1486ed33b3d7f680d00510de71bfbfb82e # v1.3.0
+        with:
+          tag-prefix: ${{ steps.package.outputs.name }}-v
+          version: ${{ steps.package.outputs.version }}
+          citation: ""
       # The package's image (built from `<package>/image/Dockerfile`, with
       # the package's directory as the build context), fully qualified, or
       # none: the name of its Docker Hub repository comes from `IMAGES` in
@@ -115,35 +129,14 @@ jobs:
           else
               echo "image=" >> "${GITHUB_OUTPUT}"
           fi
-      # Guards against accidental releases from unmerged commits. The `release`
-      # environment's protection rules are what actually control publishing
-      - name: Check release commit
+      # The conventions of the repository, and the notes, which must exist in
+      # the organization's format before anything is published
+      - name: Check conventions and notes
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          if ! git merge-base --is-ancestor HEAD origin/main; then
-              echo "::error::Release commit is not on 'main'"
-              exit 1
-          fi
           python -m scripts.checks check
-          # The notes must exist, in the organization's format, before
-          # anything is published
           python -m scripts.release notes "${TAG}" > /dev/null
-      # The checks here don't run the tests: require a successful run of the
-      # CI workflow for a push of the release commit (to `dev`); runs for pull
-      # requests test merge commits, not the commit itself. A successful
-      # re-run of CI counts; the step also fails while CI is still running
-      - name: Check that CI passed for the release commit
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-        run: |
-          runs="$(gh api "repos/${REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${GITHUB_SHA}&event=push&status=success&per_page=1" \
-              --jq .total_count)"
-          if [[ ! "${runs}" =~ ^[0-9]+$ || "${runs}" -lt 1 ]]; then
-              echo "::error::No successful run of the CI workflow (ci.yml) for a push of ${GITHUB_SHA}; once CI passed for it, re-run this workflow"
-              exit 1
-          fi
       # The meta distribution only after its pins: every plugin version that
       # its extras pin must be on PyPI, or its release couldn't be installed.
       # Push the plugin tags first; if this fails, re-run the failed jobs
@@ -451,7 +444,7 @@ jobs:
     timeout-minutes: 15
     environment:
       name: release
-      url: https://pypi.org/project/${{ needs.prepare.outputs.name }}/${{ needs.prepare.outputs.version }}/
+      url: https://${{ env.PYPI_HOST }}/project/${{ needs.prepare.outputs.name }}/${{ needs.prepare.outputs.version }}/
     permissions:
       id-token: write
     steps:
@@ -478,10 +471,11 @@ jobs:
               exit 1
           fi
       # PEP 740 attestations (Sigstore) for every file, made by the action
-      # with the workflow's OIDC identity
+      # with the workflow's OIDC identity, to the index of `PYPI_HOST`
       - name: Upload to PyPI
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
+          repository-url: ${{ env.PYPI_HOST == 'pypi.org' && 'https://upload.pypi.org/legacy/' || 'https://test.pypi.org/legacy/' }}
           attestations: true
           # PyPI files are immutable; skip those already uploaded, so that
           # re-running a partially failed upload completes the release
