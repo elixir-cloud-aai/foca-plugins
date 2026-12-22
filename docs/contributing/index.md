@@ -45,9 +45,8 @@ gets new commits, not when its title, description or base branch is
 edited (`PR title (renamed)` checks a renamed title, but not as a required
 check). After a change of the base branch, or after fixing a title that
 failed the job `PR title` of CI, push a commit or close and reopen the
-pull request. A run superseded by a newer run for the same commit waits
-in its gate for the newer run and takes its conclusion, so that the newer
-run decides.
+pull request. A run superseded by a newer run for the same commit fails
+its gate, until the newer run reports: the newest `CI passed` counts.
 
 When you change dependencies, run `uv lock` (or `uv sync`) and commit
 `uv.lock`; CI fails if it is not up to date. Project-specific rules are in
