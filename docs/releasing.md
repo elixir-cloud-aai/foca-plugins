@@ -5,7 +5,8 @@
     Tags, published PyPI files and GitHub releases can't be changed
     afterwards, and the workflow never moves published image tags.
     Dry-run changes of the release workflow end to end in a fork, on a test
-    tag, publishing to TestPyPI, before the next release.
+    tag, before the next release: forks publish to TestPyPI, never to PyPI
+    (see [Dry runs in a fork](#dry-runs-in-a-fork)).
 
 Every package is released on its own, from `main`, by pushing its tag; the
 release workflow does the rest. There are no manual steps after the tag:
@@ -29,7 +30,10 @@ published yet, and **Re-run all jobs** builds and scans a new digest
   versions without epoch or local part, e.g., `1.2.0`, `1.2.0rc1` or
   `1.2.0.dev0` (not `1.2.0-rc1` or `1.2.0RC1`), so that the version, the
   names of the built files and the tag agree; `python -m scripts.checks
-  check` refuses others.
+  check` refuses others. Only `MAJOR.MINOR.PATCH` versions, optionally
+  with an `a`, `b` or `rc` pre-release (e.g., `1.2.0` or `1.2.0rc1`), can be
+  released: the release workflow's shared check of the tag
+  (`check-release`) refuses dev and post releases.
 - **Meta distribution `foca-plugins`:** [Semantic
   Versioning](https://semver.org/) as well, like the shared package version
   of [cloud-components](https://github.com/elixir-cloud-aai/cloud-components).
@@ -132,7 +136,10 @@ release lists the commits that changed the package's directory instead
    retention period), re-run CI for the commit on `dev` (`gh run rerun`) or
    release a newer commit.
 3. Push the tag `<distribution>-v<version>` on that commit, e.g.,
-   `foca-plugin-tes-routing-distance-v1.2.0` or `foca-plugins-v0.2.0`.
+   `foca-plugin-tes-routing-distance-v1.2.0` or `foca-plugins-v0.2.0`, as
+   an annotated tag signed with a key registered with GitHub
+   (`git tag -s`): the release fails for lightweight, unsigned or
+   unverified tags.
    Push at most 3 tags per `git push`: GitHub creates no workflow events
    for pushes of more tags at once. Each tag gets a run of its own (the
    workflow's concurrency group is per tag), so nothing orders the runs of
@@ -243,11 +250,15 @@ files):
 1. **Prepare release** (job `prepare`): first, before anything is installed or built,
    checks that the tag names a package and its version on that commit and
    that the package may be published (the example plugin
-   `generic.example.noop` never is) and determines its image, if it has one
-   (see [Images](#images)); then that the commit is on `main`, that CI
+   `generic.example.noop` never is); then, with the organization's shared
+   action [`check-release`](https://github.com/elixir-cloud-aai/.github/tree/main/actions/check-release),
+   that the tag is annotated, signed with a signature that GitHub verified
+   and points to the commit, that its version is a release version (see
+   [Versions](#versions)), that the commit is on `main`, and that CI
    passed for it (a successful run of `ci.yml` for a push of the commit to
    `dev`; if there is none, or CI is still running, the job fails and says to
-   re-run the workflow once CI passed), the
+   re-run the workflow once CI passed). It determines the package's image,
+   if it has one (see [Images](#images)), and checks that the
    conventions hold, the changelog has the version's notes in the format
    above and, for the meta distribution, that its pinned plugin versions are
    on PyPI. It builds
@@ -305,3 +316,29 @@ file and the environment, not the jobs).
 
 Renaming the workflow file or the environment `release` breaks publishing
 until the trusted publishers are updated on PyPI (see [Steps](#steps)).
+
+## Dry runs in a fork
+
+Changes of the release workflow are tested end to end in a fork, on a test
+tag, before the next release. The workflow knows forks by their repository
+name (anything but `elixir-cloud-aai/foca-plugins`): they publish to
+[TestPyPI](https://test.pypi.org/), never to PyPI, and images to the Docker
+Hub organization of their `DOCKERHUB_ORG` variable. Before the test tag, in
+the fork:
+
+1. set the repository variable `DOCKERHUB_ORG` (else the images would go
+   to `elixircloud`), and create the environment `release` with the
+   secrets `DOCKERHUB_LOGIN` and `DOCKERHUB_TOKEN` of that organization (a
+   tag deployment policy that allows the test tag);
+2. on TestPyPI, add a pending trusted publisher for the tagged package:
+   owner and repository of the fork, workflow `release.yml`, environment
+   `release` (once the project exists on TestPyPI, a trusted publisher of
+   the project);
+3. move the fork's `main` and `dev` to the commit to test, and wait for
+   CI's push run on `dev` to pass (the release requires it);
+4. push a signed annotated test tag of a package version that isn't on
+   TestPyPI yet (TestPyPI keeps files forever as well), preferably of a
+   package with an image, so that every job runs.
+
+Afterwards, delete the test tag, its GitHub release and the test images
+from the fork's Docker Hub organization.
