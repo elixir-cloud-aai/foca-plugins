@@ -5,8 +5,7 @@
 # this repository, its version on the tagged commit, not the example plugin),
 # then, with the shared action `check-release` of `elixir-cloud-aai/.github`,
 # that it is annotated, signed and verified by GitHub and points to the
-# commit, which is on `main` and passed CI (job `prepare`, which then builds
-# the distributions). Then it builds the
+# commit, which is on `main` and passed CI. Then it builds the
 # distributions with pinned tools (`prepare`) and attests their build
 # provenance (`attest`; GitHub artifact attestations). A package with an
 # image (e.g., `tes.data.crypt4gh`: the decryption image) then gets it
@@ -14,7 +13,7 @@
 # smoke tested without credentials (`scan`), and only then attested, signed
 # and tagged with the version (`image`); packages without an image skip
 # these jobs.
-# Then it releases the distributions to PyPI (`pypi`)
+# Then it releases the distributions to PyPI (`pypi`; TestPyPI in forks)
 # with trusted publishing (no API token; each PyPI project trusts this
 # workflow file in the `release` environment) and PEP 740 attestations, and
 # creates the GitHub release (`publish`) with the notes of the package's
@@ -45,6 +44,10 @@ env:
   # that forks publish to their own organization (set it before pushing a
   # test tag). Fully qualified (`docker.io/`), as the attestation needs it
   IMAGE_REGISTRY: docker.io/${{ vars.DOCKERHUB_ORG || 'elixircloud' }}
+  # The package index: PyPI for this repository, TestPyPI for forks, so that
+  # a test tag in a fork (a dry run of this workflow) runs every job and
+  # never touches PyPI (their TestPyPI projects trust the fork's workflow)
+  PYPI_HOST: ${{ github.repository == 'elixir-cloud-aai/foca-plugins' && 'pypi.org' || 'test.pypi.org' }}
 
 # One run per tag, so that tags pushed together (at most 3 per `git push`:
 # GitHub creates no events for more) are all released; re-runs of a tag wait
@@ -441,7 +444,7 @@ jobs:
     timeout-minutes: 15
     environment:
       name: release
-      url: https://${{ github.repository == 'elixir-cloud-aai/foca-plugins' && 'pypi.org' || 'test.pypi.org' }}/project/${{ needs.prepare.outputs.name }}/${{ needs.prepare.outputs.version }}/
+      url: https://${{ env.PYPI_HOST }}/project/${{ needs.prepare.outputs.name }}/${{ needs.prepare.outputs.version }}/
     permissions:
       id-token: write
     steps:
@@ -468,13 +471,11 @@ jobs:
               exit 1
           fi
       # PEP 740 attestations (Sigstore) for every file, made by the action
-      # with the workflow's OIDC identity. Forks publish to TestPyPI, never
-      # to PyPI, so that a test tag in a fork (a dry run of this workflow)
-      # runs every job: their TestPyPI projects trust the fork's workflow
+      # with the workflow's OIDC identity, to the index of `PYPI_HOST`
       - name: Upload to PyPI
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
-          repository-url: ${{ github.repository == 'elixir-cloud-aai/foca-plugins' && 'https://upload.pypi.org/legacy/' || 'https://test.pypi.org/legacy/' }}
+          repository-url: ${{ env.PYPI_HOST == 'pypi.org' && 'https://upload.pypi.org/legacy/' || 'https://test.pypi.org/legacy/' }}
           attestations: true
           # PyPI files are immutable; skip those already uploaded, so that
           # re-running a partially failed upload completes the release

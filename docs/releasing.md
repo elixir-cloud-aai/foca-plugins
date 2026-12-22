@@ -30,10 +30,11 @@ published yet, and **Re-run all jobs** builds and scans a new digest
   versions without epoch or local part, e.g., `1.2.0`, `1.2.0rc1` or
   `1.2.0.dev0` (not `1.2.0-rc1` or `1.2.0RC1`), so that the version, the
   names of the built files and the tag agree; `python -m scripts.checks
-  check` refuses others. Only `MAJOR.MINOR.PATCH` versions, optionally
-  with an `a`, `b` or `rc` pre-release (e.g., `1.2.0` or `1.2.0rc1`), can be
-  released: the release workflow's shared check of the tag
-  (`check-release`) refuses dev and post releases.
+  check` refuses others. Dev and post versions (e.g., `1.2.0.dev0`) are
+  valid package versions between releases, but can't be released: only
+  `MAJOR.MINOR.PATCH` versions, optionally with an `a`, `b` or `rc`
+  pre-release (e.g., `1.2.0` or `1.2.0rc1`), pass the release workflow's
+  shared check of the tag (`check-release`).
 - **Meta distribution `foca-plugins`:** [Semantic
   Versioning](https://semver.org/) as well, like the shared package version
   of [cloud-components](https://github.com/elixir-cloud-aai/cloud-components).
@@ -210,8 +211,8 @@ build, smoke test and scan to CI. Accepted vulnerabilities of all images
 are listed in `.trivyignore.yaml`, each with a reason and an expiry date.
 
 Forks publish to the Docker Hub organization of their repository variable
-`DOCKERHUB_ORG` (by default `elixircloud`): set it, and the environment's
-Docker Hub secrets, before pushing a test tag in a fork.
+`DOCKERHUB_ORG` (by default `elixircloud`); see
+[Dry runs in a fork](#dry-runs-in-a-fork).
 
 ## New FOCA versions
 
@@ -334,11 +335,15 @@ the fork:
    owner and repository of the fork, workflow `release.yml`, environment
    `release` (once the project exists on TestPyPI, a trusted publisher of
    the project);
-3. move the fork's `main` and `dev` to the commit to test, and wait for
-   CI's push run on `dev` to pass (the release requires it);
-4. push a signed annotated test tag of a package version that isn't on
+3. enable the fork's workflows (forks start with them off: the fork's
+   Actions tab), move its `main` and `dev` to the commit to test, and wait
+   for CI's push run on `dev` to pass (the release requires it);
+4. push a signed annotated test tag, signed with a key registered with the
+   GitHub account that pushes it, of a package version that isn't on
    TestPyPI yet (TestPyPI keeps files forever as well), preferably of a
-   package with an image, so that every job runs.
+   plugin with an image, so that every job runs. Not of the meta
+   distribution: its check of the pins (`python -m scripts.release pins`)
+   looks them up on PyPI, not on TestPyPI.
 
 Afterwards, delete the test tag, its GitHub release and the test images
 from the fork's Docker Hub organization.
