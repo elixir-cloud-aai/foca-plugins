@@ -73,7 +73,9 @@ twine, the release workflow's other tool, is locked in `uv.lock`
 `tes.data.crypt4gh` changes what a TES backend runs, so it also has an
 end-to-end test against a real backend
 (`plugins/tes/data/crypt4gh/e2e/check.sh`, see the plugin's README):
-proTES, from a release image with the plugin of the checkout installed,
+proTES, from a release image with the plugin of the checkout installed
+(for now with a newer FOCA installed over the image's, see
+`plugins/tes/data/crypt4gh/e2e/Dockerfile.protes`),
 sends tasks with Crypt4GH inputs, served over HTTP, to Funnel, which runs
 their executors as containers through the Docker socket of the host, in
 Docker Compose. CI runs it in the job `e2e` ("End-to-end test") whenever the
