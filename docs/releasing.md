@@ -127,9 +127,10 @@ release lists the commits that changed the package's directory instead
    `uv sync --locked` and fails on an outdated lock file. For a release
    train, also set `version` in `CITATION.cff` to the meta distribution's
    new version and `date-released` to the planned release date (refresh it
-   right before merging if the date moves): Zenodo archives each release
-   with the `CITATION.cff` of its commit, and GitHub's "Cite this
-   repository" shows it. A plugin released on its own, between trains,
+   right before merging if the date moves; if it moves after the merge,
+   update it in a pull request of its own and tag that commit instead):
+   Zenodo archives each release with the `CITATION.cff` of its commit, and
+   GitHub's "Cite this repository" shows it. A plugin released on its own, between trains,
    leaves `CITATION.cff` as it is: the file describes the latest train, and
    the plugin's own version is cited next to it.
 2. Merge it, then move `main` forward to that commit (a fast-forward, as the
