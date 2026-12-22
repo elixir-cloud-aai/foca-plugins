@@ -13,11 +13,11 @@ request numbers (see "Releasing" in the docs).
 Release train with the carbon-aware routing plugins and the location
 index: the plugins of 0.4.0 in new versions, plus `generic.routing.carbon`,
 `tes.routing.carbon` and `tes.data.placement`.
-The train adds FOCA 0.24: each plugin is tested against FOCA 0.19, 0.20,
-0.21, 0.22, 0.23 and 0.24 (`foca>=0.19.0,<0.25`), except
-`tes.data.placement`, which needs FOCA 0.24 (`foca>=0.24.0,<0.25`), so
-the extras `tes`, `tes-data` and `experimental` now need FOCA 0.24 (see
-Breaking changes). `tes.cache.tasks` is not part of this train. Pins:
+From this train on, the train and all plugins support the current FOCA
+minor version only, now FOCA 0.24 (`foca>=0.24.0,<0.25`), tested against
+FOCA 0.24.0 and FOCA's `dev` branch; on FOCA 0.19 to 0.23, use 0.4.0 (see
+Breaking changes).
+`tes.cache.tasks` is not part of this train. Pins:
 
 - `foca-plugin-generic-routing-carbon` 0.1.0
 - `foca-plugin-generic-routing-random` 0.2.1
@@ -28,10 +28,11 @@ Breaking changes). `tes.cache.tasks` is not part of this train. Pins:
 
 ### Breaking changes
 
-- The extras `tes`, `tes-data` and `experimental` now need FOCA 0.24, as
-  they pin `tes.data.placement`; on FOCA 0.19 to 0.23, install
-  `generic`, `generic-routing`, `tes-routing` or single plugins instead
-  (#136, #137).
+- Require FOCA 0.24 (`foca>=0.24.0,<0.25`) in the meta distribution and
+  in all pinned plugins: from this train on, the plugins support the
+  current FOCA minor version only, and a new FOCA minor version comes
+  with new plugin releases and a new train; on FOCA 0.19 to 0.23, use
+  0.4.0 or older plugin releases (#136, #137, #148, #149).
 
 ### Features
 
@@ -46,8 +47,8 @@ Breaking changes). `tes.cache.tasks` is not part of this train. Pins:
 
 ### Maintenance
 
-- Support FOCA 0.24 in the meta distribution (`foca>=0.19.0,<0.25`),
-  tested against FOCA 0.24.0 (#136, #137).
+- Test the plugins against FOCA 0.24.0 and FOCA's `dev` branch only
+  (#136, #137, #148, #149).
 - Pin the plugins' versions for FOCA 0.24: `generic.routing.random` 0.2.1
   and `tes.data.crypt4gh` 0.1.2, whose decryption image has an updated
   base image (`python:3.13-slim-trixie`, new digest) (#102, #136, #137,

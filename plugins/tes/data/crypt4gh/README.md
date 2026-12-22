@@ -21,7 +21,7 @@ middleware of proTES.
 | Maturity | experimental |
 | Data transfers | none |
 | Data stored | none (no plugin store) |
-| FOCA | 0.19, 0.20, 0.21, 0.22, 0.23, 0.24 (`>=0.19.0,<0.25`) |
+| FOCA | 0.24 (`>=0.24.0,<0.25`) |
 
 ## What it does
 

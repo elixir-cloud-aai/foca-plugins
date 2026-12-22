@@ -39,9 +39,10 @@ repositories work the same way.
 <!-- --8<-- [end:synopsis] -->
 
 <!-- --8<-- [start:status] -->
-**Status:** the plugin API is new in FOCA 0.18.0; the plugins support
-FOCA 0.19 (the first release with the plugin store) to 0.24
-(`tes.data.placement` needs 0.24). Plugins so far, all experimental:
+**Status:** the plugin API is new in FOCA 0.18.0; from release train
+0.5.0 on, the plugins support the current FOCA minor version only, now
+FOCA 0.24 (`foca>=0.24.0,<0.25`; older FOCA versions keep older releases).
+Plugins so far, all experimental:
 `generic.routing.random`, `tes.routing.distance`, `tes.data.crypt4gh`,
 `generic.routing.carbon` and `tes.routing.carbon` (route to the backends
 with the lowest estimated carbon emissions first), and `tes.data.placement`

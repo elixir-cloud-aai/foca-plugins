@@ -23,7 +23,7 @@ resources instead.
 | Maturity | experimental |
 | Data transfers | none by default; with `live`, grid zones to Wattnet (see [Data transfers](#data-transfers)) |
 | Data stored | none (no plugin store) |
-| FOCA | 0.19, 0.20, 0.21, 0.22, 0.23, 0.24 (`>=0.19.0,<0.25`); WES gateways need 0.23 |
+| FOCA | 0.24 (`>=0.24.0,<0.25`) |
 
 ## What it does
 
@@ -367,8 +367,7 @@ To leave the default routing as it is and let clients opt in per request,
 define the carbon routing as a preset and let clients choose presets
 (FOCA's `plugins.presets` and `plugins.client_pipelines`). Clients choose
 it with the reserved tag `gateway.pipeline` of the request, for APIs whose
-requests carry tags (e.g., TES tasks and WES runs; WES gateways, and
-with them WES presets, need FOCA 0.23 or later). Presets can also set a
+requests carry tags (e.g., TES tasks and WES runs). Presets can also set a
 reference workload that fits the requests that choose them:
 
 ```yaml

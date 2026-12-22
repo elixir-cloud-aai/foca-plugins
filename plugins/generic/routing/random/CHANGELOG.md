@@ -9,8 +9,9 @@ in the docs).
 
 ## 0.2.1
 
-Support for FOCA 0.24: the plugin now installs alongside FOCA 0.19 to
-0.24; it changes nothing else.
+Moves to FOCA 0.24: the plugin now requires FOCA 0.24 and no longer
+installs alongside FOCA 0.19 to 0.23 (use 0.2.0 there); it changes
+nothing else.
 
 ### Documentation
 
@@ -19,8 +20,9 @@ Support for FOCA 0.24: the plugin now installs alongside FOCA 0.19 to
 
 ### Maintenance
 
-- Support FOCA 0.24 (`foca>=0.19.0,<0.25`), tested against FOCA 0.24.0
-  (#136, #137).
+- Require FOCA 0.24 (`foca>=0.24.0,<0.25`), tested against FOCA 0.24.0
+  and FOCA's `dev` branch: from release train 0.5.0 on, all plugins
+  support the current FOCA minor version only (#136, #137, #148, #149).
 
 ## 0.2.0
 

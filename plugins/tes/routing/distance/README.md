@@ -19,7 +19,7 @@ successor of proTES's distance-based task distribution.
 | Maturity | experimental |
 | Data transfers | none by default; with `provider: dbip`, db-ip.com and Nominatim; with `measure_input_bytes`, `HEAD` requests to the servers of inputs (see [Data transfers](#data-transfers)) |
 | Data stored | none by default; with `provider: dbip`, located addresses and daily lookup counts per caller, by hashes (see [Data stored](#data-stored)) |
-| FOCA | 0.19, 0.20, 0.21, 0.22, 0.23, 0.24 (`>=0.19.0,<0.25`) |
+| FOCA | 0.24 (`>=0.24.0,<0.25`) |
 
 ## What it does
 
@@ -161,14 +161,11 @@ the step's deadline:
   ends by the deadline of the task that started it, so a later task with
   more time may get no size from it;
 - the guarded client resolves the host of each request once more, in a
-  thread of FOCA's. FOCA 0.24.0 bounds these threads (a shared pool per
-  process, [foca#858](https://github.com/elixir-cloud-aai/foca/pull/858));
-  with FOCA 0.19 to 0.23, nothing bounds them and they can outlive the
-  request ([foca#855](https://github.com/elixir-cloud-aai/foca/issues/855)).
-  As the plugin asks only for hosts its own bounded resolver has just
-  resolved, the system usually answers from its cache. With FOCA 0.19 to
-  0.23, a name server that answers the plugin's lookup but hangs on
-  FOCA's can still hold such threads, beyond `measure_threads`.
+  thread of FOCA's. FOCA bounds these threads (a shared pool per process,
+  [foca#858](https://github.com/elixir-cloud-aai/foca/pull/858), from FOCA
+  0.24.0 on, which the plugin requires). As the plugin asks only for hosts
+  its own bounded resolver has just resolved, the system usually answers
+  from its cache.
 
 The measurement never changes the order and never fails routing. It is
 off by default, so that gateways send no requests to the servers of

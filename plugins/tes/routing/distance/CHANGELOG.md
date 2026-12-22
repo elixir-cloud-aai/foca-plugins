@@ -12,7 +12,8 @@ in the docs).
 The plugin can now record the bytes of each routed task's inputs per
 location (opt-in, `measure_input_bytes`, off by default), so that data
 locality can be measured; with the default settings it routes as 0.2.0
-did. It also installs alongside FOCA 0.24.
+did. It now requires FOCA 0.24 and no longer installs alongside FOCA
+0.19 to 0.23 (use 0.2.0 there).
 
 ### Features
 
@@ -34,16 +35,17 @@ did. It also installs alongside FOCA 0.24.
 - Warn that `measure_input_bytes` sends `HEAD` requests to URLs that
   clients choose with the gateway's address, and returns the sizes to the
   task's owner (#146, #147).
-- Note that FOCA 0.24.0 bounds its resolver threads; only FOCA 0.19 to
-  0.23 don't (#146, #147).
+- Note that FOCA 0.24.0 bounds its resolver threads (#146, #147,
+  #148, #149).
 - Add a limit for pipelines with `tes.data.placement`, where the plugin
   sees logical URLs (#146, #147).
 - Link the changelog by absolute URL in the README (#146, #147).
 
 ### Maintenance
 
-- Support FOCA 0.24 (`foca>=0.19.0,<0.25`), tested against FOCA 0.24.0
-  (#136, #137).
+- Require FOCA 0.24 (`foca>=0.24.0,<0.25`), tested against FOCA 0.24.0
+  and FOCA's `dev` branch: from release train 0.5.0 on, all plugins
+  support the current FOCA minor version only (#136, #137, #148, #149).
 
 ## 0.2.0
 

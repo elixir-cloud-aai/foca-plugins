@@ -14,7 +14,7 @@ TES tasks by the estimated carbon emissions of their requested cores and
 memory, from grid carbon intensity (static per zone, or live from Wattnet
 as an opt-in), PUE and power draw, and records the estimates for the
 backend ranked first and for the default backend, so that savings can be
-estimated without a second run.
+estimated without a second run. It requires FOCA 0.24.
 
 ### Features
 
@@ -32,3 +32,9 @@ estimated without a second run.
   `max_age` and then the static values as the fallback; record each
   intensity used (also static ones), its source and its time (#127,
   #129).
+
+### Maintenance
+
+- Require FOCA 0.24 (`foca>=0.24.0,<0.25`), tested against FOCA 0.24.0
+  and FOCA's `dev` branch: from release train 0.5.0 on, all plugins
+  support the current FOCA minor version only (#136, #137, #148, #149).

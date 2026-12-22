@@ -143,28 +143,27 @@ page](https://foca.readthedocs.io/en/latest/plugins/#testing-plugins).
 ## Compatibility
 
 CI tests each plugin with the lowest and highest Python versions that FOCA
-supports and the default one (3.11, 3.13, 3.15), and with the lowest
-supported FOCA version, 0.19.0, the first release with the plugin store
-(`ctx.store`; the lower bound of the plugins, `foca>=0.19.0`, except those
-that need a later release, such as `tes.data.placement`, which needs
-FOCA 0.24.0; 0.18.0, the first release with the plugin API, is no longer
-supported), the later FOCA releases up to the newest, 0.20.0, 0.21.0,
-0.22.0, 0.23.0 and 0.24.0 (the upper bounds are `<0.25`), and FOCA's `dev`
-branch, from Git, so that changes of the plugin API show before FOCA
-releases them. The development environment has the newest FOCA release
-(`uv.lock`), or FOCA's `dev` branch while a plugin needs features that
-FOCA hasn't released yet (`[tool.uv.sources]` in the root
-`pyproject.toml`, locked to a commit).
+supports and the default one (3.11, 3.13, 3.15). All plugins, the
+template and the meta distribution support one FOCA minor version at a
+time, the current one: `foca>=0.24.0,<0.25`. CI tests each plugin with
+that minor's first release, 0.24.0, and with FOCA's `dev` branch, from
+Git, so that changes of the plugin API show before FOCA releases them. A
+new FOCA minor version raises both bounds of all of them in one release
+(see [New FOCA versions](releasing.md#new-foca-versions)); older FOCA
+versions are served by older plugin releases. The development environment
+has the newest FOCA release (`uv.lock`), or FOCA's `dev` branch while a
+plugin needs features that FOCA hasn't released yet (`[tool.uv.sources]`
+in the root `pyproject.toml`, locked to a commit).
 
-CI skips the checks of the FOCA releases that a plugin's `foca`
-requirement excludes (`python -m scripts.packages foca`, step "Check FOCA
+CI skips the checks of the FOCA release if a plugin's `foca` requirement
+excludes it (`python -m scripts.packages foca`, step "Check FOCA
 version"); every plugin is tested with FOCA's `dev` branch. A plugin that
 needs an unreleased feature of FOCA requires
 `foca>=<next patch version>.dev0` (e.g., `foca>=0.24.1.dev0,<0.25`), so
-that CI tests it with FOCA's `dev` branch and the releases above that
-version, and reports its coverage from the `dev` entry. Such a
-plugin can't be released before FOCA releases the feature: then raise its
-lower bound to that release, and remove the Git source.
+that CI tests it with FOCA's `dev` branch only, and reports its coverage
+from the `dev` entry. Such a plugin can't be released before FOCA
+releases the feature: then raise its lower bound to that release, and
+remove the Git source.
 
 ## Changes and releases
 
