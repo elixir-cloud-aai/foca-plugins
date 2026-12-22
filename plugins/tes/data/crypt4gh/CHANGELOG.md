@@ -30,6 +30,8 @@ base image; it changes nothing else.
 
 - Update the base image of the decryption image
   (`python:3.13-slim-trixie`, new digest) (#102).
+- Run the end-to-end test on proTES 0.10.0 with FOCA 0.24.0 installed over
+  its FOCA 0.23, until a proTES release is on FOCA 0.24 (#148, #149).
 
 ## 0.1.1
 

@@ -339,7 +339,8 @@ plugins/tes/data/crypt4gh/image/smoke.sh crypt4gh-decrypt:dev
 
 [`e2e/check.sh`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/data/crypt4gh/e2e/check.sh) runs the plugin end to end, as CI does (job
 `e2e`): proTES (a release image, with the plugin's wheel built from the
-checkout) sends tasks to Funnel, a real TES backend, in Docker Compose
+checkout; for now proTES 0.10.0 with FOCA 0.24.0 installed over its FOCA
+0.23, see `e2e/Dockerfile.protes`) sends tasks to Funnel, a real TES backend, in Docker Compose
 ([`e2e/compose.yaml`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/data/crypt4gh/e2e/compose.yaml); the versions are pinned in
 `e2e/Dockerfile.protes` and `e2e/Dockerfile.funnel`). Their inputs, a Crypt4GH
 file and a secret key made in the test with the decryption image (also built
