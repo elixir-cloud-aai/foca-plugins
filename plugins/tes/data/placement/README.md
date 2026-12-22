@@ -47,7 +47,10 @@ logical URL maps to the same path below each Node's prefix:
    it is a prefix's root with a query or fragment. Prefixes match with
    lowercase scheme and host, with percent-encoded letters, digits, `-`,
    `.`, `_` and `~` of the authority (host and port) decoded, and without
-   the default port of HTTP(S).
+   the default port of HTTP(S). Rejection messages show a URL without
+   user information, and cut before its first `?`, `#`, `%`, backslash or
+   whitespace (scheme, host, port and the path up to there), as FOCA
+   keeps them in failure records: a presigned URL's signature isn't kept.
 2. Rejects the task (`422`) if an **output is in the logical work dir**
    but no Node's storage: it would be written where the index can't find
    it (writing outputs to the executing Node's storage is
@@ -272,4 +275,4 @@ pip install foca-plugin-tes-data-placement
 
 ## Changelog
 
-See [`CHANGELOG.md`](CHANGELOG.md).
+See [`CHANGELOG.md`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/data/placement/CHANGELOG.md).

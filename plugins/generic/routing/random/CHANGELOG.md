@@ -12,6 +12,11 @@ in the docs).
 Support for FOCA 0.24: the plugin now installs alongside FOCA 0.19 to
 0.24; it changes nothing else.
 
+### Documentation
+
+- Link the changelog by absolute URL in the README, so that the link
+  works on PyPI (#146, #147).
+
 ### Maintenance
 
 - Support FOCA 0.24 (`foca>=0.19.0,<0.25`), tested against FOCA 0.24.0

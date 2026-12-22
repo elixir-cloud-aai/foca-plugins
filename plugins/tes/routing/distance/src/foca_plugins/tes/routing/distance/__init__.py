@@ -28,7 +28,9 @@ As an opt-in (`measure_input_bytes`), the plugin also records the bytes of
 the inputs of each task it routes, in total and near each candidate, so
 that the data transfers it avoids can be measured: sizes come from `HEAD`
 requests (cf. :py:mod:`.sizes`), bounded in time and threads like name
-resolution; they make routing take up to `measure_timeout` longer.
+resolution; they make routing take up to `measure_timeout` longer. The
+requests go to URLs that clients choose, from the gateway's network
+position, and the sizes come back to the task's owner in annotations.
 
 The plugin API is documented in FOCA's `docs/plugins.md`
 (https://foca.readthedocs.io/en/latest/plugins/).
@@ -150,6 +152,10 @@ class DistanceConfig(BaseModel):
         measure_input_bytes: Whether to record the bytes of the inputs of
             the tasks the plugin routes (sizes from `HEAD` requests to the
             servers of `http(s)` inputs), in total and near each candidate.
+            The requests go to URLs that clients choose, from the gateway's
+            address, and the sizes come back to the task's owner: turn it
+            on only if no server reachable from the gateway trusts its
+            address more than the client's (see the README).
         measure_timeout: Seconds to ask for the sizes of a task's inputs,
             in total (requests run in parallel), and never more than half of
             the time left in the step.
@@ -575,7 +581,8 @@ class Distance(Plugin[DistanceConfig, EmptyModel]):
             # only hosts that the plugin's bounded resolver resolved to a
             # public address: FOCA's client then resolves them quickly
             # (cached by the system), not in threads that nothing bounds
-            # (https://github.com/elixir-cloud-aai/foca/issues/855)
+            # with FOCA 0.19 to 0.23 (bounded from FOCA 0.24.0,
+            # https://github.com/elixir-cloud-aai/foca/issues/855)
             measured = [
                 url
                 for url in urls[: settings.measure_max_inputs]

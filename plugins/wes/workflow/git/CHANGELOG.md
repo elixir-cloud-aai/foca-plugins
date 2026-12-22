@@ -14,6 +14,11 @@ docs).
 - Add the plugin `wes.workflow.git`: run WES workflows from public Git
   repositories of GitHub, GitLab and Bitbucket (#88, #91).
 
+### Documentation
+
+- Link the changelog by absolute URL in the README, so that the link
+  works on PyPI (#146, #147).
+
 ### Maintenance
 
 - Support FOCA 0.24 (`foca>=0.22.1.dev0,<0.25`), tested against FOCA 0.24.0

@@ -40,6 +40,7 @@ from foca_plugins.tes.data.placement import (
     PlacementConfig,
     PlacementParams,
 )
+from foca_plugins.tes.data.placement.index import UNSAFE_MESSAGE
 
 PLUGIN_ID = "tes.data.placement"
 CONFIG: dict[str, Any] = {
@@ -457,6 +458,12 @@ def test_unsafe_logical_inputs_are_rejected(url: str) -> None:
     with pytest.raises(PipelineRejected, match="Input URL") as info:
         h.run_forward(fi(), make_inbound(make_task([url])), ALICE)
     assert info.value.code == 400
+    assert str(info.value).endswith(UNSAFE_MESSAGE)
+    assert UNSAFE_MESSAGE == (
+        "paths in the logical work dir or at a Node's storage must not have"
+        " dot segments, backslashes, percent-encoding ('%'), '?', '#' or"
+        " whitespace"
+    )
 
 
 @pytest.mark.parametrize(
@@ -480,6 +487,75 @@ def test_unsafe_inputs_at_nodes_are_rejected() -> None:
     with pytest.raises(PipelineRejected, match="Input URL") as info:
         h.run_forward(fi(), make_inbound(make_task(["s3://fi-work/../x"])), ALICE)
     assert info.value.code == 400
+
+
+@pytest.mark.parametrize(
+    ("inputs", "outputs", "shown", "default_node"),
+    [
+        (
+            ["s3://work/a?X-Amz-Signature=SECRET"],
+            [],
+            "Input URL 's3://work/a':",
+            "cz",
+        ),
+        (
+            ["s3://fi-work/../x?X-Amz-Signature=SECRET"],
+            [],
+            "Input URL 's3://fi-work/../x':",
+            "cz",
+        ),
+        (
+            [],
+            ["s3://fi-work/x?X-Amz-Signature=SECRET"],
+            "Output URL 's3://fi-work/x':",
+            "cz",
+        ),
+        (
+            [],
+            ["s3://work/x#SECRET"],
+            "Output URL 's3://work/x':",
+            "cz",
+        ),
+        (
+            ["s3://work/a%3FX-Amz-Signature%3DSECRET"],
+            [],
+            "Input URL 's3://work/a':",
+            "cz",
+        ),
+        (
+            ["s3://work/a\tSECRET"],
+            [],
+            "Input URL 's3://work/a':",
+            "cz",
+        ),
+        (
+            ["s3://work/x"],
+            [],
+            "Input URL 's3://work/x' is in the logical work dir, but its"
+            " location is unknown",
+            None,
+        ),
+    ],
+)
+def test_rejections_show_no_queries(
+    inputs: list[str], outputs: list[str], shown: str, default_node: str | None
+) -> None:
+    """Rejection messages show URLs without query, fragment or user info.
+
+    Failure records keep the message, so a presigned URL's signature must
+    not end up there (regression test, foca-plugins#146).
+
+    Args:
+        inputs: Input URLs.
+        outputs: Output URLs.
+        shown: Start of the expected message.
+        default_node: Default Node.
+    """
+    h = harness(default_node=default_node)
+    with pytest.raises(PipelineRejected) as info:
+        h.run_forward(fi(), make_inbound(make_task(inputs, outputs)), ALICE)
+    assert shown in str(info.value)
+    assert "SECRET" not in str(info.value)
 
 
 def test_typed_directory_outputs_cover_their_files() -> None:

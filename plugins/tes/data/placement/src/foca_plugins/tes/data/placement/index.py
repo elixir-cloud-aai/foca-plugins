@@ -329,13 +329,39 @@ def _below(normal: str, prefix: str) -> str | None:
     return path
 
 
+def redact(url: str) -> str:
+    """Shorten a URL to what a message may show.
+
+    Rejection messages end up in failure records, so they must not hold
+    credentials, for example the signature in a presigned URL's query.
+
+    Args:
+        url: URL from a client.
+
+    Returns:
+        The URL without user information, and cut before its first `?`,
+        `#`, `%`, backslash or whitespace (a query, a fragment, or one
+        that is percent-encoded or follows whitespace): scheme, host,
+        port and the path up to there.
+    """
+    scheme, separator, rest = url.partition("://")
+    if separator:
+        authority, slash, path = rest.partition("/")
+        url = f"{scheme}://{authority.rpartition('@')[2]}{slash}{path}"
+    return _REDACTED.split(url, maxsplit=1)[0]
+
+
+_REDACTED = re.compile(r"[?#%\\\s]")
+"""Characters of a URL from which messages leave it out."""
+
+
 class InvalidUrl(ValueError):
     """A URL can't be mapped safely (e.g., it has dot segments)."""
 
 
 UNSAFE_MESSAGE = (
-    "paths in the work dir must not have dot segments, backslashes, '?',"
-    " '#', whitespace or double percent-encoding"
+    "paths in the logical work dir or at a Node's storage must not have dot"
+    " segments, backslashes, percent-encoding ('%'), '?', '#' or whitespace"
 )
 """Message of `InvalidUrl` for unsafe paths."""
 
@@ -732,7 +758,7 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
                 if path is None:
                     self.storage.locate(item["url"])  # unsafe paths at Nodes
             except InvalidUrl as exc:
-                raise Rejected(f"Input URL {item['url']!r}: {exc}") from exc
+                raise Rejected(f"Input URL {redact(item['url'])!r}: {exc}") from exc
             if path is not None:
                 logical.append((item, path))
         written = self._written(outbound.payload)
@@ -760,7 +786,7 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
                 node = self.settings.default_node
                 if node is None:
                     raise Rejected(
-                        f"Input URL {item['url']!r} is in the logical work dir,"
+                        f"Input URL {redact(item['url'])!r} is in the logical work dir,"
                         " but its location is unknown",
                         status=422,
                     )
@@ -871,10 +897,10 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
                 located = self.storage.locate(url)
                 logical = self.storage.relative(url) if located is None else None
             except InvalidUrl as exc:
-                raise Rejected(f"Output URL {url!r}: {exc}") from exc
+                raise Rejected(f"Output URL {redact(url)!r}: {exc}") from exc
             if logical is not None:
                 raise Rejected(
-                    f"Output URL {url!r} is in the logical work dir; outputs"
+                    f"Output URL {redact(url)!r} is in the logical work dir; outputs"
                     " must be written to a Node's storage",
                     status=422,
                 )

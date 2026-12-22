@@ -197,8 +197,8 @@ cosign verify "${image}" \
 gh attestation verify "oci://${image}" --repo elixir-cloud-aai/foca-plugins
 ```
 
-The image is built from [`image/Dockerfile`](image/Dockerfile) (Python 3.13,
-`crypt4gh` from [`image/requirements.txt`](image/requirements.txt), pinned
+The image is built from [`image/Dockerfile`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/data/crypt4gh/image/Dockerfile) (Python 3.13,
+`crypt4gh` from [`image/requirements.txt`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/data/crypt4gh/image/requirements.txt), pinned
 with hashes, without pip, `linux/amd64`), with the plugin's directory as
 the build context. To build it yourself (e.g., for a registry that your TES backends
 can pull from, if they can't pull from Docker Hub), from the repository
@@ -210,7 +210,7 @@ docker build -f plugins/tes/data/crypt4gh/image/Dockerfile \
 ```
 
 CI builds the image for every pull request, runs
-[`image/smoke.sh`](image/smoke.sh) on it and scans it. The image runs as
+[`image/smoke.sh`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/data/crypt4gh/image/smoke.sh) on it and scans it. The image runs as
 root, as some TES implementations (e.g., Funnel with host directories)
 make the task's volumes writable for root only.
 
@@ -337,10 +337,10 @@ plugins/tes/data/crypt4gh/image/smoke.sh crypt4gh-decrypt:dev
 
 ### End-to-end test
 
-[`e2e/check.sh`](e2e/check.sh) runs the plugin end to end, as CI does (job
+[`e2e/check.sh`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/data/crypt4gh/e2e/check.sh) runs the plugin end to end, as CI does (job
 `e2e`): proTES (a release image, with the plugin's wheel built from the
 checkout) sends tasks to Funnel, a real TES backend, in Docker Compose
-([`e2e/compose.yaml`](e2e/compose.yaml); the versions are pinned in
+([`e2e/compose.yaml`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/data/crypt4gh/e2e/compose.yaml); the versions are pinned in
 `e2e/Dockerfile.protes` and `e2e/Dockerfile.funnel`). Their inputs, a Crypt4GH
 file and a secret key made in the test with the decryption image (also built
 from the checkout), are served over HTTP, and Funnel downloads them as from
@@ -374,4 +374,4 @@ ends; see "Contributing" in the docs for its settings.
 
 ## Changelog
 
-See [`CHANGELOG.md`](CHANGELOG.md).
+See [`CHANGELOG.md`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/data/crypt4gh/CHANGELOG.md).

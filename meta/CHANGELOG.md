@@ -49,7 +49,9 @@ Breaking changes). `tes.cache.tasks` is not part of this train. Pins:
 - Support FOCA 0.24 in the meta distribution (`foca>=0.19.0,<0.25`),
   tested against FOCA 0.24.0 (#136, #137).
 - Pin the plugins' versions for FOCA 0.24: `generic.routing.random` 0.2.1
-  and `tes.data.crypt4gh` 0.1.2 (#136, #137).
+  and `tes.data.crypt4gh` 0.1.2, whose decryption image has an updated
+  base image (`python:3.13-slim-trixie`, new digest) (#102, #136, #137,
+  #146, #147).
 
 ## 0.4.0
 

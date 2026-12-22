@@ -135,6 +135,15 @@ Limits:
   URLs can hold credentials (e.g., presigned query strings), so they are
   not kept.
 - `local_distance_km` is used only with `measure_input_bytes`.
+- With [`tes.data.placement`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/data/placement/README.md)
+  in the same pipeline, the plugin sees the inputs' logical URLs, as
+  placement rewrites them to the Node that holds them only when the task
+  is forwarded, after routing. Locations and sizes are then those of the
+  logical prefix's host, not of the Node: if the logical prefix equals a
+  Node's `https` prefix, `local_input_bytes` credits data held at other
+  Nodes to that host. Don't combine `measure_input_bytes` with placement
+  until routing uses placement's index
+  ([foca-plugins#116](https://github.com/elixir-cloud-aai/foca-plugins/issues/116)).
 
 The URLs come from clients, so, as for name resolution, slow or hostile
 servers must not tie up the gateway. The measurement makes routing of
@@ -152,16 +161,28 @@ the step's deadline:
   ends by the deadline of the task that started it, so a later task with
   more time may get no size from it;
 - the guarded client resolves the host of each request once more, in a
-  thread of FOCA's that nothing bounds and that can outlive the request
-  ([foca#855](https://github.com/elixir-cloud-aai/foca/issues/855)). As
-  the plugin asks only for hosts its own bounded resolver has just
-  resolved, the system usually answers from its cache. A name server that
-  answers the plugin's lookup but hangs on FOCA's can still hold such
-  threads, beyond `measure_threads`, until FOCA bounds them.
+  thread of FOCA's. FOCA 0.24.0 bounds these threads (a shared pool per
+  process, [foca#858](https://github.com/elixir-cloud-aai/foca/pull/858));
+  with FOCA 0.19 to 0.23, nothing bounds them and they can outlive the
+  request ([foca#855](https://github.com/elixir-cloud-aai/foca/issues/855)).
+  As the plugin asks only for hosts its own bounded resolver has just
+  resolved, the system usually answers from its cache. With FOCA 0.19 to
+  0.23, a name server that answers the plugin's lookup but hangs on
+  FOCA's can still hold such threads, beyond `measure_threads`.
 
 The measurement never changes the order and never fails routing. It is
 off by default, so that gateways send no requests to the servers of
 inputs unless the operator decides to.
+
+**Warning: requests on the client's behalf.** The `HEAD` requests go to
+URLs that clients choose, from the gateway's network position and with its
+IP address, and the sizes come back to the task's owner in the step's
+annotations (`input_bytes` and the others). So a client can learn whether
+an object exists and how big it is at servers that trust the gateway's
+address but not the client's (for example, an IP allow list of a public host):
+the guard against private addresses doesn't cover them. Turn
+`measure_input_bytes` on only if no server reachable from the gateway
+grants it such access.
 
 ### Cache and limits
 
@@ -391,4 +412,4 @@ development dependency) and need no network.
 
 ## Changelog
 
-See [`CHANGELOG.md`](CHANGELOG.md).
+See [`CHANGELOG.md`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/routing/distance/CHANGELOG.md).

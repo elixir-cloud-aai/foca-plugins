@@ -31,6 +31,14 @@ did. It also installs alongside FOCA 0.24.
 
 - Link `generic.routing.random` by absolute URL in the README, so that the
   link works on PyPI (#136, #137).
+- Warn that `measure_input_bytes` sends `HEAD` requests to URLs that
+  clients choose with the gateway's address, and returns the sizes to the
+  task's owner (#146, #147).
+- Note that FOCA 0.24.0 bounds its resolver threads; only FOCA 0.19 to
+  0.23 don't (#146, #147).
+- Add a limit for pipelines with `tes.data.placement`, where the plugin
+  sees logical URLs (#146, #147).
+- Link the changelog by absolute URL in the README (#146, #147).
 
 ### Maintenance
 
