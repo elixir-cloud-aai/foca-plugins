@@ -148,9 +148,10 @@ is published: the plugins (`plugins/`) and the meta distribution (`meta/`).
 The repository is cited with the metadata in
 [`CITATION.cff`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/CITATION.cff)
 ([Citation File Format](https://citation-file-format.github.io/)), which
-GitHub ("Cite this repository") uses. It has no version, as each
-distribution has its own. Its authors follow the [citation metadata rule of
-the contributing
+GitHub ("Cite this repository") uses. Its version and release date are
+those of the release train, the meta distribution `foca-plugins` (each
+distribution has its own version; see [Releasing](../releasing.md)). Its
+authors follow the [citation metadata rule of the contributing
 guide](https://github.com/elixir-cloud-aai/.github/blob/main/CONTRIBUTING.md#citation-metadata).
 CI validates the file (`cffconvert --validate`).
 
