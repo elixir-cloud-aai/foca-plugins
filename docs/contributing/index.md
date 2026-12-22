@@ -40,7 +40,13 @@ the tests of the plugins that a pull request affects: changes of a plugin's
 directory affect that plugin; those of the meta distribution and of shared
 files (the root `pyproject.toml`, `uv.lock`, workflows, scripts, rules)
 affect all plugins; those of the docs affect none. The gate `CI passed` is
-the only required check.
+the only required check. CI runs when a pull request is opened, reopened or
+gets new commits, not when its title, description or base branch is
+edited (`PR title (renamed)` checks a renamed title, but not as a required
+check). After a change of the base branch, or after fixing a title that
+failed the job `PR title` of CI, push a commit or close and reopen the
+pull request. A run superseded by a newer run for the same commit fails
+its gate, until the newer run reports: the newest `CI passed` counts.
 
 When you change dependencies, run `uv lock` (or `uv sync`) and commit
 `uv.lock`; CI fails if it is not up to date. Project-specific rules are in
@@ -67,7 +73,9 @@ twine, the release workflow's other tool, is locked in `uv.lock`
 `tes.data.crypt4gh` changes what a TES backend runs, so it also has an
 end-to-end test against a real backend
 (`plugins/tes/data/crypt4gh/e2e/check.sh`, see the plugin's README):
-proTES, from a release image with the plugin of the checkout installed,
+proTES, from a release image with the plugin of the checkout installed
+(for now with a newer FOCA installed over the image's, see
+`plugins/tes/data/crypt4gh/e2e/Dockerfile.protes`),
 sends tasks with Crypt4GH inputs, served over HTTP, to Funnel, which runs
 their executors as containers through the Docker socket of the host, in
 Docker Compose. CI runs it in the job `e2e` ("End-to-end test") whenever the

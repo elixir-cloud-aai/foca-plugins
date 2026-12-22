@@ -34,8 +34,8 @@ published yet, and **Re-run all jobs** builds and scans a new digest
   Versioning](https://semver.org/) as well, like the shared package version
   of [cloud-components](https://github.com/elixir-cloud-aai/cloud-components).
   Each release is a release train: its extras pin plugin versions exactly,
-  and its `foca` requirement declares the FOCA versions that the train was
-  tested with. Its version follows from the changes of the pins since the
+  and its `foca` requirement declares the FOCA minor version that the train
+  was tested with. Its version follows from the changes of the pins since the
   previous train:
     - **major:** a pinned plugin gets a major version bump, or a plugin is
       removed from the train;
@@ -208,27 +208,27 @@ Docker Hub secrets, before pushing a test tag in a fork.
 
 ## New FOCA versions
 
-Each plugin declares the FOCA versions that it supports (`foca>=X,<Y` in
-its `pyproject.toml`), and so does the meta distribution. When FOCA
-releases a new minor version (Dependabot proposes it for `uv.lock`):
+From 0.5.0 on, the plugins support one FOCA minor version at a time, the
+current one: every plugin, the template `generic.example.noop` (new
+plugins start from it) and the meta distribution require
+`foca>=<minor>.0,<next minor>` (now `foca>=0.24.0,<0.25`), released or
+not, and CI tests that minor's first release and FOCA's `dev` branch.
+Older FOCA versions keep the plugin releases and trains that supported
+them (up to 0.4.0: FOCA 0.19 to 0.23). When FOCA releases a new
+minor version (Dependabot proposes it for `uv.lock`), in one pull request:
 
-1. Add it to the test matrix (`ci.yml`, job `test`) as the newest
-   release: to the list `foca`, and as an `include` entry with its
-   `foca-spec` (e.g., `foca==0.20.0`), without which the job installs no
-   FOCA. Fix what fails.
-2. Raise the upper bounds of the plugins that pass, of the template
-   `generic.example.noop` (new plugins start from it) and of the meta
-   distribution.
-3. Old FOCA versions are dropped for all plugins at once, as the matrix
-   tests every plugin with every FOCA version that it allows: raise the
-   lower bounds of the plugins (those that need a later FOCA release, such
-   as `tes.data.placement`, keep their higher ones) and of the meta
-   distribution, remove the old versions from
-   the matrix and move `coverage: true` to the new lowest entry.
-4. Release the plugins whose range changed (a patch release if the range
-   only widened; dropped FOCA versions are a breaking change), then a
-   release train that pins them, versioned as in [Versions](#versions)
-   (adding FOCA versions counts as minor, dropping them as major).
+1. Replace the release in the test matrix (`ci.yml`, job `test`): in the
+   list `foca`, in its `include` entry (`foca-spec`, for example
+   `foca==0.25.0`, without which the job installs no FOCA; the entry keeps
+   `coverage: true`) and in the step "Check FOCA version". Fix what fails.
+2. Raise both bounds of every plugin, of the template and of the meta
+   distribution to the new minor (for example `foca>=0.25.0,<0.26`), and
+   re-lock (`uv lock`).
+3. Release every released plugin (unreleased ones and the template only
+   get the new bounds; dropped FOCA versions are a breaking change: a
+   major bump, the minor one before 1.0.0), then a release train that
+   pins them, versioned as in [Versions](#versions) (dropping FOCA versions
+   counts as major).
 
 ## What the workflow does
 

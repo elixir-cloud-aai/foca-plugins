@@ -7,20 +7,23 @@ Features, Security, Fixes, Documentation, Maintenance; empty ones left
 out), each entry with its issue and pull request numbers (see "Releasing"
 in the docs).
 
-## 0.2.1
+## 0.3.0
 
-Support for FOCA 0.24: the plugin now installs alongside FOCA 0.19 to
-0.24; it changes nothing else.
+Moves to FOCA 0.24: the plugin now requires FOCA 0.24 and no longer
+installs alongside FOCA 0.19 to 0.23 (use 0.2.0 there); it changes
+nothing else.
+
+### Breaking changes
+
+- Require FOCA 0.24 (`foca>=0.24.0,<0.25`): FOCA 0.19 to 0.23 are no
+  longer supported (use 0.2.0 there). From release train 0.5.0 on, all
+  plugins support the current FOCA minor version only; tested against
+  FOCA 0.24.0 and FOCA's `dev` branch (#136, #137, #148, #149).
 
 ### Documentation
 
 - Link the changelog by absolute URL in the README, so that the link
   works on PyPI (#146, #147).
-
-### Maintenance
-
-- Support FOCA 0.24 (`foca>=0.19.0,<0.25`), tested against FOCA 0.24.0
-  (#136, #137).
 
 ## 0.2.0
 

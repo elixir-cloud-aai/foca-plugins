@@ -1,0 +1,39 @@
+# The title check of `ci.yml` (job `title`) for pull requests whose title is
+# renamed: `ci.yml` doesn't run on edits of a pull request, so that editing
+# its description or title starts no new test run. Conventional Commits, at
+# most 50 characters (shared action of elixir-cloud-aai/.github, pinned to
+# the commit of a release, as in `ci.yml`). Only for renames (not for edits
+# of the description or the base branch); not when Dependabot renames its
+# own pull requests, whose titles can't be configured to pass. Not a
+# required check: a failure shows on the pull request
+
+name: PR title
+on:
+  pull_request:
+    types: [edited]
+    branches: [dev]
+
+permissions: {}
+
+# Only the newest rename counts; other edits (e.g. of the description, also
+# by bots) get a group of their own per run, so that they never cancel the
+# check of a rename
+concurrency:
+  group: >-
+    ${{ github.workflow }}-${{
+      github.event.changes.title && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  title:
+    name: PR title (renamed)
+    if: >-
+      github.event.changes.title && !(
+        github.event.pull_request.user.login == 'dependabot[bot]' &&
+        github.event.sender.login == 'dependabot[bot]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Check PR title
+        uses: elixir-cloud-aai/.github/actions/pr-title@dcd7fa1486ed33b3d7f680d00510de71bfbfb82e # v1.3.0

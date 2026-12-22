@@ -29,9 +29,9 @@ classifiers = [
     "Natural Language :: English",
     "Programming Language :: Python :: 3",
 ]
-# The FOCA versions that the train was tested with; set in the release pull
-# request
-dependencies = ["foca>=0.19.0,<0.25"]
+# The FOCA minor that the train was tested with (one at a time, as for the
+# plugins); set in the release pull request
+dependencies = ["foca>=0.24.0,<0.25"]
 
 # Extras per group (`<group>`) and subgroup (`<group>-<subgroup>`), plus
 # `all` (stable plugins only) and `experimental` (experimental ones). Each
@@ -44,20 +44,20 @@ dependencies = ["foca>=0.19.0,<0.25"]
 [project.optional-dependencies]
 generic = [
     "foca-plugin-generic-routing-carbon==0.1.0",
-    "foca-plugin-generic-routing-random==0.2.1",
+    "foca-plugin-generic-routing-random==0.3.0",
 ]
 generic-routing = [
     "foca-plugin-generic-routing-carbon==0.1.0",
-    "foca-plugin-generic-routing-random==0.2.1",
+    "foca-plugin-generic-routing-random==0.3.0",
 ]
 tes = [
-    "foca-plugin-tes-data-crypt4gh==0.1.2",
+    "foca-plugin-tes-data-crypt4gh==0.2.0",
     "foca-plugin-tes-data-placement==0.1.0",
     "foca-plugin-tes-routing-carbon==0.1.0",
     "foca-plugin-tes-routing-distance==0.3.0",
 ]
 tes-data = [
-    "foca-plugin-tes-data-crypt4gh==0.1.2",
+    "foca-plugin-tes-data-crypt4gh==0.2.0",
     "foca-plugin-tes-data-placement==0.1.0",
 ]
 tes-routing = [
@@ -68,8 +68,8 @@ wes = []
 all = []
 experimental = [
     "foca-plugin-generic-routing-carbon==0.1.0",
-    "foca-plugin-generic-routing-random==0.2.1",
-    "foca-plugin-tes-data-crypt4gh==0.1.2",
+    "foca-plugin-generic-routing-random==0.3.0",
+    "foca-plugin-tes-data-crypt4gh==0.2.0",
     "foca-plugin-tes-data-placement==0.1.0",
     "foca-plugin-tes-routing-carbon==0.1.0",
     "foca-plugin-tes-routing-distance==0.3.0",

@@ -7,16 +7,18 @@
 # and of `tes.cache.tasks`' hash step.
 # The gate `passed` ("CI passed") is the only required check. No `paths:`
 # filters, so that the gate always reports; jobs are skipped with `if:`
-# instead (and the gate allows that skip). Runs also when a pull request is edited, so that
-# the title check follows the title; all jobs run then, as a run that
-# skipped the tests would report "CI passed" for the commit
+# instead (and the gate allows that skip). Not on edits of a pull request
+# (`edited`: title, description or base branch), which would test the same
+# commit again; `pr-title.yml` checks renamed titles. After a change of the
+# base branch, push a commit (or close and reopen the pull request) to run
+# CI against the new base
 
 name: CI
 on:
   push:
     branches: [dev]
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened]
     branches: [dev]
 
 permissions:
@@ -28,33 +30,26 @@ env:
   # version, as in `release.yml`)
   UV_VERSION: "0.12.13"
 
-# Cancel superseded runs of a pull request; runs for pushes get their own
-# group, so that queued runs for successive pushes are not dropped. Runs for
-# edits that leave the title unchanged (e.g. of the description, also by
-# bots) share a group of their own, so that they cancel each other but not
-# the run for the pull request's commit
+# Cancel superseded runs of a pull request (the newest run decides, see the
+# gate `passed`); runs for pushes get their own group, so that queued runs
+# for successive pushes are not dropped
 concurrency:
   group: >-
     ${{ github.workflow }}-${{
-      github.event_name == 'push' && github.sha ||
-      github.event.action == 'edited' && !github.event.changes.title &&
-        format('{0}-edited', github.ref) ||
-      github.ref }}
+      github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # Pull request titles become the commit messages on `dev` (squash merges):
   # Conventional Commits, at most 50 characters (shared action of
   # elixir-cloud-aai/.github, pinned to the commit of a release). Skipped on
-  # pushes and for Dependabot, whose titles can't be configured to pass,
-  # unless someone else edits the title
+  # pushes and for Dependabot, whose titles can't be configured to pass;
+  # `pr-title.yml` checks titles when they are renamed
   title:
     name: PR title
     if: >-
-      github.event_name == 'pull_request' && (
-        github.event.pull_request.user.login != 'dependabot[bot]' ||
-        github.event.changes.title &&
-        github.event.sender.login != 'dependabot[bot]')
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -148,14 +143,13 @@ jobs:
   # the lowest and highest versions that FOCA declares and tests (3.11 and
   # 3.15, its `requires-python` and classifiers), and the default (3.13, the
   # newest in its security phase), which reports coverage with the entry
-  # marked `coverage`; all gate, as in FOCA. FOCA: the lowest supported
-  # version (0.19.0, the first with the plugin store), the other releases
-  # up to the newest (0.20.0 to 0.24.0) and FOCA's `dev` branch, so
-  # that changes of the plugin API show before FOCA releases them (raise
-  # the lowest version with the plugins' lower bounds, also in the step
-  # `Check FOCA version`, and the newest with their upper bounds). Entries
-  # with a FOCA version that a plugin's `foca` requirement excludes skip the
-  # checks
+  # marked `coverage`; all gate, as in FOCA. FOCA: the plugins support one
+  # FOCA minor at a time (`foca>=0.24.0,<0.25`), so its first release,
+  # 0.24.0, and FOCA's `dev` branch, so that changes of the plugin API show
+  # before FOCA releases them (for the next minor, replace the release here
+  # and in the step `Check FOCA version` when the plugins' bounds are
+  # raised, see "New FOCA versions" in `docs/releasing.md`). Entries with a
+  # FOCA version that a plugin's `foca` requirement excludes skip the checks
   test:
     name: Test (${{ matrix.package.name }}, Python ${{ matrix.python-version }}, FOCA ${{ matrix.foca }})
     needs: changes
@@ -167,22 +161,12 @@ jobs:
       matrix:
         package: ${{ fromJSON(needs.changes.outputs.packages) }}
         python-version: ["3.11", "3.13", "3.15"]
-        foca: ["0.19.0", "0.20.0", "0.21.0", "0.22.0", "0.23.0", "0.24.0", dev]
+        foca: ["0.24.0", dev]
         include:
-          - foca: "0.19.0"
-            foca-spec: "foca==0.19.0"
-            # The entry that reports coverage (with the default Python)
-            coverage: true
-          - foca: "0.20.0"
-            foca-spec: "foca==0.20.0"
-          - foca: "0.21.0"
-            foca-spec: "foca==0.21.0"
-          - foca: "0.22.0"
-            foca-spec: "foca==0.22.0"
-          - foca: "0.23.0"
-            foca-spec: "foca==0.23.0"
           - foca: "0.24.0"
             foca-spec: "foca==0.24.0"
+            # The entry that reports coverage (with the default Python)
+            coverage: true
           - foca: dev
             foca-spec: "foca @ git+https://github.com/elixir-cloud-aai/foca@dev"
     env:
@@ -223,7 +207,7 @@ jobs:
         env:
           DEV: ${{ matrix.foca == 'dev' && '--dev' || '' }}
         run: |
-          python -m scripts.packages foca "${PACKAGE}" 0.19.0 ${DEV:+"${DEV}"} | tee -a "$GITHUB_OUTPUT"
+          python -m scripts.packages foca "${PACKAGE}" 0.24.0 ${DEV:+"${DEV}"} | tee -a "$GITHUB_OUTPUT"
       - name: Lint
         if: ${{ steps.foca.outputs.supported == 'true' }}
         run: |
@@ -444,7 +428,12 @@ jobs:
   # where that is intended: `test` if no plugin is affected (the matrix would
   # be empty), `e2e` if `tes.data.crypt4gh` isn't, `title` on pushes and for
   # Dependabot. Any other result (failure, cancelled, or an unintended skip)
-  # fails it. Add every new job to `needs`
+  # fails it. A run superseded by a newer run for the same commit
+  # (`concurrency`, e.g. after closing and reopening a pull request) fails
+  # here too, but only until the newer run reports: GitHub starts the newer
+  # run only once this one has completed, so its "CI passed" is the newest
+  # check run of that name on the commit, and the newest one counts. Add
+  # every new job to `needs`
   passed:
     name: CI passed
     runs-on: ubuntu-latest

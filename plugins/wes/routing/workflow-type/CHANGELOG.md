@@ -21,5 +21,6 @@ in the docs).
 
 ### Maintenance
 
-- Support FOCA 0.24 (`foca>=0.22.1.dev0,<0.25`), tested against FOCA 0.24.0
-  (#136, #137).
+- Require FOCA 0.24 (`foca>=0.24.0,<0.25`), tested against FOCA 0.24.0
+  and FOCA's `dev` branch: from release train 0.5.0 on, all plugins
+  support the current FOCA minor version only (#136, #137, #148, #149).

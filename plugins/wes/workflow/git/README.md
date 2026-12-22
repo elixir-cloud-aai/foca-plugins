@@ -20,7 +20,7 @@ that every WES backend can run it.
 | Maturity | experimental |
 | Data transfers | the hosts at `allowed_hosts` (for `github.com`, `codeload.github.com`): repository and ref (see [Data transfers](#data-transfers)) |
 | Data stored | none |
-| FOCA | 0.23 and 0.24, the releases with the WES run requests of the plugin API (`>=0.22.1.dev0,<0.25`; see [FOCA versions](#foca-versions)) |
+| FOCA | 0.24 (`>=0.24.0,<0.25`; see [FOCA versions](#foca-versions)) |
 
 ## What it does
 
@@ -150,14 +150,14 @@ would need credentials per client).
 ## FOCA versions
 
 The plugin needs the WES run requests of FOCA's plugin API
-(`foca.plugins.wes`, `Attachment`). FOCA releases them from 0.23.0 on, and
-CI tests the plugin with FOCA 0.23.0, 0.24.0 and FOCA's `dev` branch. The
-lower bound, `0.22.1.dev0`, dates from before that release, when they were
-on FOCA's `dev` branch only; before the plugin's first release, it becomes
-0.23.0, and the Git source of FOCA in the root `pyproject.toml`
-(`[tool.uv.sources]`) goes. Until then, the repository's development
-environment installs FOCA from `dev` (locked to a commit in `uv.lock`), and
-the dependency audit (pip-audit) skips FOCA, as it can't audit Git sources.
+(`foca.plugins.wes`, `Attachment`), which FOCA releases from 0.23.0
+on. Like all plugins of the repository, it supports the current FOCA minor
+version only (`foca>=0.24.0,<0.25`); CI tests it with FOCA 0.24.0 and FOCA's
+`dev` branch. The repository's development environment still installs
+FOCA from `dev` (the Git source in the root `pyproject.toml`,
+`[tool.uv.sources]`, locked to a commit in `uv.lock`), and the
+dependency audit (pip-audit) skips FOCA, as it can't audit Git sources;
+the Git source goes before the plugin's first release.
 
 ## Installation
 

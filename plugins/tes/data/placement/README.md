@@ -263,9 +263,9 @@ object may leave its Node).
 ## FOCA versions
 
 The plugin reads the plugin store's `max_ttl` (`ctx.store.max_ttl`), which
-FOCA adds in 0.24.0, so it needs FOCA 0.24.0 or later
-(`foca>=0.24.0,<0.25`); CI tests it with FOCA 0.24.0 and FOCA's `dev`
-branch.
+FOCA adds in 0.24.0. Like all plugins of the repository, it supports the
+current FOCA minor version only (`foca>=0.24.0,<0.25`); CI tests it with
+FOCA 0.24.0 and FOCA's `dev` branch.
 
 ## Installation
 

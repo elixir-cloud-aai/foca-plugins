@@ -580,9 +580,8 @@ class Distance(Plugin[DistanceConfig, EmptyModel]):
         if ctx.http is not None:
             # only hosts that the plugin's bounded resolver resolved to a
             # public address: FOCA's client then resolves them quickly
-            # (cached by the system), not in threads that nothing bounds
-            # with FOCA 0.19 to 0.23 (bounded from FOCA 0.24.0,
-            # https://github.com/elixir-cloud-aai/foca/issues/855)
+            # (cached by the system) in its bounded resolver threads
+            # (https://github.com/elixir-cloud-aai/foca/pull/858)
             measured = [
                 url
                 for url in urls[: settings.measure_max_inputs]
