@@ -15,9 +15,13 @@ on:
 
 permissions: {}
 
-# Only the newest rename counts
+# Only the newest rename counts; other edits (e.g. of the description, also
+# by bots) get a group of their own per run, so that they never cancel the
+# check of a rename
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: >-
+    ${{ github.workflow }}-${{
+      github.event.changes.title && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:

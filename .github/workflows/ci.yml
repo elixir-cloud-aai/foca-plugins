@@ -428,16 +428,17 @@ jobs:
   # where that is intended: `test` if no plugin is affected (the matrix would
   # be empty), `e2e` if `tes.data.crypt4gh` isn't, `title` on pushes and for
   # Dependabot. Any other result (failure, cancelled, or an unintended skip)
-  # fails it, except in a run of a pull request that was cancelled because a
-  # newer run of this workflow for the same head commit superseded it
-  # (`concurrency`): then the newer run decides, and this one passes with a
-  # notice instead of leaving a failed "CI passed" on the commit. A run
-  # cancelled by hand, or one with no newer run, still fails. Add every new
-  # job to `needs`
+  # fails it, except in a run of a pull request that a newer run of this
+  # workflow for the same head commit superseded (`concurrency`): then this
+  # gate waits for the newest run to complete and takes its conclusion, so
+  # that the newest run decides and no failed "CI passed" of a superseded
+  # run stays on the commit. A cancelled run with no newer run fails. Add
+  # every new job to `needs`
   passed:
     name: CI passed
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # Long enough to wait for a newer run (its jobs have up to 20 minutes)
+    timeout-minutes: 60
     if: always()
     needs: [title, changes, lint, test, scripts, docs, smoke, smoke-cache, e2e]
     permissions:
@@ -467,20 +468,41 @@ jobs:
             exit 0
           fi
           # Superseded: a job was cancelled, and a newer run of this workflow
-          # (a higher run ID) exists for the pull request's head commit. The
+          # (a higher run ID) exists for the pull request's head commit. Wait
+          # for the newest such run to complete and take its conclusion, so
+          # that this gate never passes before a complete run has passed. If
+          # that run is cancelled too, look again for a newer one. The
           # workflow's file name is the part of `github.workflow_ref`
           # between the last `/` and `@`
           if [[ "${GITHUB_EVENT_NAME}" == pull_request ]] \
             && grep -q ': cancelled$' <<< "${failed}"; then
             workflow="${WORKFLOW_REF%%@*}"
             workflow="${workflow##*/}"
-            newer="$(gh api \
-              "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow}/runs?head_sha=${HEAD_SHA}&per_page=100" \
-              --jq "[.workflow_runs[].id | select(. > ${GITHUB_RUN_ID})] | max // empty")"
-            if [[ -n "${newer}" ]]; then
-              echo "::notice::Superseded by run ${newer}, which decides (here: ${failed//$'\n'/, })"
-              exit 0
-            fi
+            after="${GITHUB_RUN_ID}"
+            while :; do
+              newest="$(gh api \
+                "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow}/runs?head_sha=${HEAD_SHA}&per_page=100" \
+                --jq "[.workflow_runs[].id | select(. > ${after})] | max // empty")"
+              if [[ -z "${newest}" ]]; then
+                break
+              fi
+              echo "::notice::Superseded by run ${newest}; waiting for its conclusion"
+              gh run watch "${newest}" --repo "${GITHUB_REPOSITORY}" \
+                --interval 30 > /dev/null || true
+              conclusion="$(gh api \
+                "repos/${GITHUB_REPOSITORY}/actions/runs/${newest}" \
+                --jq .conclusion)"
+              case "${conclusion}" in
+                success)
+                  echo "::notice::Run ${newest} passed for this commit"
+                  exit 0 ;;
+                cancelled)
+                  after="${newest}" ;;
+                *)
+                  echo "::error::Run ${newest} for this commit concluded ${conclusion}"
+                  exit 1 ;;
+              esac
+            done
           fi
           echo "::error::Jobs did not pass: ${failed//$'\n'/, }"
           exit 1
