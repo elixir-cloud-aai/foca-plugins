@@ -124,7 +124,12 @@ release lists the commits that changed the package's directory instead
    the check fails without it), as uv refuses workspace members as
    dependencies without one. The built distributions keep the exact pins.
    Then re-lock (`uv lock`) and commit `uv.lock`: CI installs with
-   `uv sync --locked` and fails on an outdated lock file.
+   `uv sync --locked` and fails on an outdated lock file. For a release
+   train, also set `version` in `CITATION.cff` to the meta distribution's
+   new version and `date-released` to the planned release date (refresh it
+   right before merging if the date moves): Zenodo archives each release
+   with the `CITATION.cff` of its commit, and GitHub's "Cite this
+   repository" shows it.
 2. Merge it, then move `main` forward to that commit (a fast-forward, as the
    rulesets allow). It must stay a fast-forward: the release workflow requires
    a successful CI run for a push of the tagged commit to `dev`, and a commit
@@ -137,13 +142,15 @@ release lists the commits that changed the package's directory instead
    for pushes of more tags at once. Each tag gets a run of its own (the
    workflow's concurrency group is per tag), so nothing orders the runs of
    tags pushed together.
-4. When a release train pins new plugin versions, push the plugin tags
-   first, and the meta distribution's tag only once all its pinned plugin
-   versions are on PyPI (their runs are green): a train released before its
-   pins can't be installed. The meta distribution's build job checks this
-   (`python -m scripts.release pins <tag>`) and fails before anything is
-   built if a pinned version isn't on PyPI yet; then **Re-run failed jobs**
-   once the plugins are released.
+4. All tags of a release train, the plugins' and the meta distribution's,
+   go on the commit whose `CITATION.cff` has the train's version and date
+   (step 1). When a release train pins new plugin versions, push the
+   plugin tags first, and the meta distribution's tag only once all its
+   pinned plugin versions are on PyPI (their runs are green): a train
+   released before its pins can't be installed. The meta distribution's
+   build job checks this (`python -m scripts.release pins <tag>`) and fails
+   before anything is built if a pinned version isn't on PyPI yet; then
+   **Re-run failed jobs** once the plugins are released.
 
 The first release of a distribution needs a pending trusted publisher on
 PyPI (owner `elixir-cloud-aai`, repository `foca-plugins`, workflow
