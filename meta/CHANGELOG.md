@@ -20,8 +20,8 @@ Breaking changes).
 `tes.cache.tasks` is not part of this train. Pins:
 
 - `foca-plugin-generic-routing-carbon` 0.1.0
-- `foca-plugin-generic-routing-random` 0.2.1
-- `foca-plugin-tes-data-crypt4gh` 0.1.2
+- `foca-plugin-generic-routing-random` 0.3.0
+- `foca-plugin-tes-data-crypt4gh` 0.2.0
 - `foca-plugin-tes-data-placement` 0.1.0
 - `foca-plugin-tes-routing-carbon` 0.1.0
 - `foca-plugin-tes-routing-distance` 0.3.0
@@ -49,10 +49,11 @@ Breaking changes).
 
 - Test the plugins against FOCA 0.24.0 and FOCA's `dev` branch only
   (#136, #137, #148, #149).
-- Pin the plugins' versions for FOCA 0.24: `generic.routing.random` 0.2.1
-  and `tes.data.crypt4gh` 0.1.2, whose decryption image has an updated
-  base image (`python:3.13-slim-trixie`, new digest) (#102, #136, #137,
-  #146, #147).
+- Pin the plugins' versions for FOCA 0.24: `generic.routing.random` 0.3.0
+  and `tes.data.crypt4gh` 0.2.0 (minor bumps, as they drop FOCA 0.19
+  to 0.23), whose decryption image has an updated base image
+  (`python:3.13-slim-trixie`, new digest) (#102, #136, #137, #146,
+  #147, #148, #149).
 
 ## 0.4.0
 

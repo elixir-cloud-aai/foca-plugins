@@ -6,13 +6,20 @@ changes in the sections of the release notes (Breaking changes, Features,
 Security, Fixes, Documentation, Maintenance; empty ones left out), each
 entry with its issue and pull request numbers (see "Releasing" in the docs).
 
-## 0.1.2
+## 0.2.0
 
 Moves to FOCA 0.24: the plugin now requires FOCA 0.24 and no longer
 installs alongside FOCA 0.19 to 0.23 (use 0.1.1 there); it comes with
 the decryption image
-`elixircloud/foca-plugin-tes-data-crypt4gh-decrypt:0.1.2` on an updated
+`elixircloud/foca-plugin-tes-data-crypt4gh-decrypt:0.2.0` on an updated
 base image; it changes nothing else.
+
+### Breaking changes
+
+- Require FOCA 0.24 (`foca>=0.24.0,<0.25`): FOCA 0.19 to 0.23 are no
+  longer supported (use 0.1.1 there). From release train 0.5.0 on, all
+  plugins support the current FOCA minor version only; tested against
+  FOCA 0.24.0 and FOCA's `dev` branch (#136, #137, #148, #149).
 
 ### Documentation
 
@@ -21,9 +28,6 @@ base image; it changes nothing else.
 
 ### Maintenance
 
-- Require FOCA 0.24 (`foca>=0.24.0,<0.25`), tested against FOCA 0.24.0
-  and FOCA's `dev` branch: from release train 0.5.0 on, all plugins
-  support the current FOCA minor version only (#136, #137, #148, #149).
 - Update the base image of the decryption image
   (`python:3.13-slim-trixie`, new digest) (#102).
 

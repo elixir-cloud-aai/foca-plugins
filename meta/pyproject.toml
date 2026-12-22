@@ -44,20 +44,20 @@ dependencies = ["foca>=0.24.0,<0.25"]
 [project.optional-dependencies]
 generic = [
     "foca-plugin-generic-routing-carbon==0.1.0",
-    "foca-plugin-generic-routing-random==0.2.1",
+    "foca-plugin-generic-routing-random==0.3.0",
 ]
 generic-routing = [
     "foca-plugin-generic-routing-carbon==0.1.0",
-    "foca-plugin-generic-routing-random==0.2.1",
+    "foca-plugin-generic-routing-random==0.3.0",
 ]
 tes = [
-    "foca-plugin-tes-data-crypt4gh==0.1.2",
+    "foca-plugin-tes-data-crypt4gh==0.2.0",
     "foca-plugin-tes-data-placement==0.1.0",
     "foca-plugin-tes-routing-carbon==0.1.0",
     "foca-plugin-tes-routing-distance==0.3.0",
 ]
 tes-data = [
-    "foca-plugin-tes-data-crypt4gh==0.1.2",
+    "foca-plugin-tes-data-crypt4gh==0.2.0",
     "foca-plugin-tes-data-placement==0.1.0",
 ]
 tes-routing = [
@@ -68,8 +68,8 @@ wes = []
 all = []
 experimental = [
     "foca-plugin-generic-routing-carbon==0.1.0",
-    "foca-plugin-generic-routing-random==0.2.1",
-    "foca-plugin-tes-data-crypt4gh==0.1.2",
+    "foca-plugin-generic-routing-random==0.3.0",
+    "foca-plugin-tes-data-crypt4gh==0.2.0",
     "foca-plugin-tes-data-placement==0.1.0",
     "foca-plugin-tes-routing-carbon==0.1.0",
     "foca-plugin-tes-routing-distance==0.3.0",

@@ -15,6 +15,13 @@ locality can be measured; with the default settings it routes as 0.2.0
 did. It now requires FOCA 0.24 and no longer installs alongside FOCA
 0.19 to 0.23 (use 0.2.0 there).
 
+### Breaking changes
+
+- Require FOCA 0.24 (`foca>=0.24.0,<0.25`): FOCA 0.19 to 0.23 are no
+  longer supported (use 0.2.0 there). From release train 0.5.0 on, all
+  plugins support the current FOCA minor version only; tested against
+  FOCA 0.24.0 and FOCA's `dev` branch (#136, #137, #148, #149).
+
 ### Features
 
 - Record the input bytes per location of each routed task, as an opt-in
@@ -40,12 +47,6 @@ did. It now requires FOCA 0.24 and no longer installs alongside FOCA
 - Add a limit for pipelines with `tes.data.placement`, where the plugin
   sees logical URLs (#146, #147).
 - Link the changelog by absolute URL in the README (#146, #147).
-
-### Maintenance
-
-- Require FOCA 0.24 (`foca>=0.24.0,<0.25`), tested against FOCA 0.24.0
-  and FOCA's `dev` branch: from release train 0.5.0 on, all plugins
-  support the current FOCA minor version only (#136, #137, #148, #149).
 
 ## 0.2.0
 
