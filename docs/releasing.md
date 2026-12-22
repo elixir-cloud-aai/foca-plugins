@@ -49,8 +49,9 @@ published yet, and **Re-run all jobs** builds and scans a new digest
 
     Changes of the metadata count the same way: moving the `foca`
     requirement to the next FOCA minor version (which drops the previous
-    one) counts as major, and moving a plugin between `[experimental]` and `[all]` (a change of
-    its maturity) as minor. The highest of these bumps sets the version.
+    one) counts as major (a train's users pin it as a whole, so the move
+    is marked for them), and moving a plugin between `[experimental]` and `[all]` (a change of its maturity)
+    as minor. The highest of these bumps sets the version.
 
     While the pinned plugins are 0.x, the meta distribution stays 0.x too:
     what would bump its major version (a major bump of a pin, or a removed
@@ -223,12 +224,12 @@ new minor version (Dependabot proposes it for `uv.lock`), in one pull
 request:
 
 1. Replace the release in the test matrix (`ci.yml`, job `test`): in the
-   list `foca`, in its `include` entry (`foca-spec`, e.g.,
+   list `foca`, in its `include` entry (`foca-spec`, for example
    `foca==0.25.0`, without which the job installs no FOCA; the entry keeps
    `coverage: true`) and in the step "Check FOCA version". Fix what fails.
 2. Raise both bounds of every plugin, of the template and of the meta
-   distribution to the new minor (e.g., `foca>=0.25.0,<0.26`), and re-lock
-   (`uv lock`).
+   distribution to the new minor (for example `foca>=0.25.0,<0.26`), and
+   re-lock (`uv lock`).
 3. Release every plugin (a patch release if nothing else changed, see
    [Versions](#versions)), then a release train that pins them, versioned
    as in [Versions](#versions) (moving to the next FOCA minor counts as

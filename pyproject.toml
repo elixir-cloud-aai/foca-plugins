@@ -23,10 +23,10 @@ build-constraint-dependencies = ["setuptools==84.2.1"]
 # as the `wes` plugins (`wes.workflow.trs`, `wes.workflow.git`,
 # `wes.routing.workflow-type`) needed the WES run requests of the plugin API
 # before FOCA released them (in 0.23.0). Applies to all packages of the
-# workspace (they share one resolution); CI still tests each plugin with the
-# FOCA releases that its dependencies allow. Remove it, and re-lock, with
-# the lower bounds of the `wes` plugins raised to 0.23.0, before their first
-# release. Meanwhile, the dependency audit (pip-audit, `ci.yml`) skips FOCA,
+# workspace (they share one resolution); CI still tests each plugin with
+# the FOCA release of its supported minor (0.24.0) and FOCA's `dev` branch.
+# Remove it, and re-lock, before the first release of the `wes` plugins.
+# Meanwhile, the dependency audit (pip-audit, `ci.yml`) skips FOCA,
 # as it can't audit Git sources
 [tool.uv.sources]
 foca = { git = "https://github.com/elixir-cloud-aai/foca", branch = "dev" }

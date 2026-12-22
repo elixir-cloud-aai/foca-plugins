@@ -68,9 +68,10 @@ pip install "foca-plugin-tes-routing-distance==0.3.0" "org-example-cost-routing=
 ```
 
 Each plugin declares the FOCA minor version that it supports
-(`foca>=X,<Y`, e.g., `foca>=0.24.0,<0.25`) and its plugin API version; FOCA
-refuses plugins of another API version at startup. Installers that resolve
-an older FOCA pick older plugin releases, if any support it.
+(`foca>=X,<Y`, for example `foca>=0.24.0,<0.25`) and its plugin API
+version; FOCA refuses plugins of another API version at startup.
+Installers that resolve an older FOCA pick older plugin releases, if any
+support it.
 
 ## A derived image (recommended)
 
