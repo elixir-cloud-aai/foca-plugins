@@ -338,8 +338,8 @@ the fork:
 3. enable the fork's workflows (forks start with them off: the fork's
    Actions tab), move its `main` and `dev` to the commit to test, and wait
    for CI's push run on `dev` to pass (the release requires it);
-4. push a signed annotated test tag, signed with a key registered with the
-   GitHub account that pushes it, of a package version that isn't on
+4. push a signed annotated test tag (signed with a key registered with
+   GitHub for the tagger's email), of a package version that isn't on
    TestPyPI yet (TestPyPI keeps files forever as well), preferably of a
    plugin with an image, so that every job runs. Not of the meta
    distribution: its check of the pins (`python -m scripts.release pins`)
