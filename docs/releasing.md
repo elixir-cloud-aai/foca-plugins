@@ -24,11 +24,7 @@ published yet, and **Re-run all jobs** builds and scans a new digest
 - **Plugins:** [Semantic Versioning](https://semver.org/); the version is
   static, in the plugin's `pyproject.toml` (`project.version`). Breaking
   changes of settings, parameters or behaviour bump the major version (the
-  minor one before 1.0.0). Moving a plugin to the next FOCA minor version
-  (see [New FOCA versions](#new-foca-versions)) without other changes is a
-  patch release: installers that resolve the previous FOCA minor keep the
-  plugin's previous release. Releases before 1.0.0 are GitHub
-  pre-releases.
+  minor one before 1.0.0). Releases before 1.0.0 are GitHub pre-releases.
 - **All packages:** versions are normalized [PEP 440](https://peps.python.org/pep-0440/)
   versions without epoch or local part, e.g., `1.2.0`, `1.2.0rc1` or
   `1.2.0.dev0` (not `1.2.0-rc1` or `1.2.0RC1`), so that the version, the
@@ -47,11 +43,10 @@ published yet, and **Re-run all jobs** builds and scans a new digest
       bump;
     - **patch:** pinned plugins get only patch version bumps.
 
-    Changes of the metadata count the same way: moving the `foca`
-    requirement to the next FOCA minor version (which drops the previous
-    one) counts as major (a train's users pin it as a whole, so the move
-    is marked for them), and moving a plugin between `[experimental]` and `[all]` (a change of its maturity)
-    as minor. The highest of these bumps sets the version.
+    Changes of the metadata count the same way: dropping FOCA versions from
+    the `foca` requirement counts as major, adding FOCA versions as minor,
+    and moving a plugin between `[experimental]` and `[all]` (a change of
+    its maturity) as minor. The highest of these bumps sets the version.
 
     While the pinned plugins are 0.x, the meta distribution stays 0.x too:
     what would bump its major version (a major bump of a pin, or a removed
@@ -219,9 +214,8 @@ plugins start from it) and the meta distribution require
 `foca>=<minor>.0,<next minor>` (now `foca>=0.24.0,<0.25`), released or
 not, and CI tests that minor's first release and FOCA's `dev` branch.
 Older FOCA versions keep the plugin releases and trains that supported
-them (up to 0.4.0: FOCA 0.19 to 0.23). When FOCA releases a
-new minor version (Dependabot proposes it for `uv.lock`), in one pull
-request:
+them (up to 0.4.0: FOCA 0.19 to 0.23). When FOCA releases a new
+minor version (Dependabot proposes it for `uv.lock`), in one pull request:
 
 1. Replace the release in the test matrix (`ci.yml`, job `test`): in the
    list `foca`, in its `include` entry (`foca-spec`, for example
@@ -230,10 +224,10 @@ request:
 2. Raise both bounds of every plugin, of the template and of the meta
    distribution to the new minor (for example `foca>=0.25.0,<0.26`), and
    re-lock (`uv lock`).
-3. Release every plugin (a patch release if nothing else changed, see
-   [Versions](#versions)), then a release train that pins them, versioned
-   as in [Versions](#versions) (moving to the next FOCA minor counts as
-   major).
+3. Release every plugin (dropped FOCA versions are a breaking change:
+   a major bump, the minor one before 1.0.0), then a release train that
+   pins them, versioned as in [Versions](#versions) (dropping FOCA versions
+   counts as major).
 
 ## What the workflow does
 
