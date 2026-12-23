@@ -20,12 +20,15 @@ layout for all owners (single-tenant deployments only).
 """
 
 from collections.abc import Iterable, Mapping, MutableMapping
+import contextlib
 from dataclasses import dataclass, field
 import hashlib
 import json
 import logging
 import re
 from typing import Any, ClassVar
+import unicodedata
+from urllib.parse import unquote, urlsplit
 
 from foca.plugins import (
     BackendResponse,
@@ -382,68 +385,108 @@ _REDACTED = re.compile(r"[?#%\\\s]")
 _QUERY_OR_FRAGMENT = re.compile(r"[?#]")
 """Start of the query or fragment of a URL."""
 
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+"""Control characters, which URL parsers remove or strip (e.g., tab)."""
 
-def _split_authority(authority: str) -> tuple[str, str]:
-    """Split the host and port of an authority without user information.
-
-    Args:
-        authority: Authority, e.g., `host:443`, `host.` or `[::1]:8080`.
-
-    Returns:
-        Host and port (empty if none, or empty after `:`).
-    """
-    host, colon, port = authority.rpartition(":")
-    bracketed = "[" not in host or host.endswith("]")  # an IPv6 host with port
-    if colon and (port.isdigit() or not port) and bracketed:
-        return host, port
-    return authority, ""
+_MAX_DECODINGS = 4
+"""Most rounds of percent-decoding of paths at storage hosts."""
 
 
-def _host(url: str) -> str | None:
-    """Get the scheme and host of a URL as storage clients read them.
+def _client_host(url: str) -> tuple[str, str, int | None] | None:
+    """Get the scheme, host and port of a URL as clients may read them.
+
+    Parsed as Python's `urllib.parse.urlsplit` does, and the host also with
+    percent-encoded unreserved characters decoded, NFKC-normalized,
+    case-folded, IDNA-encoded (as clients resolve internationalized names)
+    and without trailing dots; the default port of HTTP(S) counts as none.
 
     Args:
         url: URL.
 
     Returns:
-        `<scheme>://<host>[:<port>]`, normalized as by `normalize()`, also
-        without user information, a trailing dot of the host and an empty
-        port; `None` if the URL has no scheme.
+        Scheme, host and port (`None` for none, `-1` for an invalid one),
+        or `None` if the URL has no scheme or host, or can't be parsed.
     """
-    scheme, separator, rest = url.partition("://")
-    if not separator:
+    try:
+        parts = urlsplit(url)
+    except ValueError:  # e.g., unbalanced brackets: clients refuse it, too
         return None
-    rest = _QUERY_OR_FRAGMENT.split(rest, maxsplit=1)[0]
-    host, port = _split_authority(rest.partition("/")[0].rpartition("@")[2])
+    if not parts.scheme or not parts.hostname:
+        return None
+    host = _ENCODED.sub(_decode_unreserved, parts.hostname)
+    host = unicodedata.normalize("NFKC", host).casefold()
+    if not host.isascii():
+        # kept as it is if it can't be encoded: compared as such
+        with contextlib.suppress(UnicodeError):
+            host = host.encode("idna").decode("ascii")
     host = host.rstrip(".")
-    return normalize(f"{scheme}://{host}{':' if port else ''}{port}")
+    try:
+        port = parts.port
+    except ValueError:  # not a number, or out of range
+        port = -1
+    if port is not None and f":{port}" == _DEFAULT_PORTS.get(parts.scheme):
+        port = None
+    return parts.scheme, host, port
 
 
-def _canonical(url: str) -> bool:
-    """Check whether a URL is spelled as prefixes are.
-
-    Only what could spell a URL below a prefix counts: the query and
-    fragment (e.g., of presigned URLs) are ignored.
+def _same_host(
+    url: tuple[str, str, int | None], prefix: tuple[str, str, int | None]
+) -> bool:
+    """Check whether a URL may be at the host of a prefix.
 
     Args:
-        url: URL.
+        url: Scheme, host and port of the URL (cf. `_client_host()`).
+        prefix: The same, of the prefix.
 
     Returns:
-        Whether it has no user information, no trailing dot of the host, no
-        empty port, and a path (up to its query or fragment) that is safe
-        (cf. `unsafe_path()`) and has no empty segments.
+        Whether scheme and host are equal, and the ports too, unless the
+        URL's port is invalid (then clients may read it as any).
     """
-    rest = _QUERY_OR_FRAGMENT.split(url.partition("://")[2], maxsplit=1)[0]
-    authority, _, path = rest.partition("/")
-    host, _ = _split_authority(authority)
-    return not (
-        "@" in authority
-        or authority.endswith(":")
-        or host.endswith(".")
-        or path.startswith("/")
-        or "//" in path
-        or unsafe_path(path)
-    )
+    return url[:2] == prefix[:2] and url[2] in (prefix[2], -1)
+
+
+def _split_origin(url: str) -> tuple[str, str]:
+    """Split a URL into its origin and path, without query or fragment.
+
+    Args:
+        url: URL with a scheme.
+
+    Returns:
+        `<scheme>://<authority>` as spelled, and the path after its first
+        `/`.
+    """
+    scheme, _, rest = url.partition("://")
+    authority, _, path = _QUERY_OR_FRAGMENT.split(rest, maxsplit=1)[0].partition("/")
+    return f"{scheme}://{authority}", path
+
+
+def _segments(path: str) -> list[str]:
+    """Get the segments of a path as servers may resolve it.
+
+    Percent-decoded up to `_MAX_DECODINGS` times, backslashes read as
+    slashes, segments cut at `;` (path parameters), empty and `.` segments
+    dropped and `..` segments resolved.
+
+    Args:
+        path: Path, without query or fragment.
+
+    Returns:
+        Segments.
+    """
+    for _ in range(_MAX_DECODINGS):
+        decoded = unquote(path)
+        if decoded == path:
+            break
+        path = decoded
+    resolved: list[str] = []
+    for segment in path.replace("\\", "/").split("/"):
+        name = segment.split(";")[0]
+        if name == "..":
+            if resolved:
+                resolved.pop()
+        elif name not in ("", "."):
+            resolved.append(name)
+    return resolved
 
 
 class InvalidUrl(ValueError):
@@ -451,10 +494,11 @@ class InvalidUrl(ValueError):
 
 
 SPELLING_MESSAGE = (
-    "URLs at the host of a Node's storage or of the logical work dir must be"
-    " spelled as its prefix: no user information, trailing dot of the host or"
-    " empty port, and no empty or dot segments, backslashes, percent-encoding"
-    " ('%') or whitespace in the path"
+    "URLs must have no control characters or leading or trailing spaces, and"
+    " URLs at the host of a Node's storage or of the logical work dir must be"
+    " spelled as its prefix: scheme, host and port as in the prefix (no user"
+    " information, trailing dot or other spelling of the host or port), and no"
+    " path that could resolve to below the prefix otherwise"
 )
 """Message of `InvalidUrl` for other spellings of URLs at storage hosts."""
 
@@ -533,22 +577,52 @@ class StorageMap:
         """Check a URL that is neither logical nor at a Node.
 
         Storage clients may read other spellings of a URL (e.g., with user
-        information, a trailing dot of the host, or `//` or `/./` in the
-        path) as a URL below a prefix, which would bypass the mapping.
+        information, a trailing dot of the host, a tab, `//` or `/./` in the
+        path) as a URL below a prefix, which would bypass the mapping. A URL
+        at the host of a prefix, as clients may read it (cf.
+        `_client_host()`), must have the prefix's authority as spelled in
+        the settings (cf. `normalize()`), and a path that doesn't resolve to
+        the prefix or below it (cf. `_segments()`).
 
         Args:
             url: URL that neither `relative()` nor `locate()` matched.
 
         Raises:
+            InvalidUrl: The URL has control characters or leading or trailing
+                spaces, or is at the host of the logical prefix or of a
+                Node's prefix, but isn't spelled as prefixes are.
+        """
+        if _CONTROL.search(url) or url != url.strip(" "):
+            raise InvalidUrl(SPELLING_MESSAGE)
+        # as Python reads it, and as WHATWG URL parsers do (backslashes as
+        # slashes)
+        for reading in dict.fromkeys((url, url.replace("\\", "/"))):
+            self._check_reading(reading)
+
+    def _check_reading(self, url: str) -> None:
+        """Check one reading of a URL that is neither logical nor at a Node.
+
+        Args:
+            url: URL as a client may read it.
+
+        Raises:
             InvalidUrl: The URL is at the host of the logical prefix or of a
                 Node's prefix, but isn't spelled as prefixes are.
         """
-        host = _host(url)
-        if host is None or _canonical(url):
+        target = _client_host(url)
+        if target is None:
             return
-        prefixes = (self.prefix, *self.nodes.values())
-        if any(_host(prefix) == host for prefix in prefixes):
-            raise InvalidUrl(SPELLING_MESSAGE)
+        origin, path = _split_origin(url)
+        for prefix in (self.prefix, *self.nodes.values()):
+            host = _client_host(prefix)
+            if host is None or not _same_host(target, host):
+                continue
+            prefix_origin, prefix_path = _split_origin(prefix)
+            if normalize(origin) != prefix_origin:
+                raise InvalidUrl(SPELLING_MESSAGE)
+            below = _segments(prefix_path)
+            if _segments(path)[: len(below)] == below:
+                raise InvalidUrl(SPELLING_MESSAGE)
 
     def locate(self, url: str) -> tuple[str, str] | None:
         """Get the Node and logical path of a physical URL.

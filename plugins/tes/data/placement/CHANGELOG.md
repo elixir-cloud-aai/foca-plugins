@@ -20,7 +20,8 @@ in the docs).
   shared layout of 0.1.0 (single-tenant deployments only), or move them
   (README, "Upgrading") (#159, #160).
 - Reject URLs at the host of the logical prefix or of a Node's prefix that
-  aren't spelled as prefixes are, also with `shared_work_dir: true` (see
+  aren't spelled as prefixes are, and URLs with control characters or
+  leading or trailing spaces, also with `shared_work_dir: true` (see
   Security; README, "Upgrading") (#159, #160).
 - `LocationIndexPlugin.outputs()` returns mutable mappings, like
   `inputs()`, as outputs at Nodes are rewritten: subclasses must return
@@ -36,11 +37,11 @@ in the docs).
   recognises as a Node's; what they don't cover (other addresses of the
   storage, the tasks' own commands) is in the README, "Owner
   directories" (#159, #160).
-- Reject URLs at the host of the logical prefix or of a Node's prefix that
-  aren't spelled as prefixes are (user information, a trailing dot of the
-  host, an empty port, empty, dot or percent-encoded path segments,
-  backslashes or whitespace, up to the query), as storage clients may read
-  them as URLs below the prefix (#159, #160).
+- Reject other spellings of URLs at a prefix, which storage clients may
+  read as URLs below it: URLs with control characters or leading or
+  trailing spaces, and URLs at the host of a prefix as clients may read it
+  whose scheme, host and port aren't spelled as in the prefix, or whose
+  path resolves to below the prefix in other ways (#159, #160).
 
 ## 0.1.0
 

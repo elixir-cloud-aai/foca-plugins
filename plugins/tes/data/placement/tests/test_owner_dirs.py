@@ -381,6 +381,29 @@ def test_no_warning_by_default(caplog: pytest.LogCaptureFixture) -> None:
         "s3://fi-work.?x",
         "s3://u@fi-work#x",
         "https://cz.example.org/./work/x?sig=1",
+        # as Python's `urllib.parse.urlsplit` reads them (removes tab, CR
+        # and LF; strips leading control characters and spaces)
+        "https://cz.exa\tmple.org/work/x",
+        " https://cz.example.org/work/x",
+        "\nhttps://cz.example.org/work/x",
+        "s3://fi-\twork/x",
+        "https://other.example.org/\tx",
+        # ports with leading zeros, or invalid
+        "https://cz.example.org:0443/work/x",
+        "https://cz.example.org:44x3/work/x",
+        # hosts that decode, or map (NFKC, IDNA), to a storage host
+        "https://cz.example.org%2E/work/x",
+        "https://\uff43\uff5a.example.org/work/x",
+        "https://cz\u3002example.org/work/x",
+        # backslashes, which WHATWG URL parsers read as slashes
+        "https://cz.example.org\\work/x",
+        "s3:\\\\fi-work\\x",
+        # paths that decode to below the prefix
+        "https://cz.example.org/public/../work/x",
+        "https://cz.example.org/../work/x",
+        "https://cz.example.org/work;x/a",
+        "https://cz.example.org/%2577ork/x",
+        "https://cz.example.org/%25252577ork/x",
     ],
 )
 @pytest.mark.parametrize("shared", [False, True], ids=["owner-dirs", "shared"])
@@ -415,6 +438,8 @@ def test_canonical_urls_elsewhere_on_a_storage_host_pass(shared: bool) -> None:
             "https://cz.example.org/public/x",
             "https://cz.example.org/public/x?X-Amz-Signature=a%2Fb",
             "https://cz.example.org/public/x#part",
+            "https://cz.example.org/public/ref%20genome.fa",
+            "https://cz.example.org:8443/work/x",
         ]
     )
     payload = forward(harness(shared_work_dir=shared), task)
@@ -428,6 +453,8 @@ def test_canonical_urls_elsewhere_on_a_storage_host_pass(shared: bool) -> None:
         "https://u@other.example.org/./x",
         "https://[::1]:8080/x",
         "https://[::1]/x",
+        "https://[::1/x",
+        "https://" + "\u00e4" * 64 + ".example.org/x",
     ],
 )
 def test_urls_elsewhere_keep_their_spelling(url: str) -> None:

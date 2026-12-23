@@ -55,17 +55,26 @@ each Node's prefix (see [Owner directories](#owner-directories)):
    user information, and cut before its first `?`, `#`, `%`, backslash or
    whitespace (scheme, host, port and the path up to there), as FOCA
    keeps them in failure records: a presigned URL's signature isn't kept.
-   Also rejects (`400`) URLs at the host of the logical prefix or of a
-   Node's prefix (scheme and host or bucket, matched as above, also
-   without user information, a trailing dot of the host and an empty
-   port) that aren't spelled as prefixes are: with user information, a
-   trailing dot of the host, an empty port, or a path (up to its query or
-   fragment) with empty segments (`//`), dot segments, backslashes,
-   percent-encoding or whitespace. Storage clients may read such
-   spellings as URLs below the prefix, which would bypass the owner
-   directories. Plainly spelled URLs at such a host but outside its prefix
-   stay as they are, also with a query or fragment (for example presigned
-   URLs). The check applies with `shared_work_dir: true`, too.
+   Also rejects (`400`) other spellings of URLs at a prefix, which storage
+   clients may read as URLs below it and which would bypass the owner
+   directories:
+   - URLs with control characters (for example a tab or newline, which
+     URL parsers remove) or leading or trailing spaces;
+   - URLs at the host of the logical prefix or of a Node's prefix, as
+     clients may read the host (as Python's `urllib.parse.urlsplit` parses
+     it, also with backslashes read as slashes, as WHATWG URL parsers do;
+     with percent-encoded unreserved characters decoded,
+     NFKC-normalized, case-folded, IDNA-encoded and without trailing dots;
+     the same port, or an invalid one), whose scheme, host and port aren't
+     spelled as in the prefix (for example with user information, a
+     trailing dot, an empty port or a port with leading zeros), or whose
+     path resolves to the prefix or below it in other ways (percent-encoded,
+     with dot or empty segments, backslashes or path parameters after `;`).
+
+   Plainly spelled URLs at such a host but outside its prefix stay as they
+   are, also with a query or fragment (for example presigned URLs) or a
+   percent-encoded file name. The check applies with `shared_work_dir:
+   true`, too.
 2. Rejects the task (`422`) if an **output is in the logical work dir**
    but no Node's storage: it would be written where the index can't find
    it (writing outputs to the executing Node's storage is
@@ -286,8 +295,8 @@ URLs at the host of the logical prefix or of a Node's prefix that aren't
 spelled as prefixes are (step 1 of [What it does](#what-it-does)) are now
 rejected (`400`), also with `shared_work_dir: true`: for example
 `https://storage.example.org//work/x` or a URL with user information.
-Spell them plainly; URLs outside the prefixes with a percent-encoded path
-at such a host, which 0.1.0 forwarded, are rejected, too.
+Spell them plainly. URLs anywhere with control characters or leading or
+trailing spaces, which 0.1.0 forwarded, are rejected, too.
 
 ## Data stored
 
