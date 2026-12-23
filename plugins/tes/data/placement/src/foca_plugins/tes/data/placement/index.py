@@ -932,11 +932,16 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
     `forward` (per attempt): rewrites the URL of each logical input to the
     physical URL at the Node that the index names for it (or the default
     Node); records the outputs below a Node's prefix for the `response`
-    phase. `response` (the accepted attempt): records those outputs in the
-    index. FOCA has no hook for the end of a task, so the index follows the
-    order in which backends accept tasks: of two tasks that write one path
-    at different Nodes, it names the Node of the one accepted last, even if
-    the other writes last.
+    phase. Unless `shared_work_dir`, every URL in the work dir or at a Node
+    is mapped into the caller's directory (`owner_segment()`), and tasks
+    without an owner that use them are refused (403); URLs elsewhere get
+    the spelling check (`StorageMap.check_spelling()`, 400).
+
+    `response` (the accepted attempt): records those outputs in the index.
+    FOCA has no hook for the end of a task, so the index follows the order
+    in which backends accept tasks: of two tasks that write one path at
+    different Nodes, it names the Node of the one accepted last, even if the
+    other writes last.
 
     Attributes:
         settings: Validated admin settings.

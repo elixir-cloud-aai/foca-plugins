@@ -31,9 +31,12 @@ branch. `tes.cache.tasks` is not part of this train. Pins:
   `experimental`: owner directories by default, so (unless
   `shared_work_dir: true`) objects written with 0.1.0 aren't found under
   their logical URLs any more and tasks without an owner that use the work
-  dir or a Node's storage are rejected; other spellings of URLs at a
-  prefix are rejected in either case; a minor version bump of the train,
-  as its pins are 0.x (#159, #160, #161, #163).
+  dir or a Node's storage are rejected, and tools and engines that write
+  or read Node storage outside the gateway (also at a central Node whose
+  prefix equals the logical prefix) must use the owner's directory; other
+  spellings of URLs at a prefix, and tasks with more than `max_task_urls`
+  URLs, are rejected in either case; a minor version bump of the train,
+  as its pins are 0.x (#159, #160, #161, #163, #PRNUM).
 
 ### Security
 
@@ -42,8 +45,9 @@ branch. `tes.cache.tasks` is not part of this train. Pins:
   hold storage credentials for a Node's prefix, the tasks of one owner
   could read, overwrite or delete the objects that the tasks of another
   owner wrote. The owner directories hold for the URLs that the plugin
-  recognises as a Node's; what they don't cover is in its README, "Owner
-  directories" (#159, #160, #161, #163).
+  recognises as a Node's, in requests that pass the gateway's `forward`
+  phase; what they don't cover is in its README, "Owner directories"
+  (#159, #160, #161, #163, #PRNUM).
 
 ## 0.5.0
 

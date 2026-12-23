@@ -15,8 +15,12 @@ owner can no longer read, overwrite or delete what the tasks of another
 owner wrote, and other spellings of URLs at a prefix are rejected. Objects
 written with 0.1.0 aren't moved, tasks without an owner that use the work
 dir or a Node's storage are rejected (unless `shared_work_dir: true`), and
-processes of 0.1.0 and 0.2.0 must not run side by side: read the upgrade
-notes before upgrading
+processes of 0.1.0 and 0.2.0 must not run side by side. Anything that
+writes or reads Node storage outside the gateway (staging tools, engines
+that read their work dir directly, a central `default_node` whose prefix
+equals the logical prefix) must now use `<prefix><owner>/...`, or keep
+`shared_work_dir: true` (single tenant only): such a Node no longer maps
+the logical prefix to itself. Read the upgrade notes before upgrading
 ([README, "Upgrading", "From 0.1.0"](https://github.com/elixir-cloud-aai/foca-plugins/blob/foca-plugin-tes-data-placement-v0.2.0/plugins/tes/data/placement/README.md#from-010)).
 It needs FOCA 0.24, as 0.1.0 does.
 
@@ -29,12 +33,21 @@ It needs FOCA 0.24, as 0.1.0 does.
   and tasks without an owner that use them are rejected (`403`; not with
   `shared_work_dir: true`, see below). Objects written with 0.1.0 aren't
   moved: set `shared_work_dir: true` to keep the shared layout of 0.1.0
-  (single-tenant deployments only), or move them (README, "Upgrading")
-  (#159, #160).
+  (single-tenant deployments only), or move them (README, "Upgrading").
+  A Node whose prefix equals the logical prefix (for example a central
+  `default_node`) maps it into each owner's directory below the same
+  prefix, no longer to itself: tools and engines that write or read Node
+  storage outside the gateway must use `<prefix><owner>/...`, or keep
+  `shared_work_dir: true` (README, "Owner directories", "Outside the
+  gateway") (#159, #160, #161, #PRNUM).
 - Reject URLs at the host of the logical prefix or of a Node's prefix that
   aren't spelled as prefixes are, and URLs with control characters or
   leading or trailing spaces, also with `shared_work_dir: true` (see
   Security; README, "Upgrading") (#159, #160).
+- Reject tasks with more than `max_task_urls` input and output URLs in
+  total (new setting, default 1000), with `422`, before any other check:
+  it bounds the cost of the spelling check, which every URL gets
+  (#161, #PRNUM).
 - `LocationIndexPlugin.outputs()` returns mutable mappings, like
   `inputs()`, as outputs at Nodes are rewritten: subclasses must return
   the payload's own items. The new function `owner_segment()` gives the
@@ -48,14 +61,22 @@ It needs FOCA 0.24, as 0.1.0 does.
   the objects that the tasks of another owner wrote. The owner directories
   hold for the URLs that the plugin recognises as a Node's; what they
   don't cover (other addresses of the storage, the tasks' own commands) is
-  in the README, "Owner directories" (#159, #160).
+  in the README, "Owner directories". They hold only for requests that
+  pass `forward`: gateways that relay requests to backends outside it must
+  refuse or map the URLs that `locate()` or `check_spelling()` act on
+  (#159, #160, #161, #PRNUM).
 - Reject other spellings of URLs at a prefix, which storage clients may
   read as URLs below it: URLs with control characters or leading or
   trailing spaces, and URLs at the host of a prefix as clients may read it
   (whatever the scheme and port, IP addresses in canonical form) whose
   path resolves to the prefix or below it, but that the plugin doesn't
-  match to the prefix. Control characters in paths below a prefix are
-  unsafe (#159, #160).
+  match to the prefix: also a scheme followed by fewer or more than two
+  slashes or backslashes (`https:host/path`, `https:/host/path`,
+  `http:\\host`), which WHATWG URL parsers and curl read as `://`, and
+  IPv4-mapped IPv6 addresses of an IPv4 host (`[::ffff:10.0.0.5]`).
+  Control characters in paths below a prefix are unsafe; rejection
+  messages name a URL with leading spaces without them (#159, #160, #161,
+  #PRNUM).
 
 ## 0.1.0
 

@@ -530,6 +530,17 @@ the URLs of `https` inputs that have no other identity, from the gateway,
 without credentials: the hosts of the inputs see the gateway's address and
 the URLs, as they do when backends download them.
 
+The requests go to the URLs as the client gave them. With
+[`tes.data.placement`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/data/placement/README.md)
+0.2.0 and its owner directories (the default) in the same pipeline, inputs
+at a Node's `https` prefix are read by the backend from the owner's
+directory (`<prefix><owner>/...`), which placement maps them into only when
+the task is forwarded: the `ETag` is then that of the plain URL, where
+nothing may be, or where an object of the shared layout of placement 0.1.0
+that wasn't moved can give a cache hit for content that the backend no
+longer reads. Don't combine `probe_etags` with placement 0.2.0's owner
+directories.
+
 The lookups go to the gateway itself (`gateway_url`), with the caller's
 own token.
 

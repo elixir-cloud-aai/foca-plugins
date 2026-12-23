@@ -42,9 +42,21 @@ each Node's prefix (see [Owner directories](#owner-directories)):
 `shared_work_dir: true`, all callers share one layout instead:
 `s3://node-a-work/run/1/out.txt`.
 
-`forward` (per attempt, on the copy of the task for the backend):
+The logical prefix may equal one Node's prefix, for example of a central
+storage. With owner directories (the default), that Node doesn't map the
+logical prefix to itself, but into each owner's directory below the same
+prefix: `s3://work/run/1/out.txt` is `s3://work/<owner>/run/1/out.txt`
+there. Engines and tools that write or read that storage themselves, outside
+the gateway, must use the owner's directory (see
+[Owner directories](#owner-directories), "Outside the gateway").
 
-1. Rejects the task (`400`) if the path of an input or output URL below
+`forward` (per attempt, on the copy of the task for the backend), in this
+order:
+
+1. Rejects the task (`422`) if it has more than `max_task_urls` input and
+   output URLs in total, wherever they point, before any other check: each
+   URL gets the spelling check below, so the cap bounds its cost.
+2. Rejects the task (`400`) if the path of an input or output URL below
    the logical prefix or a Node's prefix is unsafe, as its physical URL
    could leave the prefix: it has a dot segment (`.`, `..`, also as
    `..;`), a backslash, `?`, `#`, whitespace or percent-encoding (`%`), or
@@ -67,32 +79,33 @@ each Node's prefix (see [Owner directories](#owner-directories)):
      may read it, whatever the scheme and port (for example `http://` for
      an `https://` prefix, a port with leading zeros, or user
      information): as Python's `urllib.parse.urlsplit` parses it, also
-     with backslashes read as slashes as WHATWG URL parsers do, with
-     percent-encoded unreserved characters decoded, NFKC-normalized,
-     case-folded, IDNA-encoded, without trailing dots, and IP addresses in
-     their canonical form (also IPv4 forms such as `3221225985`).
+     with backslashes read as slashes as WHATWG URL parsers do, and a
+     scheme followed by any number of slashes or backslashes read as
+     `<scheme>://` (WHATWG URL parsers and curl read `https:host/path`,
+     `https:/host/path` and `http:\\host` so), with percent-encoded
+     unreserved characters decoded, NFKC-normalized, case-folded,
+     IDNA-encoded, without trailing dots, and IP addresses in their
+     canonical form (also IPv4 forms such as `3221225985`, and
+     IPv4-mapped IPv6 addresses such as `[::ffff:10.0.0.5]`).
 
    Control characters in paths below a prefix are unsafe, like whitespace.
    URLs at such a host but outside its prefix stay as they are, also with
    a query or fragment (for example presigned URLs), a percent-encoded
    file name, or another scheme or port. The check applies with
-   `shared_work_dir: true`, too.
-2. Rejects the task (`422`) if an **output is in the logical work dir**
-   but no Node's storage: it would be written where the index can't find
-   it (writing outputs to the executing Node's storage is
-   [foca-plugins#115](https://github.com/elixir-cloud-aai/foca-plugins/issues/115));
-   if it has more than `max_urls` logical inputs, or more than `max_urls`
-   outputs at Nodes; or if its outputs at Nodes exceed what is left of
-   the caller's write budget (`max_writes_per_owner` entries per
-   `budget_window`). This step only checks the budget; `response` takes
-   it.
+   `shared_work_dir: true`, too. The inputs are checked first, then the
+   outputs, one by one; an **output in the logical work dir** but no
+   Node's storage is rejected there, too (`422`): it would be written
+   where the index can't find it (writing outputs to the executing Node's
+   storage is
+   [foca-plugins#115](https://github.com/elixir-cloud-aai/foca-plugins/issues/115)).
 3. Rejects the task (`403`) if it has a logical input, or an input or
-   output URL at a Node's storage, but **no owner** (outputs in the
-   logical work dir are rejected by step 2 first, with `422`): the caller
-   isn't identified, or is a service client that names no user it acts for
+   output URL at a Node's storage, but **no owner**: the caller isn't
+   identified, or is a service client that names no user it acts for
    (unless `index_unattributed_clients`). Not with `shared_work_dir: true`,
    where such tasks get no index and read from the `default_node`.
-4. Rewrites the URL of each **logical input** (`inputs[].url` below the
+4. Rejects the task (`422`) if it has more than `max_urls` logical inputs,
+   or more than `max_urls` outputs at Nodes.
+5. Rewrites the URL of each **logical input** (`inputs[].url` below the
    logical prefix) to the physical URL, in the caller's owner directory, at
    the Node that holds the object:
    the Node of the input's entry in the caller's index, else of the
@@ -102,12 +115,16 @@ each Node's prefix (see [Owner directories](#owner-directories)):
    location fails the task (`422`), as does a task whose inputs need more
    than `max_lookups` index reads. Inputs elsewhere, and inputs with
    `content`, stay as they are.
-5. Rewrites each **input and output at a Node** (`inputs[].url` and
+6. Rewrites each **input and output at a Node** (`inputs[].url` and
    `outputs[].url` below a Node's physical prefix) to the same path in the
    caller's owner directory at that Node: `s3://node-a-work/run/1/out.txt`
    becomes `s3://node-a-work/<owner>/run/1/out.txt`. Not with
    `shared_work_dir: true`.
-6. Notes the **outputs at Nodes**, with their Node and their path below the
+7. Rejects the task (`422`) if its outputs at Nodes exceed what is left of
+   the caller's write budget (`max_writes_per_owner` entries per
+   `budget_window`). This step only checks the budget; `response` takes
+   it.
+8. Notes the **outputs at Nodes**, with their Node and their path below the
    Node's prefix as given by the client (without the owner directory),
    which is their logical path.
 
@@ -173,12 +190,13 @@ then keeps the plugin's entries in the memory of each process.
 
 | Setting | Type | Default | Description |
 | --- | --- | --- | --- |
-| `prefix` | string | required | Logical prefix of the work dir (scheme and host or bucket; no user information, query, fragment, dot segments or percent-encoding). It may equal one Node's prefix, for example of the central storage where the engine stages inputs; that Node then maps it to itself |
+| `prefix` | string | required | Logical prefix of the work dir (scheme and host or bucket; no user information, query, fragment, dot segments or percent-encoding). It may equal one Node's prefix, for example of a central storage. With owner directories (the default), that Node maps it into each owner's directory below the same prefix (`<prefix><owner>/...`), not to itself: what writes or reads that storage outside the gateway must use the owner's directory, or `shared_work_dir: true` (single tenant only; see [Owner directories](#owner-directories), "Outside the gateway") |
 | `nodes` | map of Node name to `{prefix}` | required (1-64) | Physical prefix of each Node's storage; prefixes must not overlap each other or the logical prefix (except equal to it). Names: lowercase letters, digits, `.`, `_`, `-` |
 | `node_label` | string | `node` | Label of backends that names their Node |
-| `default_node` | string | none | Node that holds the logical objects that the index doesn't know (for example staged inputs, expired entries); without, tasks reading such objects are rejected. If a Node's prefix equals the logical prefix, it must be that Node (or none) |
+| `default_node` | string | none | Node that holds the logical objects that the index doesn't know (for example expired entries, or inputs staged in the owner's directory at that Node); without, tasks reading such objects are rejected. Logical inputs sent there are mapped into the caller's owner directory, like all URLs at a Node (not with `shared_work_dir: true`). If a Node's prefix equals the logical prefix, it must be that Node (or none) |
 | `ttl` | number (seconds, at least 1) | the store's `max_ttl` | How long index entries are kept; FOCA caps it at `plugins.available."tes.data.placement".store.max_ttl` |
 | `max_urls` | integer | `100` | Most logical inputs, and most outputs at Nodes, per task |
+| `max_task_urls` | integer (1-100000) | `1000` | Most input and output URLs per task in total, wherever they point; tasks with more are rejected (`422`) before any other check, as every URL gets the spelling check (step 2 of [What it does](#what-it-does)) |
 | `max_lookups` | integer | `1000` | Most index reads per task (per attempt) to locate its logical inputs |
 | `max_writes_per_owner` | integer | `1000` | Most index entries per owner and `budget_window` (overwrites count too) |
 | `budget_window` | number (seconds, at least 1) | `86400` | Window of the write budgets, fixed from an owner's first write in it; at most the store's `max_ttl` for this plugin, which caps the counters' lifetime: with a longer window, the plugin fails every task (see below) |
@@ -253,6 +271,25 @@ Consequences:
   tasks won't find them.
 - **Direct reads:** clients that read outputs from a Node's storage outside
   the gateway find them in the owner's directory.
+- **Outside the gateway:** anything that writes or reads a Node's storage
+  without passing the gateway must use `<prefix><owner>/...`, where
+  `<prefix>` is the Node's prefix, or keep `shared_work_dir: true`
+  (single-tenant deployments only). That includes staging tools, engines
+  that read their work dir directly (for example an engine's own control
+  files next to a task's outputs), and the pattern of a central Node whose
+  prefix equals the logical prefix and that is the `default_node`: there,
+  `s3://work/run/1/in.txt` is forwarded as
+  `s3://work/<owner>/run/1/in.txt`, so an engine that staged
+  `s3://work/run/1/in.txt` itself, or that looks for outputs at
+  `s3://work/run/1/`, doesn't find them. Engines can't put the owner
+  directory into their URLs instead (see "Plain URLs in tasks"); a way for
+  the gateway to hand an engine its owner's work dir is an open issue.
+- **Forward phase only:** the mapping and the spelling check run in
+  `forward`, so the isolation holds only for requests that pass it. A
+  gateway that relays requests to backends outside the pipeline (for
+  example later stages of a task re-sent from the stored task) must
+  refuse, or map as the plugin does, the URLs that `StorageMap.locate()`
+  or `StorageMap.check_spelling()` act on.
 - **One owner per identity:** a user acting through a service client (for
   example a WES gateway) and the same user calling directly are different
   owners, with different directories (see [Limits](#limits), "Same
@@ -261,7 +298,7 @@ Consequences:
   the tasks of one owner from naming the objects of another in their input
   and output URLs, as far as the gateway recognises them as URLs of a
   Node's storage (other spellings of a Node's scheme and host are
-  rejected; see step 1 of [What it does](#what-it-does)). A backend that
+  rejected; see step 2 of [What it does](#what-it-does)). A backend that
   holds storage credentials for a Node's whole prefix can still reach
   every directory through an address of the storage that the settings
   don't name (for example another host name of the same storage, or a
@@ -296,12 +333,24 @@ rejected (`403`), unless `shared_work_dir: true`; with 0.1.0, they read
 from the `default_node`.
 
 URLs at the host of the logical prefix or of a Node's prefix that aren't
-spelled as prefixes are (step 1 of [What it does](#what-it-does)) are now
+spelled as prefixes are (step 2 of [What it does](#what-it-does)) are now
 rejected (`400`), also with `shared_work_dir: true`: for example
 `https://storage.example.org//work/x`, or `http://` for an `https://`
 prefix, with a path at or below the prefix. Spell them as the prefix is.
 URLs anywhere with control characters or leading or trailing spaces, which
-0.1.0 forwarded, are rejected, too.
+0.1.0 forwarded, are rejected, too, as are tasks with more than
+`max_task_urls` input and output URLs (default 1000; `422`).
+
+**Storage access outside the gateway:** staging tools, engines that read
+their work dir directly, and the pattern of a central Node whose prefix
+equals the logical prefix (for example the `default_node` where the engine
+stages inputs) worked with 0.1.0, where that Node mapped the logical prefix
+to itself. With owner directories, it maps it into each owner's directory:
+anything that writes or reads Node storage outside the gateway must use
+`<prefix><owner>/...` (see [Owner directories](#owner-directories),
+"Outside the gateway"), or keep `shared_work_dir: true` (single-tenant
+deployments only). Otherwise the tasks don't find staged inputs, and the
+engine doesn't find their outputs.
 
 **Rolling upgrades:** gateway processes of 0.1.0 and of this version map
 logical paths to different physical paths, and share one index: while
@@ -396,8 +445,26 @@ object may leave its Node).
   together; those beyond the budget run, but their outputs aren't
   recorded (`budget_exceeded`).
 - **Paths:** logical inputs and outputs whose paths hold `%`,
-  whitespace, `?`, `#`, backslashes or dot segments are
-  rejected (`400`), even if the storage would accept them.
+  whitespace, `?`, `#`, backslashes, dot segments or control characters
+  are rejected (`400`), even if the storage would accept them.
+- **Case of paths:** paths below a prefix are compared as spelled, also at
+  `http(s)` Nodes (only scheme and host are case-insensitive): the plugin
+  assumes that the storage treats paths as case-sensitive, as S3 and most
+  object stores do. At a storage that doesn't, a URL such as
+  `https://storage.example.org/WORK/x` for the prefix
+  `https://storage.example.org/work/` names the same objects, but isn't
+  mapped into the owner's directory.
+- **Storage access outside the gateway:** staging tools, engines that read
+  their work dir directly and a central `default_node` whose prefix equals
+  the logical prefix must use the owner's directory, or
+  `shared_work_dir: true` (single tenant only); see
+  [Owner directories](#owner-directories), "Outside the gateway".
+- **Forward phase only:** URLs are mapped and checked only in `forward`;
+  gateways that relay requests outside it must refuse or map the URLs that
+  `locate()` or `check_spelling()` act on (see
+  [Owner directories](#owner-directories)).
+- **URLs per task:** at most `max_task_urls` input and output URLs (default
+  1000), as the spelling check runs on each of them.
 - **Fail closed:** keep the step's `on_failure` at `fail` (the default):
   with `skip`, a failed step would forward logical URLs unchanged.
 - **Same identity:** a work dir written by one identity (for example a WES
