@@ -31,6 +31,7 @@ from foca_plugins.tes.data.placement import (
 from foca_plugins.tes.data.placement.index import owner, owner_segment
 
 PLUGIN_ID = "tes.data.placement"
+LEADING = "(it starts with whitespace or a control character)"
 ISSUER = "https://issuer.example.org"
 CONFIG: dict[str, Any] = {
     "prefix": "s3://work/",
@@ -404,6 +405,17 @@ def test_no_warning_by_default(caplog: pytest.LogCaptureFixture) -> None:
         "https://cz.example.org/work;x/a",
         "https://cz.example.org/%2577ork/x",
         "https://cz.example.org/%25252577ork/x",
+        # a scheme followed by fewer or more than two slashes or
+        # backslashes, which WHATWG URL parsers (and curl) read as `://`
+        "https:cz.example.org/work/x",
+        "https:/cz.example.org/work/x",
+        "https:///cz.example.org/work/x",
+        "http:\\cz.example.org\\work\\x",
+        "http:\\\\cz.example.org/work/x",
+        "HTTPS:/cz.example.org/work/x",
+        "s3:fi-work/x",
+        "s3:/fi-work/x",
+        "s3:\\work/x",
         # other schemes or ports at the same host
         "http://cz.example.org/work/x",
         "ftp://cz.example.org:21/work/x",
@@ -459,6 +471,16 @@ def test_canonical_urls_elsewhere_on_a_storage_host_pass(shared: bool) -> None:
         "https://3221225985/w/x",
         "https://0xc0.0.2.1/w/x",
         "https://192.0.513/w/x",
+        # IPv4-mapped IPv6 addresses of an IPv4 prefix host
+        "https://[::ffff:192.0.2.1]/w/x",
+        "https://[::FFFF:c000:201]/w/x",
+        "https:[::ffff:192.0.2.1]/w/x",
+        # zone IDs of IPv6 hosts
+        "https://[2001:db8::1%25eth0]/work/x",
+        # a zone ID with a bare `%`, whose digits must not be decoded into
+        # the address (`2001:db8::12`)
+        "https://[2001:db8::1%32]/work/x",
+        "https://[::ffff:192.0.2.1%25eth0]/w/x",
     ],
 )
 def test_other_spellings_of_ip_hosts_are_rejected(url: str) -> None:
@@ -494,6 +516,19 @@ def test_control_characters_in_matched_urls_are_rejected() -> None:
         "https://[::1]/x",
         "https://[::1/x",
         "https://" + "\u00e4" * 64 + ".example.org/x",
+        "mailto:someone@cz.example.org",
+        "data:text/plain,cz.example.org/work/x",
+        "https:other.example.org/work/x",
+        # IPv4-mapped, of no prefix's host here
+        "https://[::ffff:198.51.100.7]/w/x",
+        # `file:` URLs: the third slash starts the path, not a host
+        "file:///work/data/x.txt",
+        "file:///fi-work/x",
+        "file:/work/x",
+        # opaque URLs whose scheme-specific part names a storage host
+        "urn:fi-work/x",
+        "urn:cz.example.org/work/x",
+        "gs:fi-work/x",
     ],
 )
 def test_urls_elsewhere_keep_their_spelling(url: str) -> None:
@@ -503,3 +538,68 @@ def test_urls_elsewhere_keep_their_spelling(url: str) -> None:
         url: URL that is neither at a Node's host nor in the work dir.
     """
     assert urls(forward(harness(), make_task([url]))) == [url]
+
+
+@pytest.mark.parametrize(
+    ("url", "shown"),
+    [
+        (" https://cz.example.org/work/x SECRET", LEADING),
+        ("\t s3://fi-work/x?sig=SECRET", LEADING),
+        (
+            "https:alice:SECRET@cz.example.org/work/x",
+            "'https://cz.example.org/work/x'",
+        ),
+        (
+            "https:/alice:SECRET@cz.example.org/work/x",
+            "'https://cz.example.org/work/x'",
+        ),
+    ],
+)
+def test_rejections_name_urls_safely(url: str, shown: str) -> None:
+    """Regression: rejections name URLs without leading spaces or credentials.
+
+    The message used to show `Input URL ''` for a leading space, as the
+    redacted URL is cut at its first whitespace (which keeps what follows
+    out of failure records); spellings without `//` kept their user
+    information.
+
+    Args:
+        url: Rejected URL.
+        shown: URL as the message names it.
+    """
+    with pytest.raises(PipelineRejected) as caught:
+        harness().run_forward(fi(), make_inbound(make_task([url])), ALICE)
+    assert caught.value.code == 400
+    assert f"Input URL {shown}:" in str(caught.value)
+    assert "SECRET" not in str(caught.value)
+
+
+def test_too_many_urls_per_task_are_rejected_first() -> None:
+    """`max_task_urls` caps all URLs of a task, before any other check.
+
+    It bounds the cost of the spelling check, which runs on every URL; a
+    task over the cap is refused (422) even if one of its URLs is unsafe.
+    """
+    h = harness(max_task_urls=2)
+    many = make_task(["https://other.example.org/a", "s3://work/../b"], ["x://c"])
+    for task in (many, make_task(outputs=["x://a", "x://b", "x://c"])):
+        with pytest.raises(
+            PipelineRejected, match="At most 2 input and output URLs"
+        ) as caught:
+            h.run_forward(fi(), make_inbound(task), ALICE)
+        assert caught.value.code == 422
+    task = make_task(["https://other.example.org/a"], ["s3://fi-work/b"])
+    assert urls(forward(h, task), "outputs") == [f"s3://fi-work/{ALICE_DIR}/b"]
+
+
+def test_url_cap_comes_before_the_window_check() -> None:
+    """A task over `max_task_urls` gets its 422, also if the settings fail.
+
+    `budget_window` longer than the store's `max_ttl` fails every task
+    with a plugin error, but only after the cap.
+    """
+    h = harness(max_task_urls=1, budget_window=10**9)
+    task = make_task(["x://a", "x://b"])
+    with pytest.raises(PipelineRejected, match="At most 1 input") as caught:
+        h.run_forward(fi(), make_inbound(task), ALICE)
+    assert caught.value.code == 422

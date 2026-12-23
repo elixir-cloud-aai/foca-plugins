@@ -141,8 +141,14 @@ Limits:
   is forwarded, after routing. Locations and sizes are then those of the
   logical prefix's host, not of the Node: if the logical prefix equals a
   Node's `https` prefix, `local_input_bytes` credits data held at other
-  Nodes to that host. Don't combine `measure_input_bytes` with placement
-  until routing uses placement's index
+  Nodes to that host. Inputs at a Node's prefix are measured at the URL
+  that the client gave, too: placement 0.2.0 maps them into the owner's
+  directory at that Node (`<prefix><owner>/...`) only when the task is
+  forwarded, so the sizes are those of the plain URL, where nothing may
+  be (inputs counted as without size), or an object of the shared layout
+  of placement 0.1.0 that the backend no longer reads. Don't combine
+  `measure_input_bytes` with placement (0.1.0, or 0.2.0 with its owner
+  directories) until routing uses placement's index
   ([foca-plugins#116](https://github.com/elixir-cloud-aai/foca-plugins/issues/116)).
 
 The URLs come from clients, so, as for name resolution, slow or hostile

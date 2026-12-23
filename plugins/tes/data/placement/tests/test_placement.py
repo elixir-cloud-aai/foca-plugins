@@ -464,8 +464,8 @@ def test_unsafe_logical_inputs_are_rejected(url: str) -> None:
     assert str(info.value).endswith(UNSAFE_MESSAGE)
     assert UNSAFE_MESSAGE == (
         "paths in the logical work dir or at a Node's storage must not have"
-        " dot segments, backslashes, percent-encoding ('%'), '?', '#' or"
-        " whitespace"
+        " dot segments, backslashes, percent-encoding ('%'), '?', '#',"
+        " whitespace or control characters"
     )
 
 
