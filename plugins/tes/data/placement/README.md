@@ -291,8 +291,9 @@ the tasks that read them fail. Either:
   [Owner directories](#owner-directories) for its name), or let them
   expire and re-run the tasks that wrote them.
 
-Tasks without an owner that use the work dir are now rejected (`403`);
-with 0.1.0, they read from the `default_node`.
+Tasks without an owner that use the work dir or a Node's storage are now
+rejected (`403`), unless `shared_work_dir: true`; with 0.1.0, they read
+from the `default_node`.
 
 URLs at the host of the logical prefix or of a Node's prefix that aren't
 spelled as prefixes are (step 1 of [What it does](#what-it-does)) are now

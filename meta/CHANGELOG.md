@@ -28,11 +28,11 @@ branch. `tes.cache.tasks` is not part of this train. Pins:
 ### Breaking changes
 
 - Pin `tes.data.placement` 0.2.0 in the extras `tes`, `tes-data` and
-  `experimental`: owner directories by default, so objects written with
-  0.1.0 aren't found under their logical URLs any more (unless
-  `shared_work_dir: true`), tasks without an owner that use the work dir
-  or a Node's storage are rejected, and other spellings of URLs at a
-  prefix are rejected; a minor version bump of the train, as its pins are
+  `experimental`: owner directories by default, so (unless
+  `shared_work_dir: true`) objects written with 0.1.0 aren't found under
+  their logical URLs any more and tasks without an owner that use the work
+  dir or a Node's storage are rejected; other spellings of URLs at a
+  prefix are rejected in either case; a minor version bump of the train, as its pins are
   0.x (#159, #160, #161, #163).
 
 ### Security
