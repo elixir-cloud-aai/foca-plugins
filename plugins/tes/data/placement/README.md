@@ -55,12 +55,16 @@ each Node's prefix (see [Owner directories](#owner-directories)):
    user information, and cut before its first `?`, `#`, `%`, backslash or
    whitespace (scheme, host, port and the path up to there), as FOCA
    keeps them in failure records: a presigned URL's signature isn't kept.
-2. Rejects the task (`403`) if it has an input or output URL in the
-   logical work dir or at a Node's storage, but **no owner**: the caller
-   isn't identified, or is a service client that names no user it acts for
-   (unless `index_unattributed_clients`). Not with `shared_work_dir: true`,
-   where such tasks get no index and read from the `default_node`.
-3. Rejects the task (`422`) if an **output is in the logical work dir**
+   Also rejects (`400`) URLs at the host of the logical prefix or of a
+   Node's prefix (scheme and host or bucket, matched as above, also
+   without user information, a trailing dot of the host and an empty
+   port) that aren't spelled as prefixes are: with user information, a
+   trailing dot of the host, an empty port, or a path with empty segments
+   (`//`) or that is unsafe as above. Storage clients may read such
+   spellings as URLs below the prefix, which would bypass the owner
+   directories. Plainly spelled URLs at such a host but outside its prefix
+   stay as they are.
+2. Rejects the task (`422`) if an **output is in the logical work dir**
    but no Node's storage: it would be written where the index can't find
    it (writing outputs to the executing Node's storage is
    [foca-plugins#115](https://github.com/elixir-cloud-aai/foca-plugins/issues/115));
@@ -69,6 +73,11 @@ each Node's prefix (see [Owner directories](#owner-directories)):
    the caller's write budget (`max_writes_per_owner` entries per
    `budget_window`). This step only checks the budget; `response` takes
    it.
+3. Rejects the task (`403`) if it has an input or output URL in the
+   logical work dir or at a Node's storage, but **no owner**: the caller
+   isn't identified, or is a service client that names no user it acts for
+   (unless `index_unattributed_clients`). Not with `shared_work_dir: true`,
+   where such tasks get no index and read from the `default_node`.
 4. Rewrites the URL of each **logical input** (`inputs[].url` below the
    logical prefix) to the physical URL, in the caller's owner directory, at
    the Node that holds the object:
@@ -216,6 +225,12 @@ directory = hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:32]
 
 Consequences:
 
+- **Plain URLs in tasks:** tasks name the logical URL or the plain URL at
+  a Node (`s3://node-a-work/run/1/out.txt`), never the form with the owner
+  directory: that is mapped again, to
+  `s3://node-a-work/<owner>/<owner>/run/1/out.txt`, where nothing is. The
+  owner directory is only for tools that read or write a Node's storage
+  outside the gateway.
 - **Tasks without an owner** that use the work dir or a Node's storage are
   rejected (`403`), rather than writing to a directory nobody owns.
 - **Staged inputs:** objects that the engine or the user places at a Node's
@@ -229,13 +244,16 @@ Consequences:
   owners, with different directories (see [Limits](#limits), "Same
   identity").
 - **Isolation needs the storage's help, too:** the owner directories keep
-  the tasks of one owner from naming the objects of another through the
-  gateway. A backend that holds storage credentials for a Node's whole
-  prefix can still reach every directory if a task names a URL that the
-  gateway doesn't see as one of the Node's (for example another spelling of
-  the host that the storage accepts) or reads storage without a URL, for
-  example with its own commands; credentials scoped per owner or per task
-  are a matter for the backends and the storage.
+  the tasks of one owner from naming the objects of another in their input
+  and output URLs, as far as the gateway recognises them as URLs of a
+  Node's storage (other spellings of a Node's scheme and host are
+  rejected; see step 1 of [What it does](#what-it-does)). A backend that
+  holds storage credentials for a Node's whole prefix can still reach
+  every directory through an address of the storage that the settings
+  don't name (for example another host name of the same storage, or a
+  path-style URL of a bucket configured as `s3://<bucket>/`), or through
+  the tasks' own commands; credentials scoped per owner or per task are a
+  matter for the backends and the storage.
 
 `shared_work_dir: true` keeps the layout of version 0.1.0: all owners share
 the paths below each Node's prefix, and tasks without an owner read from
@@ -274,8 +292,9 @@ acts for) and **logical path**, both hashed into the key
 `budget_window` (the write budget). Nothing else: no physical URLs (they follow
 from the settings), no credentials, no task content. Callers without
 identity, and service clients that name no user they act for (unless
-`index_unattributed_clients`), get no entries: their logical inputs go to
-the default Node.
+`index_unattributed_clients`), get no entries: by default, their tasks
+are rejected (`403`) if they use the logical work dir or a Node's storage;
+with `shared_work_dir: true`, their logical inputs go to the default Node.
 
 Entries are per identity, so callers never learn where the objects of
 another identity are, and can't redirect its reads. With

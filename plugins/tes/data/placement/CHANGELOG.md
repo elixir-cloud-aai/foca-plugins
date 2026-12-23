@@ -18,14 +18,25 @@ in the docs).
   and tasks without an owner that use them are rejected (`403`). Objects
   written with 0.1.0 aren't moved: set `shared_work_dir: true` to keep the
   shared layout of 0.1.0 (single-tenant deployments only), or move them
-  (README, "Upgrading") (#159).
+  (README, "Upgrading") (#159, #160).
+- `LocationIndexPlugin.outputs()` returns mutable mappings, like
+  `inputs()`, as outputs at Nodes are rewritten: subclasses must return
+  the payload's own items. The new function `owner_segment()` gives the
+  name of an owner's directory (#159, #160).
 
 ### Security
 
 - Owners no longer share one layout at each Node: where backends hold
   storage credentials for a Node's prefix, the tasks of one owner could
   read, overwrite or delete the objects that the tasks of another owner
-  wrote (#159).
+  wrote. The owner directories hold for the URLs that the plugin
+  recognises as a Node's; what they don't cover (other addresses of the
+  storage, the tasks' own commands) is in the README, "Owner
+  directories" (#159, #160).
+- Reject URLs at the host of the logical prefix or of a Node's prefix that
+  aren't spelled as prefixes are (user information, a trailing dot of the
+  host, an empty port, empty or unsafe path segments), as storage clients
+  may read them as URLs below the prefix (#159, #160).
 
 ## 0.1.0
 
