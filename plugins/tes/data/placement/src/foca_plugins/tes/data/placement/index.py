@@ -23,9 +23,11 @@ from collections.abc import Iterable, Mapping, MutableMapping
 import contextlib
 from dataclasses import dataclass, field
 import hashlib
+import ipaddress
 import json
 import logging
 import re
+import socket
 from typing import Any, ClassVar
 import unicodedata
 from urllib.parse import unquote, urlsplit
@@ -73,8 +75,8 @@ def unsafe_path(path: str) -> bool:
     A path is unsafe if it has percent-encoding (`%`: encoded and plain
     spellings of one path would get different index entries, and encoded
     dots or slashes could leave the prefix), a dot segment (`.` or `..`,
-    also with path parameters such as `..;`), a backslash, `?`, `#` or
-    whitespace.
+    also with path parameters such as `..;`), a backslash, `?`, `#`,
+    whitespace or a control character.
 
     Args:
         path: Path below a prefix, as in the URL.
@@ -84,7 +86,7 @@ def unsafe_path(path: str) -> bool:
     """
     if any(char in path for char in "%?#\\"):
         return True
-    if any(char.isspace() for char in path):
+    if any(char.isspace() or char < " " or char == "\x7f" for char in path):
         return True
     return any(part.split(";")[0] in (".", "..") for part in path.split("/"))
 
@@ -388,24 +390,30 @@ _QUERY_OR_FRAGMENT = re.compile(r"[?#]")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 """Control characters, which URL parsers remove or strip (e.g., tab)."""
 
+_LEGACY_IPV4 = re.compile(r"[0-9a-fx.]+")
+"""Hosts that may be IPv4 addresses in a form that `inet_aton` accepts."""
+
 _MAX_DECODINGS = 4
 """Most rounds of percent-decoding of paths at storage hosts."""
 
 
-def _client_host(url: str) -> tuple[str, str, int | None] | None:
-    """Get the scheme, host and port of a URL as clients may read them.
+def _client_host(url: str) -> str | None:
+    """Get the host of a URL as clients may read it.
 
-    Parsed as Python's `urllib.parse.urlsplit` does, and the host also with
-    percent-encoded unreserved characters decoded, NFKC-normalized,
-    case-folded, IDNA-encoded (as clients resolve internationalized names)
-    and without trailing dots; the default port of HTTP(S) counts as none.
+    Parsed as Python's `urllib.parse.urlsplit` does, with percent-encoded
+    unreserved characters decoded, NFKC-normalized, case-folded,
+    IDNA-encoded (as clients resolve internationalized names), without
+    trailing dots, and IP addresses in their canonical form (also IPv4
+    addresses in the forms that `inet_aton` accepts, e.g., `3221225985`).
+    Scheme and port don't count: a storage may be reachable at one host
+    through several of them.
 
     Args:
         url: URL.
 
     Returns:
-        Scheme, host and port (`None` for none, `-1` for an invalid one),
-        or `None` if the URL has no scheme or host, or can't be parsed.
+        Host, or `None` if the URL has no scheme or host, or can't be
+        parsed.
     """
     try:
         parts = urlsplit(url)
@@ -419,30 +427,24 @@ def _client_host(url: str) -> tuple[str, str, int | None] | None:
         # kept as it is if it can't be encoded: compared as such
         with contextlib.suppress(UnicodeError):
             host = host.encode("idna").decode("ascii")
-    host = host.rstrip(".")
-    try:
-        port = parts.port
-    except ValueError:  # not a number, or out of range
-        port = -1
-    if port is not None and f":{port}" == _DEFAULT_PORTS.get(parts.scheme):
-        port = None
-    return parts.scheme, host, port
+    return _canonical_ip(host.rstrip("."))
 
 
-def _same_host(
-    url: tuple[str, str, int | None], prefix: tuple[str, str, int | None]
-) -> bool:
-    """Check whether a URL may be at the host of a prefix.
+def _canonical_ip(host: str) -> str:
+    """Get the canonical form of a host that is an IP address.
 
     Args:
-        url: Scheme, host and port of the URL (cf. `_client_host()`).
-        prefix: The same, of the prefix.
+        host: Host, lowercase, without brackets.
 
     Returns:
-        Whether scheme and host are equal, and the ports too, unless the
-        URL's port is invalid (then clients may read it as any).
+        The IP address in its canonical form, or the host as it is.
     """
-    return url[:2] == prefix[:2] and url[2] in (prefix[2], -1)
+    with contextlib.suppress(ValueError):
+        return str(ipaddress.ip_address(host))
+    if _LEGACY_IPV4.fullmatch(host):
+        with contextlib.suppress(OSError):
+            return str(ipaddress.IPv4Address(socket.inet_aton(host)))
+    return host
 
 
 def _split_origin(url: str) -> tuple[str, str]:
@@ -496,9 +498,8 @@ class InvalidUrl(ValueError):
 SPELLING_MESSAGE = (
     "URLs must have no control characters or leading or trailing spaces, and"
     " URLs at the host of a Node's storage or of the logical work dir must be"
-    " spelled as its prefix: scheme, host and port as in the prefix (no user"
-    " information, trailing dot or other spelling of the host or port), and no"
-    " path that could resolve to below the prefix otherwise"
+    " spelled as its prefix (scheme, host and port as in the prefix, no user"
+    " information) if their path could resolve to the prefix or below"
 )
 """Message of `InvalidUrl` for other spellings of URLs at storage hosts."""
 
@@ -577,12 +578,12 @@ class StorageMap:
         """Check a URL that is neither logical nor at a Node.
 
         Storage clients may read other spellings of a URL (e.g., with user
-        information, a trailing dot of the host, a tab, `//` or `/./` in the
-        path) as a URL below a prefix, which would bypass the mapping. A URL
-        at the host of a prefix, as clients may read it (cf.
-        `_client_host()`), must have the prefix's authority as spelled in
-        the settings (cf. `normalize()`), and a path that doesn't resolve to
-        the prefix or below it (cf. `_segments()`).
+        information, another scheme or port, a trailing dot of the host, a
+        tab, `//` or `/./` in the path) as a URL below a prefix, which would
+        bypass the mapping. A URL at the host of a prefix, as clients may
+        read it (cf. `_client_host()`), must not have a path that resolves
+        to the prefix or below it (cf. `_segments()`): only `relative()` and
+        `locate()` may match those.
 
         Args:
             url: URL that neither `relative()` nor `locate()` matched.
@@ -590,7 +591,8 @@ class StorageMap:
         Raises:
             InvalidUrl: The URL has control characters or leading or trailing
                 spaces, or is at the host of the logical prefix or of a
-                Node's prefix, but isn't spelled as prefixes are.
+                Node's prefix with a path that resolves to the prefix or
+                below.
         """
         if _CONTROL.search(url) or url != url.strip(" "):
             raise InvalidUrl(SPELLING_MESSAGE)
@@ -607,20 +609,17 @@ class StorageMap:
 
         Raises:
             InvalidUrl: The URL is at the host of the logical prefix or of a
-                Node's prefix, but isn't spelled as prefixes are.
+                Node's prefix, with a path that resolves to the prefix or
+                below.
         """
-        target = _client_host(url)
-        if target is None:
+        host = _client_host(url)
+        if host is None:
             return
-        origin, path = _split_origin(url)
+        path = _split_origin(url)[1]
         for prefix in (self.prefix, *self.nodes.values()):
-            host = _client_host(prefix)
-            if host is None or not _same_host(target, host):
+            if _client_host(prefix) != host:
                 continue
-            prefix_origin, prefix_path = _split_origin(prefix)
-            if normalize(origin) != prefix_origin:
-                raise InvalidUrl(SPELLING_MESSAGE)
-            below = _segments(prefix_path)
+            below = _segments(_split_origin(prefix)[1])
             if _segments(path)[: len(below)] == below:
                 raise InvalidUrl(SPELLING_MESSAGE)
 

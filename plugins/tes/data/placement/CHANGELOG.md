@@ -40,8 +40,10 @@ in the docs).
 - Reject other spellings of URLs at a prefix, which storage clients may
   read as URLs below it: URLs with control characters or leading or
   trailing spaces, and URLs at the host of a prefix as clients may read it
-  whose scheme, host and port aren't spelled as in the prefix, or whose
-  path resolves to below the prefix in other ways (#159, #160).
+  (whatever the scheme and port, IP addresses in canonical form) whose
+  path resolves to the prefix or below it, but that the plugin doesn't
+  match to the prefix. Control characters in paths below a prefix are
+  unsafe (#159, #160).
 
 ## 0.1.0
 

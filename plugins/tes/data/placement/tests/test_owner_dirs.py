@@ -404,6 +404,10 @@ def test_no_warning_by_default(caplog: pytest.LogCaptureFixture) -> None:
         "https://cz.example.org/work;x/a",
         "https://cz.example.org/%2577ork/x",
         "https://cz.example.org/%25252577ork/x",
+        # other schemes or ports at the same host
+        "http://cz.example.org/work/x",
+        "ftp://cz.example.org:21/work/x",
+        "https://cz.example.org:8443/work/x",
     ],
 )
 @pytest.mark.parametrize("shared", [False, True], ids=["owner-dirs", "shared"])
@@ -439,11 +443,46 @@ def test_canonical_urls_elsewhere_on_a_storage_host_pass(shared: bool) -> None:
             "https://cz.example.org/public/x?X-Amz-Signature=a%2Fb",
             "https://cz.example.org/public/x#part",
             "https://cz.example.org/public/ref%20genome.fa",
-            "https://cz.example.org:8443/work/x",
+            "http://cz.example.org:8080/public/x",
+            "https://u@cz.example.org/public/x",
         ]
     )
     payload = forward(harness(shared_work_dir=shared), task)
     assert urls(payload) == urls(task)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://[2001:db8:0:0:0:0:0:1]/work/x",
+        "https://[2001:DB8::0001]/work/x",
+        "https://3221225985/w/x",
+        "https://0xc0.0.2.1/w/x",
+        "https://192.0.513/w/x",
+    ],
+)
+def test_other_spellings_of_ip_hosts_are_rejected(url: str) -> None:
+    """Regression: IP literals are compared in their canonical form.
+
+    Args:
+        url: Other spelling of a URL at a Node whose host is an IP address.
+    """
+    nodes = {
+        "ip6": {"prefix": "https://[2001:db8::1]/work/"},
+        "ip4": {"prefix": "https://192.0.2.1/w/"},
+    }
+    h = harness(nodes=nodes, default_node=None)
+    with pytest.raises(PipelineRejected, match="spelled as its prefix") as caught:
+        h.run_forward(fi(), make_inbound(make_task([url])), ALICE)
+    assert caught.value.code == 400
+
+
+def test_control_characters_in_matched_urls_are_rejected() -> None:
+    """Regression: control characters in paths at a prefix are unsafe."""
+    for url in ("s3://fi-work/a\x01b", "s3://work/a\x7fb"):
+        with pytest.raises(PipelineRejected) as caught:
+            harness().run_forward(fi(), make_inbound(make_task([url])), ALICE)
+        assert caught.value.code == 400
 
 
 @pytest.mark.parametrize(

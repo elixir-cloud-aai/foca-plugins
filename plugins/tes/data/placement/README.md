@@ -60,21 +60,23 @@ each Node's prefix (see [Owner directories](#owner-directories)):
    directories:
    - URLs with control characters (for example a tab or newline, which
      URL parsers remove) or leading or trailing spaces;
-   - URLs at the host of the logical prefix or of a Node's prefix, as
-     clients may read the host (as Python's `urllib.parse.urlsplit` parses
-     it, also with backslashes read as slashes, as WHATWG URL parsers do;
-     with percent-encoded unreserved characters decoded,
-     NFKC-normalized, case-folded, IDNA-encoded and without trailing dots;
-     the same port, or an invalid one), whose scheme, host and port aren't
-     spelled as in the prefix (for example with user information, a
-     trailing dot, an empty port or a port with leading zeros), or whose
-     path resolves to the prefix or below it in other ways (percent-encoded,
-     with dot or empty segments, backslashes or path parameters after `;`).
+   - URLs at the host of the logical prefix or of a Node's prefix that the
+     plugin doesn't match to the prefix, but whose path resolves to the
+     prefix or below it (percent-encoded, with dot or empty segments,
+     backslashes or path parameters after `;`). The host counts as clients
+     may read it, whatever the scheme and port (for example `http://` for
+     an `https://` prefix, a port with leading zeros, or user
+     information): as Python's `urllib.parse.urlsplit` parses it, also
+     with backslashes read as slashes as WHATWG URL parsers do, with
+     percent-encoded unreserved characters decoded, NFKC-normalized,
+     case-folded, IDNA-encoded, without trailing dots, and IP addresses in
+     their canonical form (also IPv4 forms such as `3221225985`).
 
-   Plainly spelled URLs at such a host but outside its prefix stay as they
-   are, also with a query or fragment (for example presigned URLs) or a
-   percent-encoded file name. The check applies with `shared_work_dir:
-   true`, too.
+   Control characters in paths below a prefix are unsafe, like whitespace.
+   URLs at such a host but outside its prefix stay as they are, also with
+   a query or fragment (for example presigned URLs), a percent-encoded
+   file name, or another scheme or port. The check applies with
+   `shared_work_dir: true`, too.
 2. Rejects the task (`422`) if an **output is in the logical work dir**
    but no Node's storage: it would be written where the index can't find
    it (writing outputs to the executing Node's storage is
@@ -84,8 +86,9 @@ each Node's prefix (see [Owner directories](#owner-directories)):
    the caller's write budget (`max_writes_per_owner` entries per
    `budget_window`). This step only checks the budget; `response` takes
    it.
-3. Rejects the task (`403`) if it has an input or output URL in the
-   logical work dir or at a Node's storage, but **no owner**: the caller
+3. Rejects the task (`403`) if it has a logical input, or an input or
+   output URL at a Node's storage, but **no owner** (outputs in the
+   logical work dir are rejected by step 2 first, with `422`): the caller
    isn't identified, or is a service client that names no user it acts for
    (unless `index_unattributed_clients`). Not with `shared_work_dir: true`,
    where such tasks get no index and read from the `default_node`.
@@ -294,9 +297,17 @@ with 0.1.0, they read from the `default_node`.
 URLs at the host of the logical prefix or of a Node's prefix that aren't
 spelled as prefixes are (step 1 of [What it does](#what-it-does)) are now
 rejected (`400`), also with `shared_work_dir: true`: for example
-`https://storage.example.org//work/x` or a URL with user information.
-Spell them plainly. URLs anywhere with control characters or leading or
-trailing spaces, which 0.1.0 forwarded, are rejected, too.
+`https://storage.example.org//work/x`, or `http://` for an `https://`
+prefix, with a path at or below the prefix. Spell them as the prefix is.
+URLs anywhere with control characters or leading or trailing spaces, which
+0.1.0 forwarded, are rejected, too.
+
+**Rolling upgrades:** gateway processes of 0.1.0 and of this version map
+logical paths to different physical paths, and share one index: while
+both run, a task may read from the layout that the other version didn't
+write. Upgrade all processes at once (stop-first), or keep clients from
+using the work dir until all run the new version, as when the plugin is
+first enabled.
 
 ## Data stored
 
