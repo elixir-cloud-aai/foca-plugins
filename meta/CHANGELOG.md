@@ -32,14 +32,14 @@ branch. `tes.cache.tasks` is not part of this train. Pins:
   0.1.0 aren't found under their logical URLs any more (unless
   `shared_work_dir: true`), tasks without an owner that use the work dir
   are rejected, and other spellings of URLs at a prefix are rejected; a
-  minor version bump of the train, as its pins are 0.x (#159, #160, #161).
+  minor version bump of the train, as its pins are 0.x (#159, #160, #161, #163).
 
 ### Security
 
 - With `tes.data.placement` 0.2.0, owners no longer share one layout at
   each Node: where backends hold storage credentials for a Node's prefix,
   the tasks of one owner could read, overwrite or delete the objects that
-  the tasks of another owner wrote (#159, #160, #161).
+  the tasks of another owner wrote (#159, #160, #161, #163).
 
 ## 0.5.0
 
