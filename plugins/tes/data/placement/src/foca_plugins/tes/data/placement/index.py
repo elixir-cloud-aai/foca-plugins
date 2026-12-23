@@ -22,6 +22,7 @@ layout for all owners (single-tenant deployments only).
 from collections.abc import Iterable, Mapping, MutableMapping
 import contextlib
 from dataclasses import dataclass, field
+from functools import cached_property
 import hashlib
 import ipaddress
 import json
@@ -125,20 +126,30 @@ class LocationIndexConfig(BaseModel):
     Attributes:
         prefix: Logical prefix of the work dir that engines use, e.g.,
             `s3://work/`; URLs below it are logical. It may equal the
-            prefix of one Node (e.g., the central storage, where engines
-            stage inputs), which then maps to itself.
+            prefix of one Node (e.g., a central storage). With owner
+            directories (the default), that Node maps the logical prefix
+            into each owner's directory below the same prefix
+            (`s3://work/<owner>/...`), not to itself: tools and engines
+            that write or read its storage outside the gateway (e.g.,
+            staged inputs, an engine's own reads of its work dir) must use
+            the owner's directory, or `shared_work_dir` (single tenant
+            only).
         nodes: Storage of each Node, by Node name (e.g., `node-a`).
         node_label: Label of backends whose value names their Node (cf.
             the backends' `labels`); only for annotations.
         default_node: Node whose storage holds the logical objects that the
-            index doesn't know (e.g., inputs staged by the engine, objects
-            whose entries expired); without, tasks that read such objects
-            are rejected.
+            index doesn't know (e.g., objects whose entries expired, or
+            inputs staged in the owner's directory at that Node); without,
+            tasks that read such objects are rejected.
         ttl: Seconds that index entries are kept; at most the operator's
             `max_ttl` of the plugin store, which is also the default (FOCA
             caps it).
         max_urls: Most logical inputs, and most outputs at Nodes, per
             request; requests with more are rejected.
+        max_task_urls: Most input and output URLs per request in total,
+            wherever they point; requests with more are rejected before
+            any other check, which bounds the cost of the spelling check
+            (cf. `StorageMap.check_spelling()`) that every URL gets.
         max_lookups: Most store reads per request (per attempt) for
             logical inputs; requests that need more are rejected.
         max_writes_per_owner: Most index entries that one owner writes per
@@ -171,6 +182,7 @@ class LocationIndexConfig(BaseModel):
     default_node: str | None = None
     ttl: float | None = Field(default=None, ge=1, allow_inf_nan=False)
     max_urls: int = Field(default=100, ge=1, le=10_000)
+    max_task_urls: int = Field(default=1000, ge=1, le=100_000)
     max_lookups: int = Field(default=1000, ge=1, le=100_000)
     max_writes_per_owner: int = Field(default=1000, ge=1, le=10_000_000)
     budget_window: float = Field(default=86_400, ge=1, allow_inf_nan=False)
@@ -368,11 +380,13 @@ def redact(url: str) -> str:
         url: URL from a client.
 
     Returns:
-        The URL without user information, and cut before its first `?`,
-        `#`, `%`, backslash or whitespace (a query, a fragment, or one
-        that is percent-encoded or follows whitespace): scheme, host,
-        port and the path up to there.
+        The URL without leading whitespace and control characters, without
+        user information, and cut before its first `?`, `#`, `%`,
+        backslash or whitespace (a query, a fragment, or one that is
+        percent-encoded or follows whitespace): scheme, host, port and the
+        path up to there.
     """
+    url = _LEADING_JUNK.sub("", url)
     scheme, separator, rest = url.partition("://")
     if separator:
         authority, slash, path = rest.partition("/")
@@ -383,12 +397,20 @@ def redact(url: str) -> str:
 _REDACTED = re.compile(r"[?#%\\\s]")
 """Characters of a URL from which messages leave it out."""
 
+_LEADING_JUNK = re.compile(r"^[\s\x00-\x1f\x7f]+")
+"""Leading whitespace and control characters, which URL parsers strip."""
+
 
 _QUERY_OR_FRAGMENT = re.compile(r"[?#]")
 """Start of the query or fragment of a URL."""
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 """Control characters, which URL parsers remove or strip (e.g., tab)."""
+
+_SCHEME_SLASHES = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*):[/\\]*")
+"""A scheme and the slashes or backslashes after it, in any number: WHATWG
+URL parsers read `https:host`, `https:/host` and `https:///host` as
+`https://host`, and curl reads `http:/host` so, too."""
 
 _LEGACY_IPV4 = re.compile(r"[0-9a-fx.]+")
 """Hosts that may be IPv4 addresses in a form that `inet_aton` accepts."""
@@ -437,10 +459,15 @@ def _canonical_ip(host: str) -> str:
         host: Host, lowercase, without brackets.
 
     Returns:
-        The IP address in its canonical form, or the host as it is.
+        The IP address in its canonical form (IPv4-mapped IPv6 addresses,
+        e.g., `::ffff:10.0.0.5`, as the IPv4 address), or the host as it
+        is.
     """
     with contextlib.suppress(ValueError):
-        return str(ipaddress.ip_address(host))
+        address = ipaddress.ip_address(host)
+        if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+            return str(address.ipv4_mapped)
+        return str(address)
     if _LEGACY_IPV4.fullmatch(host):
         with contextlib.suppress(OSError):
             return str(ipaddress.IPv4Address(socket.inet_aton(host)))
@@ -505,7 +532,8 @@ SPELLING_MESSAGE = (
 
 UNSAFE_MESSAGE = (
     "paths in the logical work dir or at a Node's storage must not have dot"
-    " segments, backslashes, percent-encoding ('%'), '?', '#' or whitespace"
+    " segments, backslashes, percent-encoding ('%'), '?', '#', whitespace or"
+    " control characters"
 )
 """Message of `InvalidUrl` for unsafe paths."""
 
@@ -597,8 +625,10 @@ class StorageMap:
         if _CONTROL.search(url) or url != url.strip(" "):
             raise InvalidUrl(SPELLING_MESSAGE)
         # as Python reads it, and as WHATWG URL parsers do (backslashes as
-        # slashes)
-        for reading in dict.fromkeys((url, url.replace("\\", "/"))):
+        # slashes; a scheme followed by any number of slashes as `://`)
+        slashes = url.replace("\\", "/")
+        whatwg = _SCHEME_SLASHES.sub(r"\1://", slashes, count=1)
+        for reading in dict.fromkeys((url, slashes, whatwg)):
             self._check_reading(reading)
 
     def _check_reading(self, url: str) -> None:
@@ -615,13 +645,30 @@ class StorageMap:
         host = _client_host(url)
         if host is None:
             return
-        path = _split_origin(url)[1]
-        for prefix in (self.prefix, *self.nodes.values()):
-            if _client_host(prefix) != host:
-                continue
-            below = _segments(_split_origin(prefix)[1])
-            if _segments(path)[: len(below)] == below:
-                raise InvalidUrl(SPELLING_MESSAGE)
+        below = self._prefix_hosts.get(host)
+        if not below:
+            return
+        segments = _segments(_split_origin(url)[1])
+        if any(segments[: len(prefix)] == prefix for prefix in below):
+            raise InvalidUrl(SPELLING_MESSAGE)
+
+    @cached_property
+    def _prefix_hosts(self) -> dict[str | None, list[list[str]]]:
+        """Get the hosts of the prefixes, as clients may read them.
+
+        Computed once per mapping, so that the spelling check of each URL
+        costs one parse of the URL, not one per prefix.
+
+        Returns:
+            The segments of the paths of the prefixes (cf. `_segments()`),
+            by their host (cf. `_client_host()`; `None` for prefixes
+            without one, which no URL's host matches).
+        """
+        hosts: dict[str | None, list[list[str]]] = {}
+        for prefix in dict.fromkeys((self.prefix, *self.nodes.values())):
+            segments = _segments(_split_origin(prefix)[1])
+            hosts.setdefault(_client_host(prefix), []).append(segments)
+        return hosts
 
     def locate(self, url: str) -> tuple[str, str] | None:
         """Get the Node and logical path of a physical URL.
@@ -984,6 +1031,13 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
         ctx.state.pop("written", None)
         self._check_window(ctx)
         inputs = self.inputs(outbound.payload)
+        total = len(inputs) + len(self.outputs(outbound.payload))
+        if total > self.settings.max_task_urls:
+            raise Rejected(
+                f"At most {self.settings.max_task_urls} input and output URLs"
+                " per request",
+                status=422,
+            )
         logical: list[tuple[MutableMapping[str, Any], str]] = []
         at_nodes: list[tuple[MutableMapping[str, Any], str, str]] = []
         for item in inputs:
