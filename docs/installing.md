@@ -12,9 +12,9 @@ dependencies (and scanner findings) out of their images.
 
     The plugins released so far, `generic.routing.random` (0.3.0),
     `tes.routing.distance` (0.3.0), `tes.data.crypt4gh` (0.2.0),
-    `generic.routing.carbon`, `tes.routing.carbon` and
-    `tes.data.placement` (0.1.0 each), are experimental; the latest
-    release train is `foca-plugins` 0.5.0, which pins all six.
+    `tes.data.placement` (0.2.0), `generic.routing.carbon` and
+    `tes.routing.carbon` (0.1.0 each), are experimental; the latest
+    release train is `foca-plugins` 0.6.0, which pins all six.
     `tes.cache.tasks` (experimental) is not released yet.
     Distributions named below that don't exist yet are examples of the
     naming scheme.
@@ -27,9 +27,10 @@ plugins of this repository to exact versions. Each release of it is a
 [Releasing](releasing.md#versions)): plugins tested together against the
 FOCA minor version that it declares. From 0.5.0 on, the plugins and the
 release trains support one FOCA minor version at a time, the current one
-(0.5.0: FOCA 0.24, `foca>=0.24.0,<0.25`); a new FOCA minor version comes
-with new plugin releases and a new train. For an older FOCA, install an
-older train (0.4.0: FOCA 0.19 to 0.23) or older plugin releases.
+(0.5.0 and 0.6.0: FOCA 0.24, `foca>=0.24.0,<0.25`); a new FOCA minor
+version comes with new plugin releases and a new train. For an older FOCA,
+install an older train (0.4.0: FOCA 0.19 to 0.23) or older plugin
+releases.
 
 | Extra | Installs | Now |
 | --- | --- | --- |
@@ -39,7 +40,7 @@ older train (0.4.0: FOCA 0.19 to 0.23) or older plugin releases.
 | `foca-plugins[experimental]` | all experimental plugins | all six plugins |
 
 The column "Now" shows the extras on `dev`, for the next release train;
-those of `foca-plugins` 0.5.0 are the same; all need FOCA 0.24.
+those of `foca-plugins` 0.6.0 are the same; all need FOCA 0.24.
 `wes.workflow.trs`, `wes.workflow.git` and `wes.routing.workflow-type` are
 in no extra yet: they are not released yet, although FOCA 0.23.0 released
 the WES run requests of its plugin API that they need; they join a later
@@ -51,7 +52,7 @@ wait for FOCA).
 For example:
 
 ```bash
-pip install "foca-plugins[tes-routing]==0.5.0"
+pip install "foca-plugins[tes-routing]==0.6.0"
 ```
 
 The example plugin `generic.example.noop` is never published, so it is in

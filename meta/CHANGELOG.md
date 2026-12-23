@@ -8,6 +8,43 @@ release notes (Breaking changes, Features, Security, Fixes, Documentation,
 Maintenance; empty ones left out), each entry with its issue and pull
 request numbers (see "Releasing" in the docs).
 
+## 0.6.0
+
+Release train with `tes.data.placement` 0.2.0, which keeps each owner's
+objects in a directory of its own at each Node (breaking: read its upgrade
+notes,
+[README, "Upgrading", "From 0.1.0"](https://github.com/elixir-cloud-aai/foca-plugins/blob/foca-plugin-tes-data-placement-v0.2.0/plugins/tes/data/placement/README.md#from-010)).
+The other pins are those of 0.5.0. Like 0.5.0, it supports FOCA 0.24
+(`foca>=0.24.0,<0.25`), tested against FOCA 0.24.0 and FOCA's `dev`
+branch. `tes.cache.tasks` is not part of this train. Pins:
+
+- `foca-plugin-generic-routing-carbon` 0.1.0
+- `foca-plugin-generic-routing-random` 0.3.0
+- `foca-plugin-tes-data-crypt4gh` 0.2.0
+- `foca-plugin-tes-data-placement` 0.2.0
+- `foca-plugin-tes-routing-carbon` 0.1.0
+- `foca-plugin-tes-routing-distance` 0.3.0
+
+### Breaking changes
+
+- Pin `tes.data.placement` 0.2.0 in the extras `tes`, `tes-data` and
+  `experimental`: owner directories by default, so (unless
+  `shared_work_dir: true`) objects written with 0.1.0 aren't found under
+  their logical URLs any more and tasks without an owner that use the work
+  dir or a Node's storage are rejected; other spellings of URLs at a
+  prefix are rejected in either case; a minor version bump of the train,
+  as its pins are 0.x (#159, #160, #161, #163).
+
+### Security
+
+- With `tes.data.placement` 0.2.0, owners no longer share one layout at
+  each Node by default (unless `shared_work_dir: true`): where backends
+  hold storage credentials for a Node's prefix, the tasks of one owner
+  could read, overwrite or delete the objects that the tasks of another
+  owner wrote. The owner directories hold for the URLs that the plugin
+  recognises as a Node's; what they don't cover is in its README, "Owner
+  directories" (#159, #160, #161, #163).
+
 ## 0.5.0
 
 Release train with the carbon-aware routing plugins and the location

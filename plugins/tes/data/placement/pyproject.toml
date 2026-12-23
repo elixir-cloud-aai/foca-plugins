@@ -12,7 +12,7 @@ build-backend = "setuptools.build_meta"
 name = "foca-plugin-tes-data-placement"
 # SemVer, bumped in the release pull request (tag
 # `foca-plugin-tes-data-placement-v<version>`; see "Releasing" in the docs)
-version = "0.1.0"
+version = "0.2.0"
 description = "FOCA gateway plugin that maps a logical work dir to the storage of each Node and indexes where task outputs are written"
 readme = "README.md"
 # FOCA's `requires-python` (plugins run in the environments of FOCA apps)
