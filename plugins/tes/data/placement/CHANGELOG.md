@@ -15,7 +15,8 @@ owner can no longer read, overwrite or delete what the tasks of another
 owner wrote, and other spellings of URLs at a prefix are rejected. Objects
 written with 0.1.0 aren't moved, tasks without an owner that use the work
 dir or a Node's storage are rejected (unless `shared_work_dir: true`), and
-processes of 0.1.0 and 0.2.0 must not run side by side: read the upgrade notes before upgrading
+processes of 0.1.0 and 0.2.0 must not run side by side: read the upgrade
+notes before upgrading
 ([README, "Upgrading", "From 0.1.0"](https://github.com/elixir-cloud-aai/foca-plugins/blob/foca-plugin-tes-data-placement-v0.2.0/plugins/tes/data/placement/README.md#from-010)).
 It needs FOCA 0.24, as 0.1.0 does.
 
@@ -26,10 +27,10 @@ It needs FOCA 0.24, as 0.1.0 does.
   the user a service client acts for): every URL of a task in the logical
   work dir or at a Node's storage is mapped into the caller's directory,
   and tasks without an owner that use them are rejected (`403`; not with
-  `shared_work_dir: true`, see below). Objects
-  written with 0.1.0 aren't moved: set `shared_work_dir: true` to keep the
-  shared layout of 0.1.0 (single-tenant deployments only), or move them
-  (README, "Upgrading") (#159, #160).
+  `shared_work_dir: true`, see below). Objects written with 0.1.0 aren't
+  moved: set `shared_work_dir: true` to keep the shared layout of 0.1.0
+  (single-tenant deployments only), or move them (README, "Upgrading")
+  (#159, #160).
 - Reject URLs at the host of the logical prefix or of a Node's prefix that
   aren't spelled as prefixes are, and URLs with control characters or
   leading or trailing spaces, also with `shared_work_dir: true` (see
@@ -41,13 +42,13 @@ It needs FOCA 0.24, as 0.1.0 does.
 
 ### Security
 
-- Owners no longer share one layout at each Node: where backends hold
-  storage credentials for a Node's prefix, the tasks of one owner could
-  read, overwrite or delete the objects that the tasks of another owner
-  wrote. The owner directories hold for the URLs that the plugin
-  recognises as a Node's; what they don't cover (other addresses of the
-  storage, the tasks' own commands) is in the README, "Owner
-  directories" (#159, #160).
+- Owners no longer share one layout at each Node by default (unless
+  `shared_work_dir: true`): where backends hold storage credentials for a
+  Node's prefix, the tasks of one owner could read, overwrite or delete
+  the objects that the tasks of another owner wrote. The owner directories
+  hold for the URLs that the plugin recognises as a Node's; what they
+  don't cover (other addresses of the storage, the tasks' own commands) is
+  in the README, "Owner directories" (#159, #160).
 - Reject other spellings of URLs at a prefix, which storage clients may
   read as URLs below it: URLs with control characters or leading or
   trailing spaces, and URLs at the host of a prefix as clients may read it

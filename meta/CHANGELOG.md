@@ -32,8 +32,8 @@ branch. `tes.cache.tasks` is not part of this train. Pins:
   `shared_work_dir: true`) objects written with 0.1.0 aren't found under
   their logical URLs any more and tasks without an owner that use the work
   dir or a Node's storage are rejected; other spellings of URLs at a
-  prefix are rejected in either case; a minor version bump of the train, as its pins are
-  0.x (#159, #160, #161, #163).
+  prefix are rejected in either case; a minor version bump of the train,
+  as its pins are 0.x (#159, #160, #161, #163).
 
 ### Security
 
