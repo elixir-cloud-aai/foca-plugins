@@ -508,6 +508,7 @@ def test_store_errors_propagate_from_index() -> None:
         ("https:u:SECRET@host.org/a", "https://host.org/a"),
         ("HTTPS:///u:SECRET@host.org/a", "HTTPS://host.org/a"),
         ("file:///u:p@x/a", "file:///u:p@x/a"),
+        ("file:u:SECRET@x/a", "file:x/a"),
     ],
 )
 def test_redact(url: str, shown: str) -> None:

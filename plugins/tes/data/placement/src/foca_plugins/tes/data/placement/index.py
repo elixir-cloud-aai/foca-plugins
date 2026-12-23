@@ -392,11 +392,16 @@ def redact(url: str) -> str:
     if separator:
         authority, slash, path = rest.partition("/")
         url = f"{scheme}://{authority.rpartition('@')[2]}{slash}{path}"
+    else:  # e.g., `file:u:p@host/x`
+        url = _OPAQUE_USER.sub(r"\1", url, count=1)
     return _REDACTED.split(url, maxsplit=1)[0]
 
 
 _REDACTED = re.compile(r"[?#%\\\s]")
 """Characters of a URL from which messages leave it out."""
+
+_OPAQUE_USER = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*:)[^/]*@")
+"""User information after a scheme without `//`."""
 
 _LEADING_JUNK = re.compile(r"^[\s\x00-\x1f\x7f]+")
 """Leading whitespace and control characters, which URL parsers strip."""
@@ -462,7 +467,12 @@ def _client_host(url: str) -> str | None:
         return None
     if not parts.scheme or not parts.hostname:
         return None
-    host = _ENCODED.sub(_decode_unreserved, parts.hostname)
+    host = parts.hostname
+    if ":" in host:
+        # an IPv6 address: its zone ID goes before any decoding, so that a
+        # bare `%` (`[2001:db8::1%32]`) isn't decoded into the address
+        host = host.partition("%")[0]
+    host = _ENCODED.sub(_decode_unreserved, host)
     host = unicodedata.normalize("NFKC", host).casefold()
     if not host.isascii():
         # kept as it is if it can't be encoded: compared as such

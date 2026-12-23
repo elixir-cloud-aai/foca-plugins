@@ -476,6 +476,9 @@ def test_canonical_urls_elsewhere_on_a_storage_host_pass(shared: bool) -> None:
         "https:[::ffff:192.0.2.1]/w/x",
         # zone IDs of IPv6 hosts
         "https://[2001:db8::1%25eth0]/work/x",
+        # a zone ID with a bare `%`, whose digits must not be decoded into
+        # the address (`2001:db8::12`)
+        "https://[2001:db8::1%32]/work/x",
         "https://[::ffff:192.0.2.1%25eth0]/w/x",
     ],
 )
