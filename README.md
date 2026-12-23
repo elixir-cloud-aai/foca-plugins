@@ -55,7 +55,7 @@ develops them against FOCA's `dev` branch, although FOCA 0.23.0 released
 the WES run requests that they need; they join a later train.
 `tes.cache.tasks` (an owner-scoped job cache for TES gateways,
 experimental) is not released yet either. The latest release train is
-`foca-plugins` 0.5.0.
+`foca-plugins` 0.6.0.
 <!-- --8<-- [end:status] -->
 
 **Read the [documentation][docs]** for installing plugins, writing them,
@@ -68,7 +68,7 @@ Install plugins into the environment of the gateway app, usually in an
 image derived from the app's image, then enable them in the app's
 configuration (FOCA's `plugins` section): installed is not enabled. Either
 a group or subgroup of a release train, as an extra of the meta
-distribution `foca-plugins` (e.g., `foca-plugins[tes]==0.5.0`), or single
+distribution `foca-plugins` (e.g., `foca-plugins[tes]==0.6.0`), or single
 plugin distributions (`foca-plugin-<group>-<subgroup>-<name>`).
 <!-- --8<-- [end:install] -->
 

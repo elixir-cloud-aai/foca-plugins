@@ -7,7 +7,17 @@ Features, Security, Fixes, Documentation, Maintenance; empty ones left
 out), each entry with its issue and pull request numbers (see "Releasing"
 in the docs).
 
-## Unreleased
+## 0.2.0
+
+Owner directories (breaking): each owner's objects are kept in a
+directory of its own below each Node's prefix, so that the tasks of one
+owner can no longer read, overwrite or delete what the tasks of another
+owner wrote, and other spellings of URLs at a prefix are rejected. Objects
+written with 0.1.0 aren't moved, tasks without an owner that use the work
+dir are rejected, and processes of 0.1.0 and 0.2.0 must not run side by
+side: read the upgrade notes before upgrading
+([README, "Upgrading", "From 0.1.0"](https://github.com/elixir-cloud-aai/foca-plugins/blob/foca-plugin-tes-data-placement-v0.2.0/plugins/tes/data/placement/README.md#from-010)).
+It needs FOCA 0.24, as 0.1.0 does.
 
 ### Breaking changes
 

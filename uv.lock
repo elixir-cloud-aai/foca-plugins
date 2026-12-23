@@ -1376,7 +1376,7 @@ requires-dist = [
 
 [[package]]
 name = "foca-plugin-tes-data-placement"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "plugins/tes/data/placement" }
 dependencies = [
     { name = "foca" },
@@ -1468,7 +1468,7 @@ requires-dist = [
 
 [[package]]
 name = "foca-plugins"
-version = "0.5.0"
+version = "0.6.0"
 source = { editable = "meta" }
 dependencies = [
     { name = "foca" },
