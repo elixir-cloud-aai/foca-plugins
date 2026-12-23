@@ -379,9 +379,75 @@ _REDACTED = re.compile(r"[?#%\\\s]")
 """Characters of a URL from which messages leave it out."""
 
 
+def _split_authority(authority: str) -> tuple[str, str]:
+    """Split the host and port of an authority without user information.
+
+    Args:
+        authority: Authority, e.g., `host:443`, `host.` or `[::1]:8080`.
+
+    Returns:
+        Host and port (empty if none, or empty after `:`).
+    """
+    host, colon, port = authority.rpartition(":")
+    bracketed = "[" not in host or host.endswith("]")  # an IPv6 host with port
+    if colon and (port.isdigit() or not port) and bracketed:
+        return host, port
+    return authority, ""
+
+
+def _host(url: str) -> str | None:
+    """Get the scheme and host of a URL as storage clients read them.
+
+    Args:
+        url: URL.
+
+    Returns:
+        `<scheme>://<host>[:<port>]`, normalized as by `normalize()`, also
+        without user information, a trailing dot of the host and an empty
+        port; `None` if the URL has no scheme.
+    """
+    scheme, separator, rest = url.partition("://")
+    if not separator:
+        return None
+    host, port = _split_authority(rest.partition("/")[0].rpartition("@")[2])
+    host = host.rstrip(".")
+    return normalize(f"{scheme}://{host}{':' if port else ''}{port}")
+
+
+def _canonical(url: str) -> bool:
+    """Check whether a URL is spelled as prefixes are.
+
+    Args:
+        url: URL.
+
+    Returns:
+        Whether it has no user information, no trailing dot of the host, no
+        empty port, and a safe path (cf. `unsafe_path()`) without empty
+        segments.
+    """
+    authority, _, path = url.partition("://")[2].partition("/")
+    host, _ = _split_authority(authority)
+    return not (
+        "@" in authority
+        or authority.endswith(":")
+        or host.endswith(".")
+        or path.startswith("/")
+        or "//" in path
+        or unsafe_path(path)
+    )
+
+
 class InvalidUrl(ValueError):
     """A URL can't be mapped safely (e.g., it has dot segments)."""
 
+
+SPELLING_MESSAGE = (
+    "URLs at the host of a Node's storage or of the logical work dir must be"
+    " spelled as its prefix: no user information, trailing dot of the host or"
+    " empty port, and no empty or dot segments, backslashes, percent-encoding"
+    " ('%'), '?', '#' or whitespace in the path"
+)
+"""Message of `InvalidUrl` for other spellings of URLs at storage hosts."""
 
 UNSAFE_MESSAGE = (
     "paths in the logical work dir or at a Node's storage must not have dot"
@@ -453,6 +519,27 @@ class StorageMap:
         if segment is None:
             return f"{self.nodes[node]}{path}"
         return f"{self.nodes[node]}{segment}/{path}"
+
+    def check_spelling(self, url: str) -> None:
+        """Check a URL that is neither logical nor at a Node.
+
+        Storage clients may read other spellings of a URL (e.g., with user
+        information, a trailing dot of the host, or `//` or `/./` in the
+        path) as a URL below a prefix, which would bypass the mapping.
+
+        Args:
+            url: URL that neither `relative()` nor `locate()` matched.
+
+        Raises:
+            InvalidUrl: The URL is at the host of the logical prefix or of a
+                Node's prefix, but isn't spelled as prefixes are.
+        """
+        host = _host(url)
+        if host is None or _canonical(url):
+            return
+        prefixes = (self.prefix, *self.nodes.values())
+        if any(_host(prefix) == host for prefix in prefixes):
+            raise InvalidUrl(SPELLING_MESSAGE)
 
     def locate(self, url: str) -> tuple[str, str] | None:
         """Get the Node and logical path of a physical URL.
@@ -821,14 +908,17 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
             try:
                 path = self.storage.relative(item["url"])
                 located = self.storage.locate(item["url"]) if path is None else None
+                if path is None and located is None:
+                    self.storage.check_spelling(item["url"])
             except InvalidUrl as exc:
                 raise Rejected(f"Input URL {redact(item['url'])!r}: {exc}") from exc
             if path is not None:
                 logical.append((item, path))
             elif located is not None:
                 at_nodes.append((item, *located))
-        written = self._written(outbound.payload)
-        segment = self._segment(ctx, bool(logical or at_nodes or written))
+        outputs = self._outputs_at_nodes(outbound.payload)
+        written = self._written(outputs)
+        segment = self._segment(ctx, bool(logical or at_nodes or outputs))
         if (
             len(logical) > self.settings.max_urls
             or len(written) > self.settings.max_urls
@@ -864,7 +954,7 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
                 counts["remote"] += 1
             item["url"] = self.storage.physical(path, node, segment)
         if segment is not None:
-            self._isolate(outbound.payload, at_nodes, segment)
+            self._isolate([*at_nodes, *outputs], segment)
         if logical:
             ctx.record("inputs_from_index", counts["index"])
             ctx.record("inputs_at_default_node", counts["default"])
@@ -943,15 +1033,17 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
         """
         return False
 
-    def _written(self, payload: Any) -> list[tuple[str, str, bool]]:
+    def _outputs_at_nodes(
+        self, payload: Any
+    ) -> list[tuple[MutableMapping[str, Any], str, str]]:
         """Get the outputs that are written to a Node's storage.
 
         Args:
             payload: Payload of the outbound request.
 
         Returns:
-            Node name, logical path and whether it's a directory, of each
-            output below a Node's prefix, without duplicates, in order.
+            Each output below a Node's prefix, with the Node's name and the
+            output's path below the prefix (its logical path), in order.
 
         Raises:
             Rejected: An output's path at a Node, or in the logical work
@@ -959,12 +1051,14 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
                 but no Node's storage (422): it would be written where the
                 index can't find it.
         """
-        found: dict[tuple[str, str], bool] = {}
+        found: list[tuple[MutableMapping[str, Any], str, str]] = []
         for item in self.outputs(payload):
             url = item["url"]
             try:
                 located = self.storage.locate(url)
                 logical = self.storage.relative(url) if located is None else None
+                if located is None and logical is None:
+                    self.storage.check_spelling(url)
             except InvalidUrl as exc:
                 raise Rejected(f"Output URL {redact(url)!r}: {exc}") from exc
             if logical is not None:
@@ -974,10 +1068,27 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
                     status=422,
                 )
             if located is not None:
-                node, path = located
-                directory = path.endswith("/") or self.is_directory(item)
-                key = (node, path.rstrip("/"))
-                found[key] = found.get(key, False) or directory
+                found.append((item, *located))
+        return found
+
+    def _written(
+        self, outputs: list[tuple[MutableMapping[str, Any], str, str]]
+    ) -> list[tuple[str, str, bool]]:
+        """Get the index entries of the outputs at Nodes.
+
+        Args:
+            outputs: Outputs at Nodes, each with its Node and path (cf.
+                `_outputs_at_nodes()`).
+
+        Returns:
+            Node name, logical path and whether it's a directory, of each
+            output, without duplicates, in order.
+        """
+        found: dict[tuple[str, str], bool] = {}
+        for item, node, path in outputs:
+            directory = path.endswith("/") or self.is_directory(item)
+            key = (node, path.rstrip("/"))
+            found[key] = found.get(key, False) or directory
         return [(node, path, directory) for (node, path), directory in found.items()]
 
     def _segment(self, ctx: Context, used: bool) -> str | None:
@@ -1013,23 +1124,18 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
 
     def _isolate(
         self,
-        payload: Any,
-        inputs: list[tuple[MutableMapping[str, Any], str, str]],
+        items: list[tuple[MutableMapping[str, Any], str, str]],
         segment: str,
     ) -> None:
-        """Map the inputs and outputs at Nodes into the owner's sub-prefix.
+        """Map inputs and outputs at Nodes into the owner's sub-prefix.
 
         Args:
-            payload: Payload of the outbound request (changed in place).
-            inputs: Inputs at Nodes, each with its Node and path.
+            items: Inputs and outputs at Nodes (changed in place), each with
+                its Node and path below the Node's prefix.
             segment: Sub-prefix of the owner.
         """
-        for item, node, path in inputs:
+        for item, node, path in items:
             item["url"] = self.storage.physical(path, node, segment)
-        for item in self.outputs(payload):
-            located = self.storage.locate(item["url"])  # checked in `_written`
-            if located is not None:
-                item["url"] = self.storage.physical(located[1], located[0], segment)
 
     def _check_window(self, ctx: Context) -> None:
         """Check that the store keeps the write budgets for their window.

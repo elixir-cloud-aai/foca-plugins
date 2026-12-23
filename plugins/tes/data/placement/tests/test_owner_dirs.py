@@ -334,3 +334,89 @@ def test_shared_work_dir_keeps_the_shared_layout(
     assert urls(forward(h, make_task(["s3://work/a"]), Principal())) == [
         "https://cz.example.org/work/a"
     ]
+
+
+def test_owner_directory_urls_are_mapped_again() -> None:
+    """URLs that already hold the caller's own directory are nested again.
+
+    Tasks name plain Node or logical URLs; the README says so.
+    """
+    payload = forward(harness(), make_task([f"s3://fi-work/{ALICE_DIR}/staged/a"]))
+    assert urls(payload) == [f"s3://fi-work/{ALICE_DIR}/{ALICE_DIR}/staged/a"]
+
+
+def test_limits_apply_with_owner_directories() -> None:
+    """`max_urls` counts the URLs as before, with owner directories."""
+    with pytest.raises(PipelineRejected, match="At most 1") as caught:
+        harness(max_urls=1).run_forward(
+            fi(), make_inbound(make_task(["s3://work/a", "s3://work/b"])), ALICE
+        )
+    assert caught.value.code == 422
+
+
+def test_no_warning_by_default(caplog: pytest.LogCaptureFixture) -> None:
+    """Owner directories (the default) log no warning.
+
+    Args:
+        caplog: Captured log records.
+    """
+    with caplog.at_level(logging.WARNING):
+        harness()
+    assert "single-tenant" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://cz.example.org./work/x",
+        "https://u@cz.example.org/work/x",
+        "https://cz.example.org:/work/x",
+        "https://cz.example.org:443/%77ork/x",
+        "https://cz.example.org//work/x",
+        "https://cz.example.org/./work/x",
+        "s3://u@fi-work/x",
+        "s3://fi-work./x",
+        "s3://FI-WORK.:/x",
+        "s3://work./x",
+    ],
+)
+@pytest.mark.parametrize("shared", [False, True], ids=["owner-dirs", "shared"])
+def test_other_spellings_of_storage_hosts_are_rejected(url: str, shared: bool) -> None:
+    """Regression: URLs at a storage host must be in the form of its prefix.
+
+    Storage clients read these spellings as URLs below the prefix, which
+    would bypass the owner directories (400, inputs and outputs).
+
+    Args:
+        url: Other spelling of a URL at a Node or in the work dir.
+        shared: Whether the work dir is shared.
+    """
+    h = harness(shared_work_dir=shared)
+    for task in (make_task([url]), make_task(outputs=[url])):
+        with pytest.raises(PipelineRejected, match="spelled as its prefix") as caught:
+            h.run_forward(fi(), make_inbound(task), ALICE)
+        assert caught.value.code == 400
+
+
+def test_canonical_urls_elsewhere_on_a_storage_host_pass() -> None:
+    """Plain URLs outside the prefix, on a Node's host, stay as they are."""
+    payload = forward(harness(), make_task(["https://cz.example.org/public/x"]))
+    assert urls(payload) == ["https://cz.example.org/public/x"]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "relative/x",
+        "https://u@other.example.org/./x",
+        "https://[::1]:8080/x",
+        "https://[::1]/x",
+    ],
+)
+def test_urls_elsewhere_keep_their_spelling(url: str) -> None:
+    """URLs without scheme, or at other hosts, aren't checked or changed.
+
+    Args:
+        url: URL that is neither at a Node's host nor in the work dir.
+    """
+    assert urls(forward(harness(), make_task([url]))) == [url]
