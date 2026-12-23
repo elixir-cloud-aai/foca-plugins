@@ -21,7 +21,7 @@ no request data.
 | Maturity | experimental |
 | Data transfers | none |
 | Data stored | per owner and logical output URL (both hashed), the name of the Node that holds the object (see [Data stored](#data-stored)) |
-| FOCA | 0.24 and 0.25 (`>=0.24.0,<0.26`; see [FOCA versions](#foca-versions)) |
+| FOCA | 0.24 (`>=0.24.0,<0.25`; see [FOCA versions](#foca-versions)) |
 
 Part of federated data placement
 ([generic-issues#235](https://github.com/elixir-cloud-aai/generic-issues/issues/235)):
@@ -481,12 +481,9 @@ object may leave its Node).
 ## FOCA versions
 
 The plugin reads the plugin store's `max_ttl` (`ctx.store.max_ttl`), which
-FOCA adds in 0.24.0. It supports FOCA 0.24 and 0.25
-(`foca>=0.24.0,<0.26`), so that gateways can move to FOCA 0.25 with this
-release; FOCA 0.25's changes to the plugin API are additive
-([foca#880](https://github.com/elixir-cloud-aai/foca/issues/880)).
-CI tests it with FOCA 0.24.0 and FOCA's `dev` branch (0.25 before its
-release).
+FOCA adds in 0.24.0. Like all plugins of the repository, it supports the
+current FOCA minor version only (`foca>=0.24.0,<0.25`); CI tests it with
+FOCA 0.24.0 and FOCA's `dev` branch.
 
 ## Installation
 

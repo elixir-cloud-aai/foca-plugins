@@ -232,20 +232,8 @@ plugins start from it) and the meta distribution require
 `foca>=<minor>.0,<next minor>` (now `foca>=0.24.0,<0.25`), released or
 not, and CI tests that minor's first release and FOCA's `dev` branch.
 Older FOCA versions keep the plugin releases and trains that supported
-them (up to 0.4.0: FOCA 0.19 to 0.23).
-
-One exception, for the move to FOCA 0.25, whose changes to the plugin API
-are additive (its release issue,
-[foca#880](https://github.com/elixir-cloud-aai/foca/issues/880)):
-`tes.data.placement` 0.2.0 and the meta distribution of train 0.6.0 also
-allow the next minor (`foca>=0.24.0,<0.26`, tested with FOCA 0.24.0 and
-FOCA's `dev` branch, which holds those changes), so that gateways can move
-to FOCA 0.25 with them. The other plugins keep `foca>=0.24.0,<0.25` until
-the steps below; no extra of 0.6.0 that pins plugins installs on FOCA
-0.25.
-
-When FOCA releases a new minor version (Dependabot proposes it for
-`uv.lock`), in one pull request:
+them (up to 0.4.0: FOCA 0.19 to 0.23). When FOCA releases a new
+minor version (Dependabot proposes it for `uv.lock`), in one pull request:
 
 1. Replace the release in the test matrix (`ci.yml`, job `test`): in the
    list `foca`, in its `include` entry (`foca-spec`, for example
