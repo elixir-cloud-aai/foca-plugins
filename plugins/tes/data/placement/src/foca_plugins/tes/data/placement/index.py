@@ -29,6 +29,7 @@ import json
 import logging
 import re
 import socket
+from types import MappingProxyType
 from typing import Any, ClassVar
 import unicodedata
 from urllib.parse import unquote, urlsplit
@@ -380,14 +381,15 @@ def redact(url: str) -> str:
         url: URL from a client.
 
     Returns:
-        The URL without leading whitespace and control characters, with
-        `://` after its scheme as clients may read it (cf.
-        `_whatwg_scheme()`), without user information, and cut before its
-        first `?`, `#`, `%`, backslash or whitespace (a query, a fragment,
-        or one that is percent-encoded or follows whitespace): scheme,
-        host, port and the path up to there.
+        The URL with `://` after a special scheme as clients may read it
+        (cf. `_whatwg_scheme()`), without user information, and cut before
+        its first `?`, `#`, `%`, backslash, whitespace or control character
+        (a query, a fragment, or one that is percent-encoded or follows
+        whitespace): scheme, host, port and the path up to there; empty if
+        the URL starts with whitespace or a control character (cf.
+        `shown()`).
     """
-    url = _whatwg_scheme(_LEADING_JUNK.sub("", url))
+    url = _whatwg_scheme(url, _SPECIAL_SCHEMES)
     scheme, separator, rest = url.partition("://")
     if separator:
         authority, slash, path = rest.partition("/")
@@ -397,14 +399,28 @@ def redact(url: str) -> str:
     return _REDACTED.split(url, maxsplit=1)[0]
 
 
-_REDACTED = re.compile(r"[?#%\\\s]")
+_REDACTED = re.compile(r"[?#%\\\s\x00-\x1f\x7f]")
 """Characters of a URL from which messages leave it out."""
+
+
+def shown(url: str) -> str:
+    """Name a URL in a rejection message.
+
+    Args:
+        url: URL from a client.
+
+    Returns:
+        The redacted URL (cf. `redact()`), quoted, or a description if
+        nothing of it may be shown.
+    """
+    redacted = redact(url)
+    if redacted:
+        return repr(redacted)
+    return "(it starts with whitespace or a control character)"
+
 
 _OPAQUE_USER = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*:)[^/]*@")
 """User information after a scheme without `//`."""
-
-_LEADING_JUNK = re.compile(r"^[\s\x00-\x1f\x7f]+")
-"""Leading whitespace and control characters, which URL parsers strip."""
 
 
 _QUERY_OR_FRAGMENT = re.compile(r"[?#]")
@@ -417,21 +433,31 @@ _SCHEME_SLASHES = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*):[/\\]*")
 """A scheme and the slashes or backslashes after it, in any number."""
 
 
-def _whatwg_scheme(url: str) -> str:
+_SPECIAL_SCHEMES = frozenset({"ftp", "http", "https", "ws", "wss"})
+"""Schemes whose URLs WHATWG URL parsers always read with a host."""
+
+
+def _whatwg_scheme(url: str, schemes: frozenset[str]) -> str:
     """Read a scheme followed by any number of slashes as `<scheme>://`.
 
     WHATWG URL parsers read `https:host`, `https:/host` and
     `https:///host` as `https://host`, and curl reads `http:/host` so,
-    too. Not for `file` URLs, where `file:///path` has no host.
+    too. Only for hierarchical schemes (the special ones, and those of
+    storage prefixes); never for `file`, where `file:///path` has no
+    host, nor for opaque URLs such as `urn:` or `mailto:`.
 
     Args:
         url: URL.
+        schemes: Lowercase schemes to read so.
 
     Returns:
         The URL with `://` after its scheme, or as it is.
     """
     match = _SCHEME_SLASHES.match(url)
-    if match is None or match.group(1).lower() == "file":
+    if match is None:
+        return url
+    scheme = match.group(1).lower()
+    if scheme == "file" or scheme not in schemes:
         return url
     return f"{match.group(1)}://{url[match.end() :]}"
 
@@ -584,6 +610,14 @@ class StorageMap:
     prefix: str
     nodes: Mapping[str, str] = field(hash=False)
 
+    def __post_init__(self) -> None:
+        """Keep a read-only copy of the Nodes' prefixes.
+
+        The spelling check caches the prefixes' hosts (`_prefix_hosts`),
+        so the mapping must not change afterwards.
+        """
+        object.__setattr__(self, "nodes", MappingProxyType(dict(self.nodes)))
+
     @classmethod
     def from_config(cls, config: LocationIndexConfig) -> "StorageMap":
         """Build the mapping from the admin settings.
@@ -657,7 +691,8 @@ class StorageMap:
         # as Python reads it, and as WHATWG URL parsers do (backslashes as
         # slashes; a scheme followed by any number of slashes as `://`)
         slashes = url.replace("\\", "/")
-        for reading in dict.fromkeys((url, slashes, _whatwg_scheme(slashes))):
+        whatwg = _whatwg_scheme(slashes, self._hierarchical)
+        for reading in dict.fromkeys((url, slashes, whatwg)):
             self._check_reading(reading)
 
     def _check_reading(self, url: str) -> None:
@@ -680,6 +715,17 @@ class StorageMap:
         segments = _segments(_split_origin(url)[1])
         if any(segments[: len(prefix)] == prefix for prefix in below):
             raise InvalidUrl(SPELLING_MESSAGE)
+
+    @cached_property
+    def _hierarchical(self) -> frozenset[str]:
+        """Get the schemes that the spelling check reads with a host.
+
+        Returns:
+            The special schemes of WHATWG URL parsers and the schemes of
+            the prefixes (e.g., `s3`), lowercase.
+        """
+        prefixes = (self.prefix, *self.nodes.values())
+        return _SPECIAL_SCHEMES | {p.partition(":")[0] for p in prefixes}
 
     @cached_property
     def _prefix_hosts(self) -> dict[str | None, list[list[str]]]:
@@ -1049,11 +1095,13 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
             ctx: Context of the call.
 
         Raises:
-            Rejected: An input or output URL in the work dir or at a Node
-                is unsafe (400); the request uses the work dir or a Node's
-                storage, but has no owner, and the work dir isn't shared
-                (403); an output is in the logical work dir, but
-                no Node's storage; an input's location is unknown and
+            Rejected: The request has more than `max_task_urls` input and
+                output URLs in total (422, before any other check); an
+                input or output URL in the work dir or at a Node is unsafe,
+                or another spelling of one (400); the request uses the work
+                dir or a Node's storage, but has no owner, and the work dir
+                isn't shared (403); an output is in the logical work dir,
+                but no Node's storage; an input's location is unknown and
                 there's no default Node; the request has more than
                 `max_urls` logical inputs or outputs at Nodes, needs more
                 than `max_lookups` store reads, or exceeds the owner's
@@ -1064,7 +1112,6 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
                 `max_ttl` (the step fails for every task).
         """
         ctx.state.pop("written", None)
-        self._check_window(ctx)
         inputs = self.inputs(outbound.payload)
         total = len(inputs) + len(self.outputs(outbound.payload))
         if total > self.settings.max_task_urls:
@@ -1073,6 +1120,7 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
                 " per request",
                 status=422,
             )
+        self._check_window(ctx)
         logical: list[tuple[MutableMapping[str, Any], str]] = []
         at_nodes: list[tuple[MutableMapping[str, Any], str, str]] = []
         for item in inputs:
@@ -1082,7 +1130,7 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
                 if path is None and located is None:
                     self.storage.check_spelling(item["url"])
             except InvalidUrl as exc:
-                raise Rejected(f"Input URL {redact(item['url'])!r}: {exc}") from exc
+                raise Rejected(f"Input URL {shown(item['url'])}: {exc}") from exc
             if path is not None:
                 logical.append((item, path))
             elif located is not None:
@@ -1114,7 +1162,7 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
                 node = self.settings.default_node
                 if node is None:
                     raise Rejected(
-                        f"Input URL {redact(item['url'])!r} is in the logical work dir,"
+                        f"Input URL {shown(item['url'])} is in the logical work dir,"
                         " but its location is unknown",
                         status=422,
                     )
@@ -1231,10 +1279,10 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
                 if located is None and logical is None:
                     self.storage.check_spelling(url)
             except InvalidUrl as exc:
-                raise Rejected(f"Output URL {redact(url)!r}: {exc}") from exc
+                raise Rejected(f"Output URL {shown(url)}: {exc}") from exc
             if logical is not None:
                 raise Rejected(
-                    f"Output URL {redact(url)!r} is in the logical work dir; outputs"
+                    f"Output URL {shown(url)} is in the logical work dir; outputs"
                     " must be written to a Node's storage",
                     status=422,
                 )

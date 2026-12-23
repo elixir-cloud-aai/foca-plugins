@@ -31,6 +31,7 @@ from foca_plugins.tes.data.placement import (
 from foca_plugins.tes.data.placement.index import owner, owner_segment
 
 PLUGIN_ID = "tes.data.placement"
+LEADING = "(it starts with whitespace or a control character)"
 ISSUER = "https://issuer.example.org"
 CONFIG: dict[str, Any] = {
     "prefix": "s3://work/",
@@ -524,6 +525,10 @@ def test_control_characters_in_matched_urls_are_rejected() -> None:
         "file:///work/data/x.txt",
         "file:///fi-work/x",
         "file:/work/x",
+        # opaque URLs whose scheme-specific part names a storage host
+        "urn:fi-work/x",
+        "urn:cz.example.org/work/x",
+        "gs:fi-work/x",
     ],
 )
 def test_urls_elsewhere_keep_their_spelling(url: str) -> None:
@@ -538,18 +543,25 @@ def test_urls_elsewhere_keep_their_spelling(url: str) -> None:
 @pytest.mark.parametrize(
     ("url", "shown"),
     [
-        (" https://cz.example.org/work/x", "https://cz.example.org/work/x"),
-        ("\t s3://fi-work/x?sig=1", "s3://fi-work/x"),
-        ("https:alice:SECRET@cz.example.org/work/x", "https://cz.example.org/work/x"),
-        ("https:/alice:SECRET@cz.example.org/work/x", "https://cz.example.org/work/x"),
+        (" https://cz.example.org/work/x SECRET", LEADING),
+        ("\t s3://fi-work/x?sig=SECRET", LEADING),
+        (
+            "https:alice:SECRET@cz.example.org/work/x",
+            "'https://cz.example.org/work/x'",
+        ),
+        (
+            "https:/alice:SECRET@cz.example.org/work/x",
+            "'https://cz.example.org/work/x'",
+        ),
     ],
 )
 def test_rejections_name_urls_safely(url: str, shown: str) -> None:
     """Regression: rejections name URLs without leading spaces or credentials.
 
     The message used to show `Input URL ''` for a leading space, as the
-    redacted URL was cut at its first whitespace; spellings without `//`
-    kept their user information.
+    redacted URL is cut at its first whitespace (which keeps what follows
+    out of failure records); spellings without `//` kept their user
+    information.
 
     Args:
         url: Rejected URL.
@@ -558,7 +570,7 @@ def test_rejections_name_urls_safely(url: str, shown: str) -> None:
     with pytest.raises(PipelineRejected) as caught:
         harness().run_forward(fi(), make_inbound(make_task([url])), ALICE)
     assert caught.value.code == 400
-    assert f"Input URL {shown!r}" in str(caught.value)
+    assert f"Input URL {shown}:" in str(caught.value)
     assert "SECRET" not in str(caught.value)
 
 
@@ -578,3 +590,16 @@ def test_too_many_urls_per_task_are_rejected_first() -> None:
         assert caught.value.code == 422
     task = make_task(["https://other.example.org/a"], ["s3://fi-work/b"])
     assert urls(forward(h, task), "outputs") == [f"s3://fi-work/{ALICE_DIR}/b"]
+
+
+def test_url_cap_comes_before_the_window_check() -> None:
+    """A task over `max_task_urls` gets its 422, also if the settings fail.
+
+    `budget_window` longer than the store's `max_ttl` fails every task
+    with a plugin error, but only after the cap.
+    """
+    h = harness(max_task_urls=1, budget_window=10**9)
+    task = make_task(["x://a", "x://b"])
+    with pytest.raises(PipelineRejected, match="At most 1 input") as caught:
+        h.run_forward(fi(), make_inbound(task), ALICE)
+    assert caught.value.code == 422

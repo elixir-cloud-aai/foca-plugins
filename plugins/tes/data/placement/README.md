@@ -64,9 +64,11 @@ order:
    lowercase scheme and host, with percent-encoded letters, digits, `-`,
    `.`, `_` and `~` of the authority (host and port) decoded, and without
    the default port of HTTP(S). Rejection messages show a URL without
-   user information, and cut before its first `?`, `#`, `%`, backslash or
-   whitespace (scheme, host, port and the path up to there), as FOCA
-   keeps them in failure records: a presigned URL's signature isn't kept.
+   user information (also when spelled without `//`), and cut before its
+   first `?`, `#`, `%`, backslash, whitespace or control character
+   (scheme, host, port and the path up to there; a URL that starts with
+   one is described instead), as FOCA keeps them in failure records: a
+   presigned URL's signature isn't kept.
    Also rejects (`400`) other spellings of URLs at a prefix, which storage
    clients may read as URLs below it and which would bypass the owner
    directories:
@@ -80,10 +82,13 @@ order:
      an `https://` prefix, a port with leading zeros, or user
      information): as Python's `urllib.parse.urlsplit` parses it, also
      with backslashes read as slashes as WHATWG URL parsers do, and a
-     scheme other than `file` followed by any number of slashes or
-     backslashes read as `<scheme>://` (WHATWG URL parsers and curl read
-     `https:host/path`, `https:/host/path` and `http:\\host` so; in
-     `file:///path`, the third slash starts the path), with percent-encoded
+     scheme followed by any number of slashes or backslashes read as
+     `<scheme>://` (WHATWG URL parsers and curl read `https:host/path`,
+     `https:/host/path` and `http:\\host` so) for the schemes that
+     WHATWG URL parsers read with a host (`http`, `https`, `ws`, `wss`,
+     `ftp`) and those of the prefixes (for example `s3`), not for `file`
+     (in `file:///path`, the third slash starts the path) or opaque URLs
+     such as `urn:`, with percent-encoded
      unreserved characters decoded, NFKC-normalized, case-folded,
      IDNA-encoded, without trailing dots, and IP addresses in their
      canonical form (also IPv4 forms such as `3221225985`, IPv4-mapped

@@ -310,6 +310,16 @@ def test_storage_map_locates_physical_urls() -> None:
             storage.locate(unsafe)
 
 
+def test_storage_map_nodes_are_read_only() -> None:
+    """The cached prefix hosts can't go stale: the Nodes can't change."""
+    nodes = {"fi": "s3://fi-work/"}
+    storage = StorageMap(prefix="s3://work/", nodes=nodes)
+    nodes["cz"] = "https://cz.example.org/w/"
+    assert dict(storage.nodes) == {"fi": "s3://fi-work/"}
+    with pytest.raises(TypeError):
+        storage.nodes["cz"] = "https://cz.example.org/w/"  # type: ignore[index]
+
+
 def test_spelling_check_reads_prefix_hosts_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -503,12 +513,14 @@ def test_store_errors_propagate_from_index() -> None:
         ("https://host.org/w/a%3FX-Amz-Signature%3DSECRET", "https://host.org/w/a"),
         ("s3://work/a\tSECRET", "s3://work/a"),
         ("s3://work/a\\SECRET", "s3://work/a"),
-        (" https://host.org/a b", "https://host.org/a"),
-        ("\n\t s3://work/a?SECRET", "s3://work/a"),
+        (" https://host.org/a b", ""),
+        ("\n\t s3://work/a?SECRET", ""),
+        ("s3://work/a\x01SECRET", "s3://work/a"),
         ("https:u:SECRET@host.org/a", "https://host.org/a"),
         ("HTTPS:///u:SECRET@host.org/a", "HTTPS://host.org/a"),
         ("file:///u:p@x/a", "file:///u:p@x/a"),
         ("file:u:SECRET@x/a", "file:x/a"),
+        ("s3:u:SECRET@bucket/a", "s3:bucket/a"),
     ],
 )
 def test_redact(url: str, shown: str) -> None:
