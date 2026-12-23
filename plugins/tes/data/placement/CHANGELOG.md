@@ -7,6 +7,44 @@ Features, Security, Fixes, Documentation, Maintenance; empty ones left
 out), each entry with its issue and pull request numbers (see "Releasing"
 in the docs).
 
+## Unreleased
+
+### Breaking changes
+
+- Keep each owner's objects in a directory of its own below each Node's
+  prefix, named by a hash of the owner (issuer, subject type, subject and
+  the user a service client acts for): every URL of a task in the logical
+  work dir or at a Node's storage is mapped into the caller's directory,
+  and tasks without an owner that use them are rejected (`403`). Objects
+  written with 0.1.0 aren't moved: set `shared_work_dir: true` to keep the
+  shared layout of 0.1.0 (single-tenant deployments only), or move them
+  (README, "Upgrading") (#159, #160).
+- Reject URLs at the host of the logical prefix or of a Node's prefix that
+  aren't spelled as prefixes are, and URLs with control characters or
+  leading or trailing spaces, also with `shared_work_dir: true` (see
+  Security; README, "Upgrading") (#159, #160).
+- `LocationIndexPlugin.outputs()` returns mutable mappings, like
+  `inputs()`, as outputs at Nodes are rewritten: subclasses must return
+  the payload's own items. The new function `owner_segment()` gives the
+  name of an owner's directory (#159, #160).
+
+### Security
+
+- Owners no longer share one layout at each Node: where backends hold
+  storage credentials for a Node's prefix, the tasks of one owner could
+  read, overwrite or delete the objects that the tasks of another owner
+  wrote. The owner directories hold for the URLs that the plugin
+  recognises as a Node's; what they don't cover (other addresses of the
+  storage, the tasks' own commands) is in the README, "Owner
+  directories" (#159, #160).
+- Reject other spellings of URLs at a prefix, which storage clients may
+  read as URLs below it: URLs with control characters or leading or
+  trailing spaces, and URLs at the host of a prefix as clients may read it
+  (whatever the scheme and port, IP addresses in canonical form) whose
+  path resolves to the prefix or below it, but that the plugin doesn't
+  match to the prefix. Control characters in paths below a prefix are
+  unsafe (#159, #160).
+
 ## 0.1.0
 
 The first release of the plugin (experimental): it maps a logical work dir

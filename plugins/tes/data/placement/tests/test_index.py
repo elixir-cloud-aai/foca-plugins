@@ -432,7 +432,7 @@ def test_abstract_plugin_needs_subclass() -> None:
     with pytest.raises(NotImplementedError):
         plugin.outputs({})
     with pytest.raises(NotImplementedError):
-        plugin._written(make_outbound({}).payload)
+        plugin._outputs_at_nodes(make_outbound({}).payload)
     assert plugin.is_directory({"type": "DIRECTORY"}) is False
 
 

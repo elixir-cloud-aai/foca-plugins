@@ -38,6 +38,7 @@ from foca_plugins.tes.data.placement.index import (
     LookupBudgetExceeded,
     NodeStorage,
     StorageMap,
+    owner_segment,
     unsafe_path,
 )
 
@@ -53,6 +54,7 @@ __all__ = [
     "PlacementConfig",
     "PlacementParams",
     "StorageMap",
+    "owner_segment",
     "unsafe_path",
 ]
 
@@ -96,7 +98,7 @@ class Placement(LocationIndexPlugin):
         """
         return _items(payload, "inputs")
 
-    def outputs(self, payload: Any) -> list[Mapping[str, Any]]:
+    def outputs(self, payload: Any) -> list[MutableMapping[str, Any]]:
         """Get the outputs of a TES task that have URLs.
 
         Args:
@@ -105,7 +107,7 @@ class Placement(LocationIndexPlugin):
         Returns:
             Outputs (`outputs[]`) whose `url` is a string.
         """
-        return list(_items(payload, "outputs"))  # a list of the wider type
+        return _items(payload, "outputs")
 
     def is_directory(self, item: Mapping[str, Any]) -> bool:
         """Check whether a TES output is a directory.

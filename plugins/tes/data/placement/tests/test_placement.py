@@ -44,6 +44,9 @@ from foca_plugins.tes.data.placement.index import UNSAFE_MESSAGE
 
 PLUGIN_ID = "tes.data.placement"
 CONFIG: dict[str, Any] = {
+    # the shared layout keeps the URLs of these tests readable; the per-owner
+    # layout (the default) is tested in `test_owner_dirs.py`
+    "shared_work_dir": True,
     "prefix": "s3://work/",
     "nodes": {
         "fi": {"prefix": "s3://fi-work/"},

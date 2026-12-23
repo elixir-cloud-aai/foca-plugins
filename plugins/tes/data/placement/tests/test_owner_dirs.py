@@ -1,0 +1,505 @@
+"""Tests of the per-owner work dirs of `tes.data.placement` (the default).
+
+Each owner's objects are kept below a sub-prefix of its own at each Node,
+named by a hash of the owner (`owner_segment()`); `shared_work_dir: true`
+keeps one shared layout for all owners. The other test modules run with
+`shared_work_dir: true`, so that their URLs stay readable.
+"""
+
+import hashlib
+import json
+import logging
+import time
+from typing import Any
+
+from foca.plugins import Backend, Context, Principal
+from foca.plugins.errors import PipelineRejected
+from foca.plugins.testing import (
+    PluginHarness,
+    make_backend,
+    make_inbound,
+    make_outbound,
+    make_response,
+)
+import pytest
+
+from foca_plugins.tes.data.placement import (
+    Placement,
+    PlacementConfig,
+    PlacementParams,
+)
+from foca_plugins.tes.data.placement.index import owner, owner_segment
+
+PLUGIN_ID = "tes.data.placement"
+ISSUER = "https://issuer.example.org"
+CONFIG: dict[str, Any] = {
+    "prefix": "s3://work/",
+    "nodes": {
+        "fi": {"prefix": "s3://fi-work/"},
+        "cz": {"prefix": "https://cz.example.org/work/"},
+    },
+    "default_node": "cz",
+}
+ALICE = Principal(subject="alice", issuer=ISSUER)
+BOB = Principal(subject="bob", issuer=ISSUER)
+SERVICE = Principal(subject="wes", subject_type="client", issuer=ISSUER)
+
+
+def segment(principal: Principal) -> str:
+    """Get the owner's sub-prefix, as the docs say to compute it.
+
+    Args:
+        principal: Caller.
+
+    Returns:
+        First 32 hex digits of the SHA-256 of the owner as a compact JSON
+        array of issuer, subject type, subject and the user acted for.
+    """
+    parts = [
+        principal.issuer or "",
+        principal.subject_type,
+        principal.subject,
+        principal.acting_for or "",
+    ]
+    encoded = json.dumps(parts, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(encoded.encode()).hexdigest()[:32]
+
+
+ALICE_DIR = segment(ALICE)
+BOB_DIR = segment(BOB)
+
+
+def fi() -> Backend:
+    """Build a backend at the Node `fi`.
+
+    Returns:
+        Backend.
+    """
+    return make_backend("tesk-fi", labels={"node": "fi"})
+
+
+def make_task(
+    inputs: list[str] | None = None, outputs: list[str] | None = None
+) -> dict[str, Any]:
+    """Build a task.
+
+    Args:
+        inputs: Input URLs.
+        outputs: Output URLs.
+
+    Returns:
+        Task.
+    """
+    return {
+        "executors": [{"image": "alpine", "command": ["true"]}],
+        "inputs": [
+            {"url": url, "path": f"/in/{i}"} for i, url in enumerate(inputs or [])
+        ],
+        "outputs": [
+            {"url": url, "path": f"/out/{i}"} for i, url in enumerate(outputs or [])
+        ],
+    }
+
+
+def harness(**changes: Any) -> PluginHarness:
+    """Create a harness of the plugin.
+
+    Args:
+        changes: Settings that differ from `CONFIG`.
+
+    Returns:
+        Harness.
+    """
+    return PluginHarness(Placement, config=CONFIG | changes, plugin_id=PLUGIN_ID)
+
+
+def forward(
+    h: PluginHarness, task: dict[str, Any], principal: Principal = ALICE
+) -> dict[str, Any]:
+    """Get the task that the backend at `fi` gets.
+
+    Args:
+        h: Harness.
+        task: Task.
+        principal: Caller.
+
+    Returns:
+        Task for the backend.
+    """
+    outbound = h.run_forward(fi(), make_inbound(task), principal)
+    assert outbound is not None
+    payload: dict[str, Any] = outbound.payload
+    return payload
+
+
+def submit(
+    h: PluginHarness, task: dict[str, Any], principal: Principal = ALICE
+) -> None:
+    """Submit a task that the backend at `fi` accepts.
+
+    Args:
+        h: Harness.
+        task: Task.
+        principal: Caller.
+    """
+    h.run_response(make_response(), fi(), make_inbound(task), principal)
+
+
+def urls(payload: dict[str, Any], name: str = "inputs") -> list[str]:
+    """Get the URLs of a task's inputs or outputs.
+
+    Args:
+        payload: Task.
+        name: `inputs` or `outputs`.
+
+    Returns:
+        URLs.
+    """
+    return [item["url"] for item in payload[name]]
+
+
+def test_per_owner_is_the_default() -> None:
+    """Without the setting, the work dir isn't shared."""
+    assert PlacementConfig.model_validate(CONFIG).shared_work_dir is False
+
+
+def test_owner_segment_is_stable() -> None:
+    """The sub-prefix is a fixed function of the owner, without its subject."""
+    parts = owner(ALICE)
+    assert parts is not None
+    assert owner_segment(parts) == ALICE_DIR
+    # a fixed value: a change would hide every owner's objects
+    assert owner_segment(("iss", "user", "alice", "")) == (
+        "7d94d1eebea0c45921caf3868ee9eefb"
+    )
+    assert len(ALICE_DIR) == 32
+    assert "alice" not in ALICE_DIR
+    assert ALICE_DIR != BOB_DIR
+    acting = Principal(
+        subject="wes", subject_type="client", issuer=ISSUER, acting_for="alice"
+    )
+    acting_parts = owner(acting)
+    assert acting_parts is not None
+    assert owner_segment(acting_parts) not in (ALICE_DIR, segment(SERVICE))
+
+
+def test_urls_map_into_the_owners_dir() -> None:
+    """Outputs at Nodes and logical inputs go to the owner's sub-prefix."""
+    h = harness()
+    task = make_task(outputs=["s3://fi-work/run/out.txt", "s3://fi-work/run/dir/"])
+    payload = forward(h, task)
+    assert urls(payload, "outputs") == [
+        f"s3://fi-work/{ALICE_DIR}/run/out.txt",
+        f"s3://fi-work/{ALICE_DIR}/run/dir/",
+    ]
+    submit(h, task)
+    payload = forward(
+        h, make_task(["s3://work/run/out.txt", "s3://work/run/dir/a", "s3://work/new"])
+    )
+    assert urls(payload) == [
+        f"s3://fi-work/{ALICE_DIR}/run/out.txt",
+        f"s3://fi-work/{ALICE_DIR}/run/dir/a",
+        f"https://cz.example.org/work/{ALICE_DIR}/new",
+    ]
+
+
+def test_inputs_at_nodes_map_into_the_owners_dir() -> None:
+    """Inputs given by their physical URL at a Node are the owner's too."""
+    h = harness()
+    task = make_task(["s3://fi-work/run/out.txt", "s3://other/x"], ["s3://other/y"])
+    payload = forward(h, task)
+    assert urls(payload) == [f"s3://fi-work/{ALICE_DIR}/run/out.txt", "s3://other/x"]
+    assert urls(payload, "outputs") == ["s3://other/y"]
+
+
+def test_owners_cant_reach_each_others_objects() -> None:
+    """Regression: one owner neither resolves nor writes another's paths."""
+    h = harness()
+    submit(h, make_task(outputs=["s3://fi-work/run/out.txt"]))
+    # Bob's logical read of Alice's path: not in Bob's index, so the default
+    # Node, in Bob's dir
+    assert urls(forward(h, make_task(["s3://work/run/out.txt"]), BOB)) == [
+        f"https://cz.example.org/work/{BOB_DIR}/run/out.txt"
+    ]
+    # Alice's physical URL, named by Bob, stays in Bob's dir
+    alice_url = f"s3://fi-work/{ALICE_DIR}/run/out.txt"
+    payload = forward(
+        h,
+        make_task(
+            [alice_url, f"s3://work/{ALICE_DIR}/run/out.txt"],
+            ["s3://fi-work/run/out.txt", alice_url],
+        ),
+        BOB,
+    )
+    assert urls(payload) == [
+        f"s3://fi-work/{BOB_DIR}/{ALICE_DIR}/run/out.txt",
+        f"https://cz.example.org/work/{BOB_DIR}/{ALICE_DIR}/run/out.txt",
+    ]
+    assert urls(payload, "outputs") == [
+        f"s3://fi-work/{BOB_DIR}/run/out.txt",
+        f"s3://fi-work/{BOB_DIR}/{ALICE_DIR}/run/out.txt",
+    ]
+    assert all(
+        not url.startswith(f"s3://fi-work/{ALICE_DIR}/") for url in urls(payload)
+    )
+
+
+@pytest.mark.parametrize(
+    "principal",
+    [Principal(), SERVICE],
+    ids=["unidentified", "client-without-user"],
+)
+@pytest.mark.parametrize(
+    "task",
+    [
+        make_task(["s3://work/a"]),
+        make_task(["s3://fi-work/a"]),
+        make_task(outputs=["s3://fi-work/a"]),
+    ],
+    ids=["logical-input", "input-at-node", "output-at-node"],
+)
+def test_tasks_without_owner_are_refused(
+    principal: Principal, task: dict[str, Any]
+) -> None:
+    """Without an owner, tasks that use the work dir are refused (403).
+
+    Args:
+        principal: Caller without an owner.
+        task: Task with a URL in the work dir or at a Node.
+    """
+    with pytest.raises(PipelineRejected) as caught:
+        harness().run_forward(fi(), make_inbound(task), principal)
+    assert caught.value.code == 403
+    assert "owner" in str(caught.value)
+
+
+def test_tasks_without_owner_and_work_dir_pass() -> None:
+    """Tasks that don't use the work dir need no owner."""
+    payload = forward(harness(), make_task(["s3://other/a"]), Principal())
+    assert urls(payload) == ["s3://other/a"]
+
+
+def test_unattributed_clients_get_a_dir_if_allowed() -> None:
+    """With `index_unattributed_clients`, a client is one owner."""
+    payload = forward(
+        harness(index_unattributed_clients=True), make_task(["s3://fi-work/a"]), SERVICE
+    )
+    assert urls(payload) == [f"s3://fi-work/{segment(SERVICE)}/a"]
+
+
+def test_identity_node_maps_into_the_owners_dir() -> None:
+    """A Node whose prefix is the logical prefix maps to its owners' dirs."""
+    nodes = {"central": {"prefix": "s3://work/"}, "fi": {"prefix": "s3://fi-work/"}}
+    h = harness(nodes=nodes, default_node="central")
+    payload = forward(h, make_task(["s3://work/staged/a"], ["s3://work/run/b"]))
+    assert urls(payload) == [f"s3://work/{ALICE_DIR}/staged/a"]
+    assert urls(payload, "outputs") == [f"s3://work/{ALICE_DIR}/run/b"]
+
+
+def test_without_store_logical_inputs_go_to_the_owners_dir() -> None:
+    """Without plugin store, the default Node is still per owner."""
+    plugin = Placement(PLUGIN_ID, PlacementConfig.model_validate(CONFIG))
+    ctx = Context(
+        api="tes",
+        plugin_id=PLUGIN_ID,
+        principal=BOB,
+        params=PlacementParams(),
+        original={},
+        deadline=time.monotonic() + 10,
+        state={},
+        request_id="r1",
+        store=None,
+    )
+    outbound = make_outbound(make_task(["s3://work/a"]), backend=fi())
+    plugin.on_forward(outbound, ctx)
+    assert urls(outbound.payload) == [f"https://cz.example.org/work/{BOB_DIR}/a"]
+
+
+def test_shared_work_dir_keeps_the_shared_layout(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """`shared_work_dir: true` keeps one layout for all, with a warning.
+
+    Args:
+        caplog: Captured log records.
+    """
+    with caplog.at_level(logging.WARNING):
+        h = harness(shared_work_dir=True)
+        submit(h, make_task(outputs=["s3://fi-work/run/out.txt"]))
+    assert "single-tenant" in caplog.text
+    assert urls(forward(h, make_task(["s3://work/run/out.txt"]))) == [
+        "s3://fi-work/run/out.txt"
+    ]
+    # no owner: the default Node, as before
+    assert urls(forward(h, make_task(["s3://work/a"]), Principal())) == [
+        "https://cz.example.org/work/a"
+    ]
+
+
+def test_owner_directory_urls_are_mapped_again() -> None:
+    """URLs that already hold the caller's own directory are nested again.
+
+    Tasks name plain Node or logical URLs; the README says so.
+    """
+    payload = forward(harness(), make_task([f"s3://fi-work/{ALICE_DIR}/staged/a"]))
+    assert urls(payload) == [f"s3://fi-work/{ALICE_DIR}/{ALICE_DIR}/staged/a"]
+
+
+def test_limits_apply_with_owner_directories() -> None:
+    """`max_urls` counts the URLs as before, with owner directories."""
+    with pytest.raises(PipelineRejected, match="At most 1") as caught:
+        harness(max_urls=1).run_forward(
+            fi(), make_inbound(make_task(["s3://work/a", "s3://work/b"])), ALICE
+        )
+    assert caught.value.code == 422
+
+
+def test_no_warning_by_default(caplog: pytest.LogCaptureFixture) -> None:
+    """Owner directories (the default) log no warning.
+
+    Args:
+        caplog: Captured log records.
+    """
+    with caplog.at_level(logging.WARNING):
+        harness()
+    assert "single-tenant" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://cz.example.org./work/x",
+        "https://u@cz.example.org/work/x",
+        "https://cz.example.org:/work/x",
+        "https://cz.example.org:443/%77ork/x",
+        "https://cz.example.org//work/x",
+        "https://cz.example.org/./work/x",
+        "s3://u@fi-work/x",
+        "s3://fi-work./x",
+        "s3://FI-WORK.:/x",
+        "s3://work./x",
+        "s3://fi-work.?x",
+        "s3://u@fi-work#x",
+        "https://cz.example.org/./work/x?sig=1",
+        # as Python's `urllib.parse.urlsplit` reads them (removes tab, CR
+        # and LF; strips leading control characters and spaces)
+        "https://cz.exa\tmple.org/work/x",
+        " https://cz.example.org/work/x",
+        "\nhttps://cz.example.org/work/x",
+        "s3://fi-\twork/x",
+        "https://other.example.org/\tx",
+        # ports with leading zeros, or invalid
+        "https://cz.example.org:0443/work/x",
+        "https://cz.example.org:44x3/work/x",
+        # hosts that decode, or map (NFKC, IDNA), to a storage host
+        "https://cz.example.org%2E/work/x",
+        "https://\uff43\uff5a.example.org/work/x",
+        "https://cz\u3002example.org/work/x",
+        # backslashes, which WHATWG URL parsers read as slashes
+        "https://cz.example.org\\work/x",
+        "s3:\\\\fi-work\\x",
+        # paths that decode to below the prefix
+        "https://cz.example.org/public/../work/x",
+        "https://cz.example.org/../work/x",
+        "https://cz.example.org/work;x/a",
+        "https://cz.example.org/%2577ork/x",
+        "https://cz.example.org/%25252577ork/x",
+        # other schemes or ports at the same host
+        "http://cz.example.org/work/x",
+        "ftp://cz.example.org:21/work/x",
+        "https://cz.example.org:8443/work/x",
+    ],
+)
+@pytest.mark.parametrize("shared", [False, True], ids=["owner-dirs", "shared"])
+def test_other_spellings_of_storage_hosts_are_rejected(url: str, shared: bool) -> None:
+    """Regression: URLs at a storage host must be in the form of its prefix.
+
+    Storage clients read these spellings as URLs below the prefix, which
+    would bypass the owner directories (400, inputs and outputs).
+
+    Args:
+        url: Other spelling of a URL at a Node or in the work dir.
+        shared: Whether the work dir is shared.
+    """
+    h = harness(shared_work_dir=shared)
+    for task in (make_task([url]), make_task(outputs=[url])):
+        with pytest.raises(PipelineRejected, match="spelled as its prefix") as caught:
+            h.run_forward(fi(), make_inbound(task), ALICE)
+        assert caught.value.code == 400
+
+
+@pytest.mark.parametrize("shared", [False, True], ids=["owner-dirs", "shared"])
+def test_canonical_urls_elsewhere_on_a_storage_host_pass(shared: bool) -> None:
+    """Plain URLs outside the prefix, on a Node's host, stay as they are.
+
+    Also with a query or fragment (e.g., presigned URLs), as in 0.1.0.
+
+    Args:
+        shared: Whether the work dir is shared.
+    """
+    task = make_task(
+        [
+            "https://cz.example.org/public/x",
+            "https://cz.example.org/public/x?X-Amz-Signature=a%2Fb",
+            "https://cz.example.org/public/x#part",
+            "https://cz.example.org/public/ref%20genome.fa",
+            "http://cz.example.org:8080/public/x",
+            "https://u@cz.example.org/public/x",
+        ]
+    )
+    payload = forward(harness(shared_work_dir=shared), task)
+    assert urls(payload) == urls(task)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://[2001:db8:0:0:0:0:0:1]/work/x",
+        "https://[2001:DB8::0001]/work/x",
+        "https://3221225985/w/x",
+        "https://0xc0.0.2.1/w/x",
+        "https://192.0.513/w/x",
+    ],
+)
+def test_other_spellings_of_ip_hosts_are_rejected(url: str) -> None:
+    """Regression: IP literals are compared in their canonical form.
+
+    Args:
+        url: Other spelling of a URL at a Node whose host is an IP address.
+    """
+    nodes = {
+        "ip6": {"prefix": "https://[2001:db8::1]/work/"},
+        "ip4": {"prefix": "https://192.0.2.1/w/"},
+    }
+    h = harness(nodes=nodes, default_node=None)
+    with pytest.raises(PipelineRejected, match="spelled as its prefix") as caught:
+        h.run_forward(fi(), make_inbound(make_task([url])), ALICE)
+    assert caught.value.code == 400
+
+
+def test_control_characters_in_matched_urls_are_rejected() -> None:
+    """Regression: control characters in paths at a prefix are unsafe."""
+    for url in ("s3://fi-work/a\x01b", "s3://work/a\x7fb"):
+        with pytest.raises(PipelineRejected) as caught:
+            harness().run_forward(fi(), make_inbound(make_task([url])), ALICE)
+        assert caught.value.code == 400
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "relative/x",
+        "https://u@other.example.org/./x",
+        "https://[::1]:8080/x",
+        "https://[::1]/x",
+        "https://[::1/x",
+        "https://" + "\u00e4" * 64 + ".example.org/x",
+    ],
+)
+def test_urls_elsewhere_keep_their_spelling(url: str) -> None:
+    """URLs without scheme, or at other hosts, aren't checked or changed.
+
+    Args:
+        url: URL that is neither at a Node's host nor in the work dir.
+    """
+    assert urls(forward(harness(), make_task([url]))) == [url]
