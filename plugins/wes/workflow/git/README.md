@@ -151,7 +151,7 @@ would need credentials per client).
 
 The plugin needs the WES run requests of FOCA's plugin API
 (`foca.plugins.wes`, `Attachment`), which FOCA releases from 0.23.0
-on. Like the plugins of the repository, it supports the current FOCA minor
+on. Like most plugins of the repository, it supports the current FOCA minor
 version only (`foca>=0.24.0,<0.25`); CI tests it with FOCA 0.24.0 and FOCA's
 `dev` branch. The repository's development environment still installs
 FOCA from `dev` (the Git source in the root `pyproject.toml`,

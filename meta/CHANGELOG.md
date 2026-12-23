@@ -16,7 +16,7 @@ notes,
 [README, "Upgrading", "From 0.1.0"](https://github.com/elixir-cloud-aai/foca-plugins/blob/foca-plugin-tes-data-placement-v0.2.0/plugins/tes/data/placement/README.md#from-010)).
 The other pins are those of 0.5.0. It allows FOCA 0.24 and 0.25
 (`foca>=0.24.0,<0.26`), tested against FOCA 0.24.0 and FOCA's `dev`
-branch, so that it doesn't keep FOCA 0.25 out; no extra of it installs on
+branch, so that it doesn't keep FOCA 0.25 out; no extra of it that pins plugins installs on
 FOCA 0.25, as its other pins require FOCA 0.24 until their next releases
 (install `foca-plugin-tes-data-placement` on its own there).
 `tes.cache.tasks` is not part of this train. Pins:

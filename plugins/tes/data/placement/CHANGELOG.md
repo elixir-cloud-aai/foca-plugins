@@ -81,8 +81,8 @@ It supports FOCA 0.24, as 0.1.0 does, and FOCA 0.25.
 
 ### Maintenance
 
-- Allow FOCA 0.25 (`foca>=0.24.0,<0.26`), which adds to the plugin API
-  without changing what the plugin uses, tested against FOCA 0.24.0 and
+- Allow FOCA 0.25 (`foca>=0.24.0,<0.26`), whose changes to the plugin
+  API are additive (elixir-cloud-aai/foca#880), tested against FOCA 0.24.0 and
   FOCA's `dev` branch, so that gateways can move to FOCA 0.25 with this
   release (#161, #165).
 

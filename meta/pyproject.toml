@@ -31,7 +31,7 @@ classifiers = [
 ]
 # The FOCA minors that the train was tested with; set in the release pull
 # request. 0.6.0 allows FOCA 0.25, as `tes.data.placement` 0.2.0 does, so
-# that it doesn't keep FOCA 0.25 out; no extra installs on FOCA 0.25, as
+# that it doesn't keep FOCA 0.25 out; no extra that pins plugins installs on FOCA 0.25, as
 # the other pins require FOCA 0.24 until their next releases (see "New
 # FOCA versions" in the docs)
 dependencies = ["foca>=0.24.0,<0.26"]

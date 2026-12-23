@@ -25,16 +25,16 @@ The meta distribution `foca-plugins` has no code, only extras that pin
 plugins of this repository to exact versions. Each release of it is a
 **release train** (a semantic version, set by the changes of its pins; see
 [Releasing](releasing.md#versions)): plugins tested together against the
-FOCA minor version that it declares. From 0.5.0 on, the plugins and the
+FOCA minor versions that it declares. From 0.5.0 on, the plugins and the
 release trains support one FOCA minor version at a time, the current one
 (0.5.0 and 0.6.0: FOCA 0.24, `foca>=0.24.0,<0.25`); a new FOCA minor
 version comes with new plugin releases and a new train. One exception:
 `tes.data.placement` 0.2.0 and the meta distribution 0.6.0 itself also
-allow FOCA 0.25 (`foca>=0.24.0,<0.26`), but no extra of 0.6.0 installs on
-FOCA 0.25, as its other pins require FOCA 0.24: on FOCA 0.25, install
-`foca-plugin-tes-data-placement` on its own. For an older FOCA,
-install an older train (0.4.0: FOCA 0.19 to 0.23) or older plugin
-releases.
+allow FOCA 0.25 (`foca>=0.24.0,<0.26`), but no extra of 0.6.0 that pins
+plugins installs on FOCA 0.25, as its other pins require FOCA 0.24: on
+FOCA 0.25, install `foca-plugin-tes-data-placement` on its own. For an
+older FOCA, install an older train (0.4.0: FOCA 0.19 to 0.23) or older
+plugin releases.
 
 | Extra | Installs | Now |
 | --- | --- | --- |
@@ -72,7 +72,7 @@ example):
 pip install "foca-plugin-tes-routing-distance==0.3.0" "org-example-cost-routing==<version>"
 ```
 
-Each plugin declares the FOCA minor version that it supports
+Each plugin declares the FOCA minor versions that it supports
 (`foca>=X,<Y`, for example `foca>=0.24.0,<0.25`) and its plugin API
 version; FOCA refuses plugins of another API version at startup.
 Installers that resolve an older FOCA pick older plugin releases, if any

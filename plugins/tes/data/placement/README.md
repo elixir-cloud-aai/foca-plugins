@@ -478,9 +478,10 @@ object may leave its Node).
 The plugin reads the plugin store's `max_ttl` (`ctx.store.max_ttl`), which
 FOCA adds in 0.24.0. It supports FOCA 0.24 and 0.25
 (`foca>=0.24.0,<0.26`), so that gateways can move to FOCA 0.25 with this
-release; FOCA 0.25 adds to the plugin API without changing what the
-plugin uses. CI tests it with FOCA 0.24.0 and FOCA's `dev` branch (0.25
-before its release).
+release; FOCA 0.25's changes to the plugin API are additive
+([foca#880](https://github.com/elixir-cloud-aai/foca/issues/880)).
+CI tests it with FOCA 0.24.0 and FOCA's `dev` branch (0.25 before its
+release).
 
 ## Installation
 
