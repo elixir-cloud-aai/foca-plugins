@@ -31,15 +31,19 @@ branch. `tes.cache.tasks` is not part of this train. Pins:
   `experimental`: owner directories by default, so objects written with
   0.1.0 aren't found under their logical URLs any more (unless
   `shared_work_dir: true`), tasks without an owner that use the work dir
-  are rejected, and other spellings of URLs at a prefix are rejected; a
-  minor version bump of the train, as its pins are 0.x (#159, #160, #161, #163).
+  or a Node's storage are rejected, and other spellings of URLs at a
+  prefix are rejected; a minor version bump of the train, as its pins are
+  0.x (#159, #160, #161, #163).
 
 ### Security
 
 - With `tes.data.placement` 0.2.0, owners no longer share one layout at
-  each Node: where backends hold storage credentials for a Node's prefix,
-  the tasks of one owner could read, overwrite or delete the objects that
-  the tasks of another owner wrote (#159, #160, #161, #163).
+  each Node by default (unless `shared_work_dir: true`): where backends
+  hold storage credentials for a Node's prefix, the tasks of one owner
+  could read, overwrite or delete the objects that the tasks of another
+  owner wrote. The owner directories hold for the URLs that the plugin
+  recognises as a Node's; what they don't cover is in its README, "Owner
+  directories" (#159, #160, #161, #163).
 
 ## 0.5.0
 
