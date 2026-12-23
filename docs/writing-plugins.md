@@ -145,7 +145,9 @@ page](https://foca.readthedocs.io/en/latest/plugins/#testing-plugins).
 CI tests each plugin with the lowest and highest Python versions that FOCA
 supports and the default one (3.11, 3.13, 3.15). All plugins, the
 template and the meta distribution support one FOCA minor version at a
-time, the current one: `foca>=0.24.0,<0.25`. CI tests each plugin with
+time, the current one: `foca>=0.24.0,<0.25` (exception:
+`tes.data.placement` 0.2.0 and train 0.6.0 also allow FOCA 0.25, see
+[New FOCA versions](releasing.md#new-foca-versions)). CI tests each plugin with
 that minor's first release, 0.24.0, and with FOCA's `dev` branch, from
 Git, so that changes of the plugin API show before FOCA releases them. A
 new FOCA minor version raises both bounds of all of them in one release

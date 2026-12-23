@@ -474,6 +474,9 @@ def test_canonical_urls_elsewhere_on_a_storage_host_pass(shared: bool) -> None:
         "https://[::ffff:192.0.2.1]/w/x",
         "https://[::FFFF:c000:201]/w/x",
         "https:[::ffff:192.0.2.1]/w/x",
+        # zone IDs of IPv6 hosts
+        "https://[2001:db8::1%25eth0]/work/x",
+        "https://[::ffff:192.0.2.1%25eth0]/w/x",
     ],
 )
 def test_other_spellings_of_ip_hosts_are_rejected(url: str) -> None:
@@ -512,7 +515,12 @@ def test_control_characters_in_matched_urls_are_rejected() -> None:
         "mailto:someone@cz.example.org",
         "data:text/plain,cz.example.org/work/x",
         "https:other.example.org/work/x",
-        "https://[::ffff:192.0.2.1]/w/x",
+        # IPv4-mapped, of no prefix's host here
+        "https://[::ffff:198.51.100.7]/w/x",
+        # `file:` URLs: the third slash starts the path, not a host
+        "file:///work/data/x.txt",
+        "file:///fi-work/x",
+        "file:/work/x",
     ],
 )
 def test_urls_elsewhere_keep_their_spelling(url: str) -> None:
@@ -524,18 +532,31 @@ def test_urls_elsewhere_keep_their_spelling(url: str) -> None:
     assert urls(forward(harness(), make_task([url]))) == [url]
 
 
-def test_rejections_name_urls_after_leading_spaces() -> None:
-    """Regression: a URL with a leading space is named without it.
+@pytest.mark.parametrize(
+    ("url", "shown"),
+    [
+        (" https://cz.example.org/work/x", "https://cz.example.org/work/x"),
+        ("\t s3://fi-work/x?sig=1", "s3://fi-work/x"),
+        ("https:alice:SECRET@cz.example.org/work/x", "https://cz.example.org/work/x"),
+        ("https:/alice:SECRET@cz.example.org/work/x", "https://cz.example.org/work/x"),
+    ],
+)
+def test_rejections_name_urls_safely(url: str, shown: str) -> None:
+    """Regression: rejections name URLs without leading spaces or credentials.
 
-    The message used to show `Input URL ''`, as the redacted URL was cut
-    at its first whitespace.
+    The message used to show `Input URL ''` for a leading space, as the
+    redacted URL was cut at its first whitespace; spellings without `//`
+    kept their user information.
+
+    Args:
+        url: Rejected URL.
+        shown: URL as the message names it.
     """
-    for url in (" https://cz.example.org/work/x", "\t s3://fi-work/x?sig=1"):
-        with pytest.raises(PipelineRejected) as caught:
-            harness().run_forward(fi(), make_inbound(make_task([url])), ALICE)
-        assert caught.value.code == 400
-        shown = url.strip().partition("?")[0]
-        assert f"Input URL {shown!r}" in str(caught.value)
+    with pytest.raises(PipelineRejected) as caught:
+        harness().run_forward(fi(), make_inbound(make_task([url])), ALICE)
+    assert caught.value.code == 400
+    assert f"Input URL {shown!r}" in str(caught.value)
+    assert "SECRET" not in str(caught.value)
 
 
 def test_too_many_urls_per_task_are_rejected_first() -> None:

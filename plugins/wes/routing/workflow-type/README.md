@@ -172,7 +172,7 @@ The plugin has no parameters (`params`).
 ## FOCA versions
 
 The plugin works on WES run requests as FOCA's plugin API defines them
-(`foca.plugins.wes`), which FOCA releases from 0.23.0 on. Like all
+(`foca.plugins.wes`), which FOCA releases from 0.23.0 on. Like the
 plugins of the repository, it supports the current FOCA minor version
 only (`foca>=0.24.0,<0.25`); CI tests it with FOCA 0.24.0 and FOCA's
 `dev` branch. The repository's development environment still installs

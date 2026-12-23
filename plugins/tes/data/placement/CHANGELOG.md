@@ -70,10 +70,11 @@ It supports FOCA 0.24, as 0.1.0 does, and FOCA 0.25.
   trailing spaces, and URLs at the host of a prefix as clients may read it
   (whatever the scheme and port, IP addresses in canonical form) whose
   path resolves to the prefix or below it, but that the plugin doesn't
-  match to the prefix: also a scheme followed by fewer or more than two
-  slashes or backslashes (`https:host/path`, `https:/host/path`,
-  `http:\\host`), which WHATWG URL parsers and curl read as `://`, and
-  IPv4-mapped IPv6 addresses of an IPv4 host (`[::ffff:10.0.0.5]`).
+  match to the prefix: also a scheme other than `file` followed by fewer
+  or more than two slashes or backslashes (`https:host/path`,
+  `https:/host/path`, `http:\\host`), which WHATWG URL parsers and curl
+  read as `://`, IPv4-mapped IPv6 addresses of an IPv4 host
+  (`[::ffff:10.0.0.5]`) and IPv6 hosts with a zone ID.
   Control characters in paths below a prefix are unsafe; rejection
   messages name a URL with leading spaces without them (#159, #160, #161,
   #165).

@@ -80,13 +80,15 @@ order:
      an `https://` prefix, a port with leading zeros, or user
      information): as Python's `urllib.parse.urlsplit` parses it, also
      with backslashes read as slashes as WHATWG URL parsers do, and a
-     scheme followed by any number of slashes or backslashes read as
-     `<scheme>://` (WHATWG URL parsers and curl read `https:host/path`,
-     `https:/host/path` and `http:\\host` so), with percent-encoded
+     scheme other than `file` followed by any number of slashes or
+     backslashes read as `<scheme>://` (WHATWG URL parsers and curl read
+     `https:host/path`, `https:/host/path` and `http:\\host` so; in
+     `file:///path`, the third slash starts the path), with percent-encoded
      unreserved characters decoded, NFKC-normalized, case-folded,
      IDNA-encoded, without trailing dots, and IP addresses in their
-     canonical form (also IPv4 forms such as `3221225985`, and
-     IPv4-mapped IPv6 addresses such as `[::ffff:10.0.0.5]`).
+     canonical form (also IPv4 forms such as `3221225985`, IPv4-mapped
+     IPv6 addresses such as `[::ffff:10.0.0.5]`, and IPv6 addresses
+     without a zone ID such as `%25eth0`).
 
    Control characters in paths below a prefix are unsafe, like whitespace.
    URLs at such a host but outside its prefix stay as they are, also with
@@ -195,8 +197,8 @@ then keeps the plugin's entries in the memory of each process.
 | `node_label` | string | `node` | Label of backends that names their Node |
 | `default_node` | string | none | Node that holds the logical objects that the index doesn't know (for example expired entries, or inputs staged in the owner's directory at that Node); without, tasks reading such objects are rejected. Logical inputs sent there are mapped into the caller's owner directory, like all URLs at a Node (not with `shared_work_dir: true`). If a Node's prefix equals the logical prefix, it must be that Node (or none) |
 | `ttl` | number (seconds, at least 1) | the store's `max_ttl` | How long index entries are kept; FOCA caps it at `plugins.available."tes.data.placement".store.max_ttl` |
-| `max_urls` | integer | `100` | Most logical inputs, and most outputs at Nodes, per task |
-| `max_task_urls` | integer (1-100000) | `1000` | Most input and output URLs per task in total, wherever they point; tasks with more are rejected (`422`) before any other check, as every URL gets the spelling check (step 2 of [What it does](#what-it-does)) |
+| `max_urls` | integer (1-10000) | `100` | Most logical inputs, and most outputs at Nodes, per task |
+| `max_task_urls` | integer (1-100000) | `1000` | Most input and output URLs per task in total, wherever they point; tasks with more are rejected (`422`) before any other check, as every URL gets the spelling check (step 2 of [What it does](#what-it-does)). Keep it at least `max_urls` |
 | `max_lookups` | integer | `1000` | Most index reads per task (per attempt) to locate its logical inputs |
 | `max_writes_per_owner` | integer | `1000` | Most index entries per owner and `budget_window` (overwrites count too) |
 | `budget_window` | number (seconds, at least 1) | `86400` | Window of the write budgets, fixed from an owner's first write in it; at most the store's `max_ttl` for this plugin, which caps the counters' lifetime: with a longer window, the plugin fails every task (see below) |

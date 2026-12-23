@@ -505,6 +505,9 @@ def test_store_errors_propagate_from_index() -> None:
         ("s3://work/a\\SECRET", "s3://work/a"),
         (" https://host.org/a b", "https://host.org/a"),
         ("\n\t s3://work/a?SECRET", "s3://work/a"),
+        ("https:u:SECRET@host.org/a", "https://host.org/a"),
+        ("HTTPS:///u:SECRET@host.org/a", "HTTPS://host.org/a"),
+        ("file:///u:p@x/a", "file:///u:p@x/a"),
     ],
 )
 def test_redact(url: str, shown: str) -> None:

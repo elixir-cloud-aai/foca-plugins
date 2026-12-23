@@ -144,7 +144,9 @@ jobs:
   # 3.15, its `requires-python` and classifiers), and the default (3.13, the
   # newest in its security phase), which reports coverage with the entry
   # marked `coverage`; all gate, as in FOCA. FOCA: the plugins support one
-  # FOCA minor at a time (`foca>=0.24.0,<0.25`), so its first release,
+  # FOCA minor at a time (`foca>=0.24.0,<0.25`; `tes.data.placement` 0.2.0
+  # and the meta distribution also allow 0.25, see "New FOCA versions" in
+  # `docs/releasing.md`), so its first release,
   # 0.24.0, and FOCA's `dev` branch, so that changes of the plugin API show
   # before FOCA releases them (for the next minor, replace the release here
   # and in the step `Check FOCA version` when the plugins' bounds are
