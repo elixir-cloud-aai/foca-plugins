@@ -14,7 +14,7 @@ in the docs).
 - Say in the README that `measure_input_bytes` measures inputs at a
   Node's prefix at the URL that the client gave, not in the owner
   directory that `tes.data.placement` 0.2.0 maps them into: don't combine
-  it with either version of placement (#161, #PRNUM).
+  it with either version of placement (#161, #165).
 
 ## 0.3.0
 

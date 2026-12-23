@@ -33,7 +33,7 @@ docs).
 - Say in the README, "Data transfers", that `probe_etags` sends its
   requests to the URLs that the client gave, not to the owner directories
   of `tes.data.placement` 0.2.0, so the two shouldn't be combined (#161,
-  #PRNUM).
+  #165).
 
 ### Maintenance
 

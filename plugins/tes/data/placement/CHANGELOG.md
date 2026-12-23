@@ -39,7 +39,7 @@ It supports FOCA 0.24, as 0.1.0 does, and FOCA 0.25.
   prefix, no longer to itself: tools and engines that write or read Node
   storage outside the gateway must use `<prefix><owner>/...`, or keep
   `shared_work_dir: true` (README, "Owner directories", "Outside the
-  gateway") (#159, #160, #161, #PRNUM).
+  gateway") (#159, #160, #161, #165).
 - Reject URLs at the host of the logical prefix or of a Node's prefix that
   aren't spelled as prefixes are, and URLs with control characters or
   leading or trailing spaces, also with `shared_work_dir: true` (see
@@ -47,7 +47,7 @@ It supports FOCA 0.24, as 0.1.0 does, and FOCA 0.25.
 - Reject tasks with more than `max_task_urls` input and output URLs in
   total (new setting, default 1000), with `422`, before any other check:
   it bounds the cost of the spelling check, which every URL gets
-  (#161, #PRNUM).
+  (#161, #165).
 - `LocationIndexPlugin.outputs()` returns mutable mappings, like
   `inputs()`, as outputs at Nodes are rewritten: subclasses must return
   the payload's own items. The new function `owner_segment()` gives the
@@ -64,7 +64,7 @@ It supports FOCA 0.24, as 0.1.0 does, and FOCA 0.25.
   in the README, "Owner directories". They hold only for requests that
   pass `forward`: gateways that relay requests to backends outside it must
   refuse or map the URLs that `locate()` or `check_spelling()` act on
-  (#159, #160, #161, #PRNUM).
+  (#159, #160, #161, #165).
 - Reject other spellings of URLs at a prefix, which storage clients may
   read as URLs below it: URLs with control characters or leading or
   trailing spaces, and URLs at the host of a prefix as clients may read it
@@ -76,14 +76,14 @@ It supports FOCA 0.24, as 0.1.0 does, and FOCA 0.25.
   IPv4-mapped IPv6 addresses of an IPv4 host (`[::ffff:10.0.0.5]`).
   Control characters in paths below a prefix are unsafe; rejection
   messages name a URL with leading spaces without them (#159, #160, #161,
-  #PRNUM).
+  #165).
 
 ### Maintenance
 
 - Allow FOCA 0.25 (`foca>=0.24.0,<0.26`), which adds to the plugin API
   without changing what the plugin uses, tested against FOCA 0.24.0 and
   FOCA's `dev` branch, so that gateways can move to FOCA 0.25 with this
-  release (#161, #PRNUM).
+  release (#161, #165).
 
 ## 0.1.0
 

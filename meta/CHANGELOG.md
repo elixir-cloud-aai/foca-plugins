@@ -38,7 +38,7 @@ other pins require FOCA 0.24 until their next releases.
   prefix equals the logical prefix) must use the owner's directory; other
   spellings of URLs at a prefix, and tasks with more than `max_task_urls`
   URLs, are rejected in either case; a minor version bump of the train,
-  as its pins are 0.x (#159, #160, #161, #163, #PRNUM).
+  as its pins are 0.x (#159, #160, #161, #163, #165).
 
 ### Security
 
@@ -49,12 +49,12 @@ other pins require FOCA 0.24 until their next releases.
   owner wrote. The owner directories hold for the URLs that the plugin
   recognises as a Node's, in requests that pass the gateway's `forward`
   phase; what they don't cover is in its README, "Owner directories"
-  (#159, #160, #161, #163, #PRNUM).
+  (#159, #160, #161, #163, #165).
 
 ### Maintenance
 
 - Allow FOCA 0.25 (`foca>=0.24.0,<0.26`), as `tes.data.placement` 0.2.0
-  does; the other pins keep requiring FOCA 0.24 (#161, #PRNUM).
+  does; the other pins keep requiring FOCA 0.24 (#161, #165).
 
 ## 0.5.0
 
