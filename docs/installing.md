@@ -27,7 +27,9 @@ plugins of this repository to exact versions. Each release of it is a
 [Releasing](releasing.md#versions)): plugins tested together against the
 FOCA minor version that it declares. From 0.5.0 on, the plugins and the
 release trains support one FOCA minor version at a time, the current one
-(0.5.0 and 0.6.0: FOCA 0.24, `foca>=0.24.0,<0.25`); a new FOCA minor
+(0.5.0: FOCA 0.24, `foca>=0.24.0,<0.25`; 0.6.0: FOCA 0.24 and 0.25,
+`foca>=0.24.0,<0.26`, but on FOCA 0.25 only its `tes.data.placement` 0.2.0
+installs, as the other pins require FOCA 0.24); a new FOCA minor
 version comes with new plugin releases and a new train. For an older FOCA,
 install an older train (0.4.0: FOCA 0.19 to 0.23) or older plugin
 releases.

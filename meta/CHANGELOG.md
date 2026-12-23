@@ -14,9 +14,11 @@ Release train with `tes.data.placement` 0.2.0, which keeps each owner's
 objects in a directory of its own at each Node (breaking: read its upgrade
 notes,
 [README, "Upgrading", "From 0.1.0"](https://github.com/elixir-cloud-aai/foca-plugins/blob/foca-plugin-tes-data-placement-v0.2.0/plugins/tes/data/placement/README.md#from-010)).
-The other pins are those of 0.5.0. Like 0.5.0, it supports FOCA 0.24
-(`foca>=0.24.0,<0.25`), tested against FOCA 0.24.0 and FOCA's `dev`
-branch. `tes.cache.tasks` is not part of this train. Pins:
+The other pins are those of 0.5.0. It allows FOCA 0.24 and 0.25
+(`foca>=0.24.0,<0.26`), tested against FOCA 0.24.0 and FOCA's `dev`
+branch; on FOCA 0.25, only `tes.data.placement` 0.2.0 installs, as the
+other pins require FOCA 0.24 until their next releases.
+`tes.cache.tasks` is not part of this train. Pins:
 
 - `foca-plugin-generic-routing-carbon` 0.1.0
 - `foca-plugin-generic-routing-random` 0.3.0
@@ -48,6 +50,11 @@ branch. `tes.cache.tasks` is not part of this train. Pins:
   recognises as a Node's, in requests that pass the gateway's `forward`
   phase; what they don't cover is in its README, "Owner directories"
   (#159, #160, #161, #163, #PRNUM).
+
+### Maintenance
+
+- Allow FOCA 0.25 (`foca>=0.24.0,<0.26`), as `tes.data.placement` 0.2.0
+  does; the other pins keep requiring FOCA 0.24 (#161, #PRNUM).
 
 ## 0.5.0
 

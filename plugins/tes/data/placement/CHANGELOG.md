@@ -22,7 +22,7 @@ equals the logical prefix) must now use `<prefix><owner>/...`, or keep
 `shared_work_dir: true` (single tenant only): such a Node no longer maps
 the logical prefix to itself. Read the upgrade notes before upgrading
 ([README, "Upgrading", "From 0.1.0"](https://github.com/elixir-cloud-aai/foca-plugins/blob/foca-plugin-tes-data-placement-v0.2.0/plugins/tes/data/placement/README.md#from-010)).
-It needs FOCA 0.24, as 0.1.0 does.
+It supports FOCA 0.24, as 0.1.0 does, and FOCA 0.25.
 
 ### Breaking changes
 
@@ -77,6 +77,13 @@ It needs FOCA 0.24, as 0.1.0 does.
   Control characters in paths below a prefix are unsafe; rejection
   messages name a URL with leading spaces without them (#159, #160, #161,
   #PRNUM).
+
+### Maintenance
+
+- Allow FOCA 0.25 (`foca>=0.24.0,<0.26`), which adds to the plugin API
+  without changing what the plugin uses, tested against FOCA 0.24.0 and
+  FOCA's `dev` branch, so that gateways can move to FOCA 0.25 with this
+  release (#161, #PRNUM).
 
 ## 0.1.0
 

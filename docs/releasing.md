@@ -235,6 +235,14 @@ Older FOCA versions keep the plugin releases and trains that supported
 them (up to 0.4.0: FOCA 0.19 to 0.23). When FOCA releases a new
 minor version (Dependabot proposes it for `uv.lock`), in one pull request:
 
+!!! note "Move to FOCA 0.25"
+
+    FOCA 0.25 adds to the plugin API only. `tes.data.placement` 0.2.0 and
+    the train 0.6.0 already allow it (`foca>=0.24.0,<0.26`, tested with
+    FOCA 0.24.0 and FOCA's `dev` branch), so that gateways can move to FOCA
+    0.25 with them; the other plugins keep `foca>=0.24.0,<0.25` until the
+    steps below.
+
 1. Replace the release in the test matrix (`ci.yml`, job `test`): in the
    list `foca`, in its `include` entry (`foca-spec`, for example
    `foca==0.25.0`, without which the job installs no FOCA; the entry keeps

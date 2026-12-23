@@ -29,9 +29,11 @@ classifiers = [
     "Natural Language :: English",
     "Programming Language :: Python :: 3",
 ]
-# The FOCA minor that the train was tested with (one at a time, as for the
-# plugins); set in the release pull request
-dependencies = ["foca>=0.24.0,<0.25"]
+# The FOCA minors that the train was tested with; set in the release pull
+# request. 0.6.0 allows FOCA 0.25 for `tes.data.placement` 0.2.0, whose
+# requirement allows it; the other pins require FOCA 0.24 until their next
+# releases (see "New FOCA versions" in the docs)
+dependencies = ["foca>=0.24.0,<0.26"]
 
 # Extras per group (`<group>`) and subgroup (`<group>-<subgroup>`), plus
 # `all` (stable plugins only) and `experimental` (experimental ones). Each
