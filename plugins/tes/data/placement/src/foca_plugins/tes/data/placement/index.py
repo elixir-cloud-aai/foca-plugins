@@ -379,6 +379,10 @@ _REDACTED = re.compile(r"[?#%\\\s]")
 """Characters of a URL from which messages leave it out."""
 
 
+_QUERY_OR_FRAGMENT = re.compile(r"[?#]")
+"""Start of the query or fragment of a URL."""
+
+
 def _split_authority(authority: str) -> tuple[str, str]:
     """Split the host and port of an authority without user information.
 
@@ -409,6 +413,7 @@ def _host(url: str) -> str | None:
     scheme, separator, rest = url.partition("://")
     if not separator:
         return None
+    rest = _QUERY_OR_FRAGMENT.split(rest, maxsplit=1)[0]
     host, port = _split_authority(rest.partition("/")[0].rpartition("@")[2])
     host = host.rstrip(".")
     return normalize(f"{scheme}://{host}{':' if port else ''}{port}")
@@ -417,15 +422,19 @@ def _host(url: str) -> str | None:
 def _canonical(url: str) -> bool:
     """Check whether a URL is spelled as prefixes are.
 
+    Only what could spell a URL below a prefix counts: the query and
+    fragment (e.g., of presigned URLs) are ignored.
+
     Args:
         url: URL.
 
     Returns:
         Whether it has no user information, no trailing dot of the host, no
-        empty port, and a safe path (cf. `unsafe_path()`) without empty
-        segments.
+        empty port, and a path (up to its query or fragment) that is safe
+        (cf. `unsafe_path()`) and has no empty segments.
     """
-    authority, _, path = url.partition("://")[2].partition("/")
+    rest = _QUERY_OR_FRAGMENT.split(url.partition("://")[2], maxsplit=1)[0]
+    authority, _, path = rest.partition("/")
     host, _ = _split_authority(authority)
     return not (
         "@" in authority
@@ -445,7 +454,7 @@ SPELLING_MESSAGE = (
     "URLs at the host of a Node's storage or of the logical work dir must be"
     " spelled as its prefix: no user information, trailing dot of the host or"
     " empty port, and no empty or dot segments, backslashes, percent-encoding"
-    " ('%'), '?', '#' or whitespace in the path"
+    " ('%') or whitespace in the path"
 )
 """Message of `InvalidUrl` for other spellings of URLs at storage hosts."""
 

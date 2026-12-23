@@ -378,6 +378,9 @@ def test_no_warning_by_default(caplog: pytest.LogCaptureFixture) -> None:
         "s3://fi-work./x",
         "s3://FI-WORK.:/x",
         "s3://work./x",
+        "s3://fi-work.?x",
+        "s3://u@fi-work#x",
+        "https://cz.example.org/./work/x?sig=1",
     ],
 )
 @pytest.mark.parametrize("shared", [False, True], ids=["owner-dirs", "shared"])
@@ -398,10 +401,24 @@ def test_other_spellings_of_storage_hosts_are_rejected(url: str, shared: bool) -
         assert caught.value.code == 400
 
 
-def test_canonical_urls_elsewhere_on_a_storage_host_pass() -> None:
-    """Plain URLs outside the prefix, on a Node's host, stay as they are."""
-    payload = forward(harness(), make_task(["https://cz.example.org/public/x"]))
-    assert urls(payload) == ["https://cz.example.org/public/x"]
+@pytest.mark.parametrize("shared", [False, True], ids=["owner-dirs", "shared"])
+def test_canonical_urls_elsewhere_on_a_storage_host_pass(shared: bool) -> None:
+    """Plain URLs outside the prefix, on a Node's host, stay as they are.
+
+    Also with a query or fragment (e.g., presigned URLs), as in 0.1.0.
+
+    Args:
+        shared: Whether the work dir is shared.
+    """
+    task = make_task(
+        [
+            "https://cz.example.org/public/x",
+            "https://cz.example.org/public/x?X-Amz-Signature=a%2Fb",
+            "https://cz.example.org/public/x#part",
+        ]
+    )
+    payload = forward(harness(shared_work_dir=shared), task)
+    assert urls(payload) == urls(task)
 
 
 @pytest.mark.parametrize(

@@ -59,11 +59,13 @@ each Node's prefix (see [Owner directories](#owner-directories)):
    Node's prefix (scheme and host or bucket, matched as above, also
    without user information, a trailing dot of the host and an empty
    port) that aren't spelled as prefixes are: with user information, a
-   trailing dot of the host, an empty port, or a path with empty segments
-   (`//`) or that is unsafe as above. Storage clients may read such
+   trailing dot of the host, an empty port, or a path (up to its query or
+   fragment) with empty segments (`//`), dot segments, backslashes,
+   percent-encoding or whitespace. Storage clients may read such
    spellings as URLs below the prefix, which would bypass the owner
    directories. Plainly spelled URLs at such a host but outside its prefix
-   stay as they are.
+   stay as they are, also with a query or fragment (for example presigned
+   URLs). The check applies with `shared_work_dir: true`, too.
 2. Rejects the task (`422`) if an **output is in the logical work dir**
    but no Node's storage: it would be written where the index can't find
    it (writing outputs to the executing Node's storage is
@@ -279,6 +281,13 @@ the tasks that read them fail. Either:
 
 Tasks without an owner that use the work dir are now rejected (`403`);
 with 0.1.0, they read from the `default_node`.
+
+URLs at the host of the logical prefix or of a Node's prefix that aren't
+spelled as prefixes are (step 1 of [What it does](#what-it-does)) are now
+rejected (`400`), also with `shared_work_dir: true`: for example
+`https://storage.example.org//work/x` or a URL with user information.
+Spell them plainly; URLs outside the prefixes with a percent-encoded path
+at such a host, which 0.1.0 forwarded, are rejected, too.
 
 ## Data stored
 
