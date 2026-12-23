@@ -10,10 +10,20 @@ where the input and output URLs of their API's requests are (e.g.,
 The index records, per owner and logical URL, the Node whose storage holds
 the object, and nothing else: no credentials, no physical URLs (they follow
 from the settings), no request data.
+
+By default, each owner's objects are kept below a sub-prefix of its own at
+each Node (`owner_segment()`): every URL in the logical work dir or at a
+Node's storage is mapped into the caller's sub-prefix, so that the tasks of
+one owner never name the objects of another, and tasks without an owner
+that use the work dir are refused. `shared_work_dir` keeps one shared
+layout for all owners (single-tenant deployments only).
 """
 
 from collections.abc import Iterable, Mapping, MutableMapping
 from dataclasses import dataclass, field
+import hashlib
+import json
+import logging
 import re
 from typing import Any, ClassVar
 
@@ -30,6 +40,8 @@ from foca.plugins import (
 )
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+logger = logging.getLogger(__name__)
+
 LOCATION_KEY = "location"
 """First part of the keys of index entries (cf. `Store.key_for()`)."""
 
@@ -41,6 +53,9 @@ MAX_URL_DEPTH = 32
 """Most store reads per URL: the URL and its nearest enclosing directories,
 up to the logical prefix (directory outputs are recorded once, by their
 URL)."""
+
+OWNER_SEGMENT_LENGTH = 32
+"""Hex digits of the owners' sub-prefixes (128 bits of SHA-256)."""
 
 NODE_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 """Names of Nodes (they appear in annotations)."""
@@ -131,8 +146,16 @@ class LocationIndexConfig(BaseModel):
             `max_ttl`, which caps the budgets' lifetime (checked per call:
             with a longer window, `forward` fails).
         index_unattributed_clients: Whether service clients that name no
-            user they act for get an index; all users behind such a client
-            would share it, and could redirect each other's reads.
+            user they act for get an index (and, unless `shared_work_dir`,
+            a sub-prefix); all users behind such a client would share it,
+            and could redirect each other's reads and read each other's
+            objects.
+        shared_work_dir: Whether all owners share one layout below each
+            Node's prefix, as in version 0.1.0 (single-tenant deployments
+            only: where backends can access a Node's storage, any owner's
+            tasks can then read, overwrite or delete the objects of
+            others); by default, each owner gets a sub-prefix of its own,
+            and tasks without an owner that use the work dir are refused.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -147,6 +170,7 @@ class LocationIndexConfig(BaseModel):
     max_writes_per_owner: int = Field(default=1000, ge=1, le=10_000_000)
     budget_window: float = Field(default=86_400, ge=1, allow_inf_nan=False)
     index_unattributed_clients: bool = False
+    shared_work_dir: bool = False
 
     @field_validator("prefix")
     @classmethod
@@ -414,17 +438,21 @@ class StorageMap:
         """
         return _below(normalize(url), self.prefix)
 
-    def physical(self, path: str, node: str) -> str:
+    def physical(self, path: str, node: str, segment: str | None = None) -> str:
         """Get the physical URL of a logical path at a Node.
 
         Args:
             path: Path below the logical prefix (cf. `relative()`).
             node: Name of a configured Node.
+            segment: Sub-prefix of the owner (cf. `owner_segment()`), if
+                the work dir isn't shared.
 
         Returns:
             Physical URL.
         """
-        return f"{self.nodes[node]}{path}"
+        if segment is None:
+            return f"{self.nodes[node]}{path}"
+        return f"{self.nodes[node]}{segment}/{path}"
 
     def locate(self, url: str) -> tuple[str, str] | None:
         """Get the Node and logical path of a physical URL.
@@ -495,6 +523,28 @@ def owner(
         principal.subject,
         principal.acting_for or "",
     )
+
+
+def owner_segment(owner: tuple[str, ...]) -> str:
+    """Get the sub-prefix of an owner's objects at each Node.
+
+    A fixed function of the owner (no secret), so that tools that stage
+    inputs for an owner can compute it, and so that it survives changes of
+    the store's key: the first `OWNER_SEGMENT_LENGTH` hex digits of the
+    SHA-256 of the owner as a compact JSON array (UTF-8, no spaces), e.g.,
+    `["https://issuer.example.org","user","alice",""]`. Isolation doesn't
+    depend on it being secret: every URL in the work dir or at a Node is
+    mapped into the caller's own sub-prefix.
+
+    Args:
+        owner: Owner (cf. `owner()`).
+
+    Returns:
+        Lowercase hex digits; no subject appears in object paths.
+    """
+    encoded = json.dumps(list(owner), separators=(",", ":"), ensure_ascii=False)
+    digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+    return digest[:OWNER_SEGMENT_LENGTH]
 
 
 class LocationIndex:
@@ -693,11 +743,21 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
     def setup(self, config: LocationIndexConfig) -> None:
         """Keep the settings; idempotent.
 
+        Warns if the work dir is shared by all owners.
+
         Args:
             config: Validated admin settings.
         """
         self.settings = config
         self.storage = StorageMap.from_config(config)
+        if config.shared_work_dir:
+            logger.warning(
+                "%r: shared_work_dir is on: all owners share one layout below"
+                " each Node's prefix, so where backends can access a Node's"
+                " storage, any owner's tasks can read, overwrite or delete the"
+                " objects of others; use it for single-tenant deployments only",
+                self.id,
+            )
 
     def inputs(self, payload: Any) -> list[MutableMapping[str, Any]]:
         """Get the inputs of a request that have URLs.
@@ -714,14 +774,16 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
         """
         raise NotImplementedError
 
-    def outputs(self, payload: Any) -> list[Mapping[str, Any]]:
+    def outputs(self, payload: Any) -> list[MutableMapping[str, Any]]:
         """Get the outputs of a request that have URLs.
 
         Args:
-            payload: Payload of the outbound request.
+            payload: Payload of the outbound request (changeable).
 
         Returns:
-            Outputs, each a mapping whose `url` is a string.
+            Outputs, each a mapping whose `url` is a string; changes to
+            them change the payload (outputs at Nodes are mapped into the
+            owner's sub-prefix).
 
         Raises:
             NotImplementedError: Always; subclasses implement it.
@@ -737,7 +799,9 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
 
         Raises:
             Rejected: An input or output URL in the work dir or at a Node
-                is unsafe (400); an output is in the logical work dir, but
+                is unsafe (400); the request uses the work dir or a Node's
+                storage, but has no owner, and the work dir isn't shared
+                (403); an output is in the logical work dir, but
                 no Node's storage; an input's location is unknown and
                 there's no default Node; the request has more than
                 `max_urls` logical inputs or outputs at Nodes, needs more
@@ -752,16 +816,19 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
         self._check_window(ctx)
         inputs = self.inputs(outbound.payload)
         logical: list[tuple[MutableMapping[str, Any], str]] = []
+        at_nodes: list[tuple[MutableMapping[str, Any], str, str]] = []
         for item in inputs:
             try:
                 path = self.storage.relative(item["url"])
-                if path is None:
-                    self.storage.locate(item["url"])  # unsafe paths at Nodes
+                located = self.storage.locate(item["url"]) if path is None else None
             except InvalidUrl as exc:
                 raise Rejected(f"Input URL {redact(item['url'])!r}: {exc}") from exc
             if path is not None:
                 logical.append((item, path))
+            elif located is not None:
+                at_nodes.append((item, *located))
         written = self._written(outbound.payload)
+        segment = self._segment(ctx, bool(logical or at_nodes or written))
         if (
             len(logical) > self.settings.max_urls
             or len(written) > self.settings.max_urls
@@ -795,7 +862,9 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
                 counts["index"] += 1
             if here is not None and node != here:
                 counts["remote"] += 1
-            item["url"] = self.storage.physical(path, node)
+            item["url"] = self.storage.physical(path, node, segment)
+        if segment is not None:
+            self._isolate(outbound.payload, at_nodes, segment)
         if logical:
             ctx.record("inputs_from_index", counts["index"])
             ctx.record("inputs_at_default_node", counts["default"])
@@ -910,6 +979,57 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
                 key = (node, path.rstrip("/"))
                 found[key] = found.get(key, False) or directory
         return [(node, path, directory) for (node, path), directory in found.items()]
+
+    def _segment(self, ctx: Context, used: bool) -> str | None:
+        """Get the sub-prefix of the caller's objects.
+
+        Args:
+            ctx: Context of the call.
+            used: Whether the request has URLs in the work dir or at a
+                Node's storage.
+
+        Returns:
+            Sub-prefix (cf. `owner_segment()`), or `None` if the work dir is
+            shared or the request doesn't use it.
+
+        Raises:
+            Rejected: The request uses the work dir, which isn't shared,
+                but has no owner (403): its objects would belong to nobody.
+        """
+        if self.settings.shared_work_dir or not used:
+            return None
+        parts = owner(
+            ctx.principal,
+            unattributed_clients=self.settings.index_unattributed_clients,
+        )
+        if parts is None:
+            raise Rejected(
+                "Tasks that use the logical work dir or a Node's storage need"
+                " an owner: an identified user, or a service client that names"
+                " the user it acts for",
+                status=403,
+            )
+        return owner_segment(parts)
+
+    def _isolate(
+        self,
+        payload: Any,
+        inputs: list[tuple[MutableMapping[str, Any], str, str]],
+        segment: str,
+    ) -> None:
+        """Map the inputs and outputs at Nodes into the owner's sub-prefix.
+
+        Args:
+            payload: Payload of the outbound request (changed in place).
+            inputs: Inputs at Nodes, each with its Node and path.
+            segment: Sub-prefix of the owner.
+        """
+        for item, node, path in inputs:
+            item["url"] = self.storage.physical(path, node, segment)
+        for item in self.outputs(payload):
+            located = self.storage.locate(item["url"])  # checked in `_written`
+            if located is not None:
+                item["url"] = self.storage.physical(located[1], located[0], segment)
 
     def _check_window(self, ctx: Context) -> None:
         """Check that the store keeps the write budgets for their window.
