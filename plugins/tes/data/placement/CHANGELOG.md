@@ -7,6 +7,26 @@ Features, Security, Fixes, Documentation, Maintenance; empty ones left
 out), each entry with its issue and pull request numbers (see "Releasing"
 in the docs).
 
+## Unreleased
+
+### Breaking changes
+
+- Keep each owner's objects in a directory of its own below each Node's
+  prefix, named by a hash of the owner (issuer, subject type, subject and
+  the user a service client acts for): every URL of a task in the logical
+  work dir or at a Node's storage is mapped into the caller's directory,
+  and tasks without an owner that use them are rejected (`403`). Objects
+  written with 0.1.0 aren't moved: set `shared_work_dir: true` to keep the
+  shared layout of 0.1.0 (single-tenant deployments only), or move them
+  (README, "Upgrading") (#159).
+
+### Security
+
+- Owners no longer share one layout at each Node: where backends hold
+  storage credentials for a Node's prefix, the tasks of one owner could
+  read, overwrite or delete the objects that the tasks of another owner
+  wrote (#159).
+
 ## 0.1.0
 
 The first release of the plugin (experimental): it maps a logical work dir

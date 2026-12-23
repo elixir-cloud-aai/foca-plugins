@@ -5,7 +5,8 @@ A logical work dir and a location index for TES gateways that federate
 several Nodes: workflow engines keep one logical work dir (a URL prefix),
 the plugin maps it to the storage of each Node, records at which Node each
 output of a task was written, and rewrites logical input URLs to the Node
-that holds the object. The index holds Node names only: no credentials,
+that holds the object. Each owner's objects are kept below a sub-prefix of
+its own at each Node. The index holds Node names only: no credentials,
 no request data.
 <!-- --8<-- [end:summary] -->
 
@@ -34,9 +35,12 @@ the index and an egress policy are open issues (see [Limits](#limits)).
 The admin configures a **logical prefix** (for example `s3://work/`), which the
 workflow engine uses as its work dir, and the **physical prefix** of each
 Node's storage (for example `s3://node-a-work/` for the Node `node-a`). A
-logical URL maps to the same path below each Node's prefix:
-`s3://work/run/1/out.txt` is `s3://node-a-work/run/1/out.txt` at
-`node-a`.
+logical URL maps to the same path below the caller's **owner directory** at
+each Node's prefix (see [Owner directories](#owner-directories)):
+`s3://work/run/1/out.txt` is `s3://node-a-work/<owner>/run/1/out.txt` at
+`node-a`, where `<owner>` is a hash of the caller's identity. With
+`shared_work_dir: true`, all callers share one layout instead:
+`s3://node-a-work/run/1/out.txt`.
 
 `forward` (per attempt, on the copy of the task for the backend):
 
@@ -51,7 +55,12 @@ logical URL maps to the same path below each Node's prefix:
    user information, and cut before its first `?`, `#`, `%`, backslash or
    whitespace (scheme, host, port and the path up to there), as FOCA
    keeps them in failure records: a presigned URL's signature isn't kept.
-2. Rejects the task (`422`) if an **output is in the logical work dir**
+2. Rejects the task (`403`) if it has an input or output URL in the
+   logical work dir or at a Node's storage, but **no owner**: the caller
+   isn't identified, or is a service client that names no user it acts for
+   (unless `index_unattributed_clients`). Not with `shared_work_dir: true`,
+   where such tasks get no index and read from the `default_node`.
+3. Rejects the task (`422`) if an **output is in the logical work dir**
    but no Node's storage: it would be written where the index can't find
    it (writing outputs to the executing Node's storage is
    [foca-plugins#115](https://github.com/elixir-cloud-aai/foca-plugins/issues/115));
@@ -60,8 +69,9 @@ logical URL maps to the same path below each Node's prefix:
    the caller's write budget (`max_writes_per_owner` entries per
    `budget_window`). This step only checks the budget; `response` takes
    it.
-3. Rewrites the URL of each **logical input** (`inputs[].url` below the
-   logical prefix) to the physical URL at the Node that holds the object:
+4. Rewrites the URL of each **logical input** (`inputs[].url` below the
+   logical prefix) to the physical URL, in the caller's owner directory, at
+   the Node that holds the object:
    the Node of the input's entry in the caller's index, else of the
    nearest enclosing directory output (an output of type `DIRECTORY`, or
    whose URL ends with `/`; file outputs cover no paths below them), else
@@ -69,8 +79,14 @@ logical URL maps to the same path below each Node's prefix:
    location fails the task (`422`), as does a task whose inputs need more
    than `max_lookups` index reads. Inputs elsewhere, and inputs with
    `content`, stay as they are.
-4. Notes the **outputs at Nodes**: outputs (`outputs[].url`) below a
-   Node's physical prefix, with that Node and their logical path.
+5. Rewrites each **input and output at a Node** (`inputs[].url` and
+   `outputs[].url` below a Node's physical prefix) to the same path in the
+   caller's owner directory at that Node: `s3://node-a-work/run/1/out.txt`
+   becomes `s3://node-a-work/<owner>/run/1/out.txt`. Not with
+   `shared_work_dir: true`.
+6. Notes the **outputs at Nodes**, with their Node and their path below the
+   Node's prefix as given by the client (without the owner directory),
+   which is their logical path.
 
 `response` (the attempt that the backend accepted): takes the noted
 outputs from the caller's write budget, then records each of them in the
@@ -143,7 +159,8 @@ then keeps the plugin's entries in the memory of each process.
 | `max_lookups` | integer | `1000` | Most index reads per task (per attempt) to locate its logical inputs |
 | `max_writes_per_owner` | integer | `1000` | Most index entries per owner and `budget_window` (overwrites count too) |
 | `budget_window` | number (seconds, at least 1) | `86400` | Window of the write budgets, fixed from an owner's first write in it; at most the store's `max_ttl` for this plugin, which caps the counters' lifetime: with a longer window, the plugin fails every task (see below) |
-| `index_unattributed_clients` | boolean | `false` | Whether service clients that name no user they act for get an index (all users behind such a client would share it) |
+| `index_unattributed_clients` | boolean | `false` | Whether service clients that name no user they act for get an index and an owner directory (all users behind such a client would share them) |
+| `shared_work_dir` | boolean | `false` | Whether all owners share one layout below each Node's prefix, as in version 0.1.0, instead of an owner directory each. **Single-tenant deployments only** (see [Owner directories](#owner-directories)); the plugin logs a warning at startup |
 
 The plugin has no parameters.
 
@@ -168,6 +185,82 @@ that use their full budget fill 16 MiB. Size `max_namespace_size`,
 namespace is full, outputs of accepted tasks aren't recorded
 (`store_error`), and their readers go to the default Node, until entries
 expire.
+
+## Owner directories
+
+By default, each owner gets a directory of its own below each Node's
+prefix, and every URL of a task in the logical work dir or at a Node's
+storage is mapped into the caller's directory in the backend's copy of the
+task. So a task can't name another owner's objects: a URL that contains
+another owner's directory ends up below the caller's own
+(`s3://node-a-work/<caller>/<other>/…`). The task that the gateway stores
+and returns keeps the client's URLs.
+
+The **owner** is the owner of the location index (see
+[Data stored](#data-stored)): the caller's issuer, subject type and subject,
+and the user a service client acts for. The directory's name is the first 32
+hexadecimal digits of the SHA-256 of these four values as a compact JSON
+array (UTF-8, no spaces, empty strings for missing values), for example of
+`["https://issuer.example.org","user","alice",""]`; no subject appears in
+object paths. The name is a fixed function of the owner, with no secret,
+so that tools that place objects for an owner outside the gateway can
+compute it; isolation doesn't rely on it being secret. In Python:
+
+```python
+import hashlib, json
+
+owner = [issuer, subject_type, subject, acting_for or ""]
+encoded = json.dumps(owner, separators=(",", ":"), ensure_ascii=False)
+directory = hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:32]
+```
+
+Consequences:
+
+- **Tasks without an owner** that use the work dir or a Node's storage are
+  rejected (`403`), rather than writing to a directory nobody owns.
+- **Staged inputs:** objects that the engine or the user places at a Node's
+  storage outside the gateway (for example inputs staged at the
+  `default_node`) must be placed in the owner's directory, or the owner's
+  tasks won't find them.
+- **Direct reads:** clients that read outputs from a Node's storage outside
+  the gateway find them in the owner's directory.
+- **One owner per identity:** a user acting through a service client (for
+  example a WES gateway) and the same user calling directly are different
+  owners, with different directories (see [Limits](#limits), "Same
+  identity").
+- **Isolation needs the storage's help, too:** the owner directories keep
+  the tasks of one owner from naming the objects of another through the
+  gateway. A backend that holds storage credentials for a Node's whole
+  prefix can still reach every directory if a task names a URL that the
+  gateway doesn't see as one of the Node's (for example another spelling of
+  the host that the storage accepts) or reads storage without a URL, for
+  example with its own commands; credentials scoped per owner or per task
+  are a matter for the backends and the storage.
+
+`shared_work_dir: true` keeps the layout of version 0.1.0: all owners share
+the paths below each Node's prefix, and tasks without an owner read from
+the `default_node`. Use it **only for single-tenant deployments**: where
+backends can read or write a Node's storage, the tasks of any owner can
+then read, overwrite or delete the objects that the tasks of others wrote.
+The plugin logs a warning at startup when it is on.
+
+## Upgrading
+
+### From 0.1.0
+
+Owner directories are the new default (breaking). Objects written under
+the shared layout of 0.1.0 are **not moved**, and the index entries of
+0.1.0 now point into the owners' directories, where those objects aren't:
+the tasks that read them fail. Either:
+
+- keep reading the old objects with the old layout: set
+  `shared_work_dir: true` (single-tenant deployments only, see above); or
+- move the objects of each owner into its directory at each Node (see
+  [Owner directories](#owner-directories) for its name), or let them
+  expire and re-run the tasks that wrote them.
+
+Tasks without an owner that use the work dir are now rejected (`403`);
+with 0.1.0, they read from the `default_node`.
 
 ## Data stored
 
@@ -208,6 +301,8 @@ object may leave its Node).
   other distributions can't read the index.
 - **No credentials:** the plugin rewrites URLs only; whether a backend can
   read or write a Node's storage is the backend's own business, as before.
+  The owner directories separate the owners' objects only as far as the
+  tasks' URLs go (see [Owner directories](#owner-directories)).
 - **Entries expire** after `ttl` (at most the store's `max_ttl`); then the
   object counts as unknown (default Node or rejection). Set the store's
   `max_ttl` for this plugin to at least the retention of the work dir.
@@ -258,7 +353,7 @@ object may leave its Node).
   with `skip`, a failed step would forward logical URLs unchanged.
 - **Same identity:** a work dir written by one identity (for example a WES
   gateway's service client acting for a user) and read by another isn't
-  shared.
+  shared: each has its own index and owner directory.
 
 ## FOCA versions
 
