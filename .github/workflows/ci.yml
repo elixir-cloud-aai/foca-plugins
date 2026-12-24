@@ -439,6 +439,17 @@ jobs:
                 echo "::error::Coverage ${total}% is below 95%"
                 exit 1
               }
+              # The other platform of the released image too: vetted, its
+              # tests compiled, and the binary built statically (the tests
+              # and the smoke test run only on the runner'"'"'s platform)
+              GOARCH=arm64 go vet ./...
+              GOARCH=arm64 go test -c -o /tmp/collector-arm64.test .
+              for arch in amd64 arm64; do
+                CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" \
+                  go build -trimpath -o "/tmp/tes-usage-${arch}" .
+                go version -m "/tmp/tes-usage-${arch}" | grep -q "GOARCH=${arch}$"
+                go version -m "/tmp/tes-usage-${arch}" | grep -q "CGO_ENABLED=0$"
+              done
             '
   # The image of `tes.metrics.usage`'s collector
   # (`plugins/tes/metrics/usage/image/`), as the job `smoke` does for the

@@ -43,10 +43,11 @@ estimate, for the task's owner only.
    non-empty list of strings: the app rejects such tasks.
 2. Rejects the task with `422 Unprocessable Content` if an input, output or
    volume is the reserved `volume` (`/vol/usage`), inside it or one of its
-   parent directories (e.g., `/vol` or `/`), in any spelling (e.g.,
-   `//vol/./usage`); for an output with wildcards, the directory before its
-   first wildcard counts (e.g., `/vol` for `/vol/use*`). Relative paths are
-   rejected too. The message names the field and position, not the path.
+   parent directories (for example, `/vol` or `/`), in any spelling (for
+   example, `//vol/./usage`); for an output with wildcards, the directory
+   before its first wildcard counts (for example, `/vol` for `/vol/use*`).
+   Relative paths are rejected too. The message names the field and
+   position, not the path.
    The rule is that of `tes.data.crypt4gh`.
 3. Keeps a task that is wrapped already (see [The wrapped-task
    predicate](#the-wrapped-task-predicate)), apart from step 2 (for which
@@ -157,7 +158,8 @@ What it measures, method `cgroup2`, only if the container's own cgroup v2
 can be read safely: `/proc/self/cgroup` has the single line `0::<path>`
 (without `..`), `/sys/fs/cgroup<path>/cpu.stat` exists, and the collector's
 own PID is in that directory's `cgroup.procs` (so that it never reports a
-cgroup that isn't the container's own, e.g., the host's root cgroup mounted
+cgroup that isn't the container's own, for example, the host's root
+cgroup mounted
 into the container):
 
 | Field | Source | If missing |
@@ -209,7 +211,7 @@ preset's `request` plugins**, so that it wraps the executors that other
 plugins added too (their usage counts as the task's), and add no plugin
 after it that adds or moves executors (the indices would no longer match
 the predicate). For example, for proTES (a chosen preset replaces the
-default pipeline: repeat its steps, e.g., the routing):
+default pipeline: repeat its steps, for example, the routing):
 
 ```yaml
 plugins:
@@ -309,7 +311,8 @@ volumes allow that, and executing files, is for the operator to check.
   `executors` no longer pair with the executor logs by position.
 - **One CPU architecture per task:** the binary that the setup executor
   copies runs only on nodes of its architecture; backends that run each
-  executor on its own node (e.g., TESK) may mix them. Offer the preset only
+  executor on its own node (for example, TESK) may mix them. Offer the
+  preset only
   at single-architecture backends.
 - **Lost markers:** a backend that keeps only the head of the output, or an
   executor with a `stderr` file, loses the executor's own marker; the
@@ -336,8 +339,10 @@ CI builds it for every pull request and push, runs its smoke test
 with a read-only root file system and no network, the wrapped one in
 another image as another user) and scans it with Trivy. The release
 workflow builds it with each release of the plugin, scans and smoke tests
-the pushed digest, attests and signs it, and tags it with the plugin's
-version, as `docker.io/elixircloud/foca-plugin-tes-metrics-usage-collector:<version>`
+the pushed digest, attests and signs it (the scan and the smoke test run
+on `linux/amd64` only; CI vets the `linux/arm64` binary and checks that it
+and its tests build), and tags it with the plugin's version, as
+`docker.io/elixircloud/foca-plugin-tes-metrics-usage-collector:<version>`
 (see "Images" in "Releasing" in the docs). Set `config.image` to the digest
 of the version that matches the installed plugin.
 
@@ -355,12 +360,13 @@ pip install foca-plugin-tes-metrics-usage
 ## Development
 
 The plugin's Python tests run as those of the other plugins (see
-"Contributing" in the docs). The collector's tests need Go (the version of
-`image/Dockerfile`) on Linux:
+"Contributing" in the docs). The collector's checks and tests need Go (the
+version of `image/Dockerfile`) on Linux (see "Go guidelines" in
+"Contributing" for the coverage threshold):
 
 ```bash
 cd plugins/tes/metrics/usage/collector
-go vet ./... && go test -race -cover ./...
+gofmt -l . && go vet ./... && go test -race -cover ./...
 ```
 
 They cover the marker format and limits, the cgroup guard and its

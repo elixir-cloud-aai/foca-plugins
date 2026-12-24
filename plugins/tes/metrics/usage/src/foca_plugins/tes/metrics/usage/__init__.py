@@ -41,7 +41,7 @@ from foca_plugins.tes.metrics.usage.task import (
     wrapped,
 )
 
-DIGEST = re.compile(r"^[^\s@]+@sha256:[0-9a-f]{64}$")
+DIGEST = re.compile(r"[^\s@]+@sha256:[0-9a-f]{64}")
 """Form of an image reference pinned by digest."""
 
 MAX_LISTED = 16
@@ -83,7 +83,7 @@ class UsageConfig(BaseModel):
         Raises:
             ValueError: It has no digest (`@sha256:` and 64 hex digits).
         """
-        if not DIGEST.match(value):
+        if not DIGEST.fullmatch(value):
             raise ValueError("must be pinned by digest: <name>@sha256:<64 hex>")
         return value
 
@@ -132,9 +132,10 @@ class Usage(Plugin[UsageConfig, EmptyModel]):
         " measurement, a first executor that installs the collector there, a"
         " wrapper around each executor's command, which keeps its streams,"
         " working directory, environment and exit code and prints one marker"
-        " line at the end of its standard error, and a last executor that"
-        " repeats the measurements. The task's executors, as stored and"
-        " served, list the added executors; the executor logs hide them where"
+        " line at the end of its standard error, and, unless turned off, a"
+        " last executor that repeats the measurements. The task's"
+        " executors, as stored and served, list the added executors; the"
+        " executor logs hide them where"
         " the gateway can. Values are reported by the task itself, not"
         " verified: advice for the task's owner, never for billing."
     )

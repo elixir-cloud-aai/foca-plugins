@@ -170,15 +170,15 @@ def run_prefix(volume: str, index: int) -> list[str]:
 def wrapped(task: Mapping[str, Any], *, image: str, volume: str) -> Wrapped | None:
     """Apply the wrapped-task predicate.
 
-    The predicate of the design note (section 4.1, step 3), shared with the
+    The wrapped-task predicate (see the plugin's README), shared with the
     stage hook and proTES. It holds if the task has the volume once,
     `executors[0]` has the image and starts with `tes-usage install`, the
     last executor either is a summary executor (the image, `tes-usage
     summary`) or isn't, and every executor *i* between them starts with
     `<volume>/bin/tes-usage run --executor <i> --out`; and if there is at
-    least one executor between (Claude's proposal: the plugin never makes a
-    task without one). Works on read-only mappings and sequences too (e.g.,
-    the task of proTES' stage event).
+    least one executor between (the plugin never makes a task without
+    one). Works on read-only mappings and sequences too (e.g., the task of
+    proTES' stage event).
 
     Args:
         task: TES task.

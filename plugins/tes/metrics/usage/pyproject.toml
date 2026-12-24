@@ -13,7 +13,7 @@ name = "foca-plugin-tes-metrics-usage"
 # SemVer, bumped in the release pull request (tag
 # `foca-plugin-tes-metrics-usage-v<version>`; see "Releasing" in the docs)
 version = "0.1.0"
-description = "FOCA gateway plugin that measures the CPU time and peak memory of TES executors from inside their containers"
+description = "FOCA gateway plugin that measures the CPU time, peak memory and block I/O of TES executors from inside their containers"
 readme = "README.md"
 # FOCA's `requires-python` (plugins run in the environments of FOCA apps)
 requires-python = ">=3.11"

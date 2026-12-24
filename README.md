@@ -54,9 +54,9 @@ by their workflow type) are not released yet: the repository still
 develops them against FOCA's `dev` branch, although FOCA 0.23.0 released
 the WES run requests that they need; they join a later train.
 `tes.cache.tasks` (an owner-scoped job cache for TES gateways,
-experimental) and `tes.metrics.usage` (measures the CPU time and peak
-memory of TES executors from inside their containers, opt-in,
-experimental) are not released yet either. The latest release train is
+experimental) and `tes.metrics.usage` (measures the CPU time, peak
+memory and block I/O of TES executors from inside their containers,
+opt-in, experimental) are not released yet either. The latest release train is
 `foca-plugins` 0.6.0.
 <!-- --8<-- [end:status] -->
 

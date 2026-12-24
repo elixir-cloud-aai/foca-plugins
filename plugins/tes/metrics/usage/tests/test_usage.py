@@ -233,6 +233,8 @@ def test_settings_have_defaults() -> None:
         {"image": "collector@sha256:" + "A" * 64},
         {"image": "collector:0.1.0@sha512:" + "a" * 64},
         {"image": "coll ector@sha256:" + "a" * 64},
+        {"image": IMAGE + "\n"},
+        {"image": IMAGE, "volume": "/vol/usage\n"},
         {"image": IMAGE, "volume": "vol/usage"},
         {"image": IMAGE, "volume": "/"},
         {"image": IMAGE, "volume": "/vol/usage/"},

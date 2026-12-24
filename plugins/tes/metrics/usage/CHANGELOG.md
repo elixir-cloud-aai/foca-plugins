@@ -15,4 +15,4 @@ and pull request numbers (see "Releasing" in the docs).
   container (the container's cgroup v2, else the resource usage of its
   processes) and reports them as marker lines at the end of the executor's
   standard error, with its collector `tes-usage` (a static Go binary) and the
-  collector image `foca-plugin-tes-metrics-usage-collector` (#162).
+  collector image `foca-plugin-tes-metrics-usage-collector` (#162, #166).
