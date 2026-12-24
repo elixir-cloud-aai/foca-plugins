@@ -185,8 +185,8 @@ var errNotRegular = errors.New("not a regular file")
 
 // report writes the executor's JSON file and, unless `--no-marker`, its
 // marker on standard error. If the file can't be written, it says so on
-// standard error first (in one line, without the path), as with
-// `--no-marker` nothing else tells.
+// standard error first (in one line, without the path): with
+// `--no-marker`, nothing else says so.
 func report(sys system, opts runOptions, record Record) {
 	if data := encode(record); data == nil || writeRecord(opts.out, data) != nil {
 		_, _ = io.WriteString(sys.stderr, "tes-usage: usage record not written\n")

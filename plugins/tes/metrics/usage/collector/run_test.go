@@ -195,41 +195,44 @@ func TestRunRemovesStaleRecord(t *testing.T) {
 }
 
 func TestRunSaysWhenRecordIsNotWritten(t *testing.T) {
-	dir := t.TempDir()
-	fifo := filepath.Join(dir, "fifo.json")
-	cases := map[string][]string{
+	cases := map[string]func(out string) []string{
 		// The directory is missing
-		filepath.Join(dir, "no", "1.json"): {"true"},
+		"missing directory": func(string) []string { return []string{"true"} },
 		// The command leaves a FIFO without a reader: opening it must not block
-		fifo: {"sh", "-c", `mkfifo "$0"`, fifo},
+		"fifo": func(out string) []string { return []string{"sh", "-c", `mkfifo "$0"`, out} },
 		// The command leaves a directory
-		filepath.Join(dir, "dir.json"): {"sh", "-c", `mkdir "$0"`, filepath.Join(dir, "dir.json")},
+		"directory": func(out string) []string { return []string{"sh", "-c", `mkdir "$0"`, out} },
 	}
-	for out, argv := range cases {
+	for name, argv := range cases {
 		for _, noMarker := range []bool{false, true} {
+			out := filepath.Join(t.TempDir(), "1.json")
+			if name == "missing directory" {
+				out = filepath.Join(t.TempDir(), "no", "1.json")
+			}
 			sys, stderr := testSystem(t, nil)
 			done := make(chan int, 1)
-			go func() { done <- run(sys, runOptions{executor: 1, out: out, noMarker: noMarker}, argv) }()
+			go func() {
+				done <- run(sys, runOptions{executor: 1, out: out, noMarker: noMarker}, argv(out))
+			}()
 			select {
 			case code := <-done:
 				if code != 0 {
-					t.Fatalf("%s: exit code %d", out, code)
+					t.Fatalf("%s: exit code %d", name, code)
 				}
-			case <-time.After(10 * time.Second):
-				t.Fatalf("%s: collector blocked", out)
+			case <-time.After(3 * time.Second):
+				t.Fatalf("%s: collector blocked", name)
 			}
 			if noMarker {
 				if stderr.String() != notWritten {
-					t.Errorf("%s: stderr %q", out, stderr.String())
+					t.Errorf("%s: stderr %q", name, stderr.String())
 				}
 				continue
 			}
 			if !strings.HasPrefix(stderr.String(), notWritten) {
-				t.Errorf("%s: no message in %q", out, stderr.String())
+				t.Errorf("%s: no message in %q", name, stderr.String())
 			}
 			lastMarker(t, stderr.String())
 		}
-		_ = os.Remove(out)
 	}
 }
 
@@ -281,26 +284,32 @@ func TestRunAsPID1SkipsSubreaper(t *testing.T) {
 	lastMarker(t, stderr.String())
 }
 
+// The command orphans a short-lived child (the inner shell exits at once),
+// which the test process inherits as a subreaper (as the collector does),
+// and exits with 5 once that child is gone. `kill -0` succeeds on a zombie,
+// so the child is gone only once `reap` has reaped it while waiting for the
+// command; without that, the command gives up and exits with 9.
+const orphanScript = `sh -c 'sleep 0.05 & echo $! > "$0"' "$0"
+p=$(cat "$0"); i=0
+while kill -0 "$p" 2>/dev/null; do
+  i=$((i + 1)); [ "$i" -gt 500 ] && exit 9; sleep 0.01
+done
+exit 5`
+
 func TestReapReapsOrphans(t *testing.T) {
+	// The test process stays a subreaper (as after TestRunBecomesSubreaper)
 	if err := becomeSubreaper(); err != nil {
 		t.Fatalf("prctl: %v", err)
 	}
-	// The inner shell exits at once and orphans its child, which the test
-	// process (a subreaper) inherits; it exits while the command still runs
-	process, err := os.StartProcess("/bin/sh",
-		[]string{"sh", "-c", `sh -c '(sleep 0.1; exit 7) &'; sleep 0.5; exit 5`},
+	pidFile := filepath.Join(t.TempDir(), "orphan.pid")
+	process, err := os.StartProcess("/bin/sh", []string{"sh", "-c", orphanScript, pidFile},
 		&os.ProcAttr{Files: []*os.File{nil, os.Stdout, os.Stderr}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	status, err := reap(process.Pid)
 	if err != nil || status.ExitStatus() != 5 {
-		t.Fatalf("reap: %v %v", status, err)
-	}
-	// The orphan was reaped on the way: no zombie is left
-	var orphan syscall.WaitStatus
-	if pid, err := syscall.Wait4(-1, &orphan, syscall.WNOHANG, nil); !errors.Is(err, syscall.ECHILD) {
-		t.Errorf("child left unreaped: pid %d, %v", pid, err)
+		t.Fatalf("orphan not reaped while waiting: status %d, %v", status.ExitStatus(), err)
 	}
 }
 

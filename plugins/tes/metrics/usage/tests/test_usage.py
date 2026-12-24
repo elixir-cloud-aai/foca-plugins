@@ -369,7 +369,11 @@ def test_request_refuses_reserved_paths_of_wrapped_task() -> None:
             r"inputs\[1\]: path must be absolute",
         ),
         # A symbolic link before `..` may lead anywhere, the volume included
-        ("inputs", {"path": "/data/link/../x", "url": "x"}, r"inputs\[1\]: path"),
+        (
+            "inputs",
+            {"path": "/data/link/../x", "url": "x"},
+            r"inputs\[1\]: path must not contain",
+        ),
         ("volumes", "/data/..", r"volumes\[1\]: path must not contain"),
     ],
 )
