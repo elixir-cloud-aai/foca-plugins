@@ -3,8 +3,9 @@
 # distributions), the tests of each affected plugin (ruff, mypy, pytest at
 # 100% coverage, ast-grep, pip-audit) over the supported Python and FOCA
 # versions, the tests of the repository's scripts, the docs, and smoke
-# tests and scans of the images of `tes.data.crypt4gh`'s decryption executor
-# and of `tes.cache.tasks`' hash step.
+# tests and scans of the images of `tes.data.crypt4gh`'s decryption executor,
+# of `tes.cache.tasks`' hash step and of `tes.metrics.usage`'s collector, and
+# the collector's Go tests.
 # The gate `passed` ("CI passed") is the only required check. No `paths:`
 # filters, so that the gate always reports; jobs are skipped with `if:`
 # instead (and the gate allows that skip). Not on edits of a pull request
@@ -391,6 +392,90 @@ jobs:
           upload: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
           # The plugin of the image (cf. `IMAGES` in `scripts/release.py`)
           fail: ${{ contains(fromJSON(needs.changes.outputs.packages).*.name, 'foca-plugin-tes-cache-tasks') }}
+  # The collector of `tes.metrics.usage` (`plugins/tes/metrics/usage/
+  # collector/`, Go, standard library only): formatting, `go vet` and the
+  # tests with the race detector, at 95% statement coverage or more, in the
+  # Go image of the collector image's build stage (its only Go version,
+  # pinned by digest in `image/Dockerfile` and bumped by Dependabot), as the
+  # runner's user, with the caches in the workspace. Some error paths (e.g.,
+  # of prctl or wait4) can't be produced in a test, hence not 100%. Always
+  # runs (a minute or two), so that the gate needs no rule for a skip
+  collector:
+    name: Test collector
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run checks and tests
+        run: |
+          # The single-quoted `$` are literal: in the sed pattern, and in the
+          # script that the container's shell runs
+          # shellcheck disable=SC2016
+          go_image="$(sed -n 's/^FROM --platform=\$BUILDPLATFORM \(golang:[^ ]*\) AS build$/\1/p' \
+            plugins/tes/metrics/usage/image/Dockerfile)"
+          if [[ ! "${go_image}" =~ ^golang:[^@]+@sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::No Go image by digest in plugins/tes/metrics/usage/image/Dockerfile"
+              exit 1
+          fi
+          mkdir -p .go-cache
+          docker run --rm --user "$(id -u):$(id -g)" --network none \
+            -v "${PWD}:/src" -w /src/plugins/tes/metrics/usage/collector \
+            -e HOME=/tmp -e GOCACHE=/src/.go-cache/build -e GOTOOLCHAIN=local \
+            -e GOFLAGS=-mod=readonly -e GOPROXY=off \
+            "${go_image}" sh -euc '
+              unformatted="$(gofmt -l .)"
+              if [ -n "${unformatted}" ]; then
+                echo "::error::Not formatted with gofmt: ${unformatted}"
+                exit 1
+              fi
+              go vet ./...
+              go test -count=1 -race -coverprofile=/tmp/cover.out ./...
+              total="$(go tool cover -func=/tmp/cover.out | sed -n "s/^total:.*\t\([0-9.]*\)%$/\1/p")"
+              echo "Coverage: ${total}%"
+              awk -v total="${total}" "BEGIN { exit !(total >= 95) }" || {
+                echo "::error::Coverage ${total}% is below 95%"
+                exit 1
+              }
+            '
+  # The image of `tes.metrics.usage`'s collector
+  # (`plugins/tes/metrics/usage/image/`), as the job `smoke` does for the
+  # decryption image: built, not pushed (the release workflow publishes it,
+  # multi-platform, on the plugin's tag; here for the runner's platform
+  # only), run as the plugin's executors run it (`image/smoke.sh`), and
+  # scanned with Trivy; fails on findings with a fix only if the plugin is
+  # affected. No dependencies of its own to audit (standard library only;
+  # Trivy checks the Go version of the binary). Always runs
+  smoke-usage:
+    name: Smoke test (usage collector)
+    needs: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write # upload SARIF to code scanning
+    env:
+      IMAGE: foca-plugin-tes-metrics-usage-collector:ci
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build image
+        run: docker build -f image/Dockerfile -t "${IMAGE}" .
+        working-directory: plugins/tes/metrics/usage
+      - name: Run smoke test
+        run: plugins/tes/metrics/usage/image/smoke.sh "${IMAGE}"
+      - name: Scan image
+        uses: elixir-cloud-aai/.github/actions/scan-image@dcd7fa1486ed33b3d7f680d00510de71bfbfb82e # v1.3.0
+        with:
+          image: ${{ env.IMAGE }}
+          category: usage-collector-image
+          upload: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
+          # The plugin of the image (cf. `IMAGES` in `scripts/release.py`)
+          fail: ${{ contains(fromJSON(needs.changes.outputs.packages).*.name, 'foca-plugin-tes-metrics-usage') }}
   # The end-to-end test of `tes.data.crypt4gh`
   # (`plugins/tes/data/crypt4gh/e2e/check.sh`): proTES (a release image, with
   # the plugin of this commit) sends tasks with Crypt4GH inputs, served over
@@ -439,7 +524,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: always()
-    needs: [title, changes, lint, test, scripts, docs, smoke, smoke-cache, e2e]
+    needs: [title, changes, lint, test, scripts, docs, smoke, smoke-cache, collector, smoke-usage, e2e]
     steps:
       - name: Check results of all jobs
         env:

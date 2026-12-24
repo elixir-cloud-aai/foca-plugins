@@ -41,6 +41,18 @@ updates:
     ignore:
       - dependency-name: python
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
+  # The Go image of the build stage of `tes.metrics.usage`'s collector image
+  # (the collector's only Go version; CI's job `collector` reads it from
+  # there): patch updates only, minor and major Go versions by hand. The
+  # collector has no Go dependencies, so no `gomod` entry
+  - package-ecosystem: docker
+    directory: /plugins/tes/metrics/usage/image
+    labels: ["type: dependencies"]
+    schedule:
+      interval: monthly
+    ignore:
+      - dependency-name: golang
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
   - package-ecosystem: pip
     directory: /plugins/tes/data/crypt4gh/image
     labels: ["type: dependencies"]

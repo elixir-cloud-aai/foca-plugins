@@ -1,0 +1,281 @@
+// Copyright ELIXIR On-Cloud. Licensed under the Apache License, Version 2.0.
+
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// testSystem builds a system with fake cgroup roots (none: method
+// `rusage`) whose standard error is a buffer.
+func testSystem(t *testing.T, files map[string]string) (system, *bytes.Buffer) {
+	t.Helper()
+	stderr := &bytes.Buffer{}
+	sys := hostSystem()
+	sys.stderr = stderr
+	sys.pid = 42
+	sys.roots = fakeRoots(t, files)
+	return sys, stderr
+}
+
+// lastMarker parses the marker at the end of an output.
+func lastMarker(t *testing.T, output string) Record {
+	t.Helper()
+	if !strings.HasSuffix(output, "\n") {
+		t.Fatalf("output doesn't end with a newline: %q", output)
+	}
+	lines := strings.Split(strings.TrimSuffix(output, "\n"), "\n")
+	last := lines[len(lines)-1]
+	if !strings.HasPrefix(last, markerPrefix) {
+		t.Fatalf("no marker at the end of %q", output)
+	}
+	var record Record
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(last, markerPrefix)), &record); err != nil {
+		t.Fatal(err)
+	}
+	return record
+}
+
+func TestRunPassesExitCodes(t *testing.T) {
+	cases := map[string]int{
+		"exit 0":        0,
+		"exit 3":        3,
+		"exit 255":      255,
+		"kill -9 $$":    137,
+		"kill -TERM $$": 143,
+	}
+	for script, want := range cases {
+		sys, stderr := testSystem(t, nil)
+		out := filepath.Join(t.TempDir(), "1.json")
+		code := run(sys, runOptions{executor: 1, out: out}, []string{"sh", "-c", script})
+		if code != want {
+			t.Errorf("%q: exit code %d, want %d", script, code, want)
+		}
+		record := lastMarker(t, stderr.String())
+		if *record.ExitCode != want || *record.Executor != 1 || record.Kind != kindExecutor {
+			t.Errorf("%q: marker %+v", script, record)
+		}
+		data, err := os.ReadFile(out)
+		if err != nil || "TES-USAGE/1 "+string(data) != strings.TrimSpace(stderr.String()) {
+			t.Errorf("%q: JSON file %q differs from marker %q", script, data, stderr.String())
+		}
+	}
+}
+
+func TestRunWithoutCgroupUsesRusage(t *testing.T) {
+	sys, stderr := testSystem(t, nil)
+	out := filepath.Join(t.TempDir(), "2.json")
+	// Burns some CPU time in a child of the child
+	script := `i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done`
+	if code := run(sys, runOptions{executor: 2, out: out}, []string{"sh", "-c", script}); code != 0 {
+		t.Fatalf("exit code %d", code)
+	}
+	record := lastMarker(t, stderr.String())
+	if record.Method != methodRusage || record.CPUSeconds == nil ||
+		*record.CPUSeconds != *record.CPUUserSeconds+*record.CPUSystemSeconds ||
+		record.MaxRSSBytes == nil || *record.MaxRSSBytes == 0 ||
+		record.WallSeconds == nil || *record.WallSeconds == 0 {
+		t.Errorf("rusage record %s", marker(record))
+	}
+	if record.MemoryPeakBytes != nil || record.OOMKills != nil || record.IOReadBytes != nil {
+		t.Errorf("cgroup fields with method rusage: %s", marker(record))
+	}
+}
+
+func TestRunWithCgroup(t *testing.T) {
+	sys, stderr := testSystem(t, containerFiles)
+	out := filepath.Join(t.TempDir(), "1.json")
+	if code := run(sys, runOptions{executor: 1, out: out}, []string{"true"}); code != 0 {
+		t.Fatalf("exit code %d", code)
+	}
+	record := lastMarker(t, stderr.String())
+	if record.Method != methodCgroup2 || *record.CPUSeconds != 10_120_000 ||
+		*record.MemoryPeakBytes != 734003200 || *record.OOMKills != 1 ||
+		*record.IOReadBytes != 1048577 || *record.MemoryLimitBytes != 2147483648 ||
+		*record.CPULimitCores != 1_500_000 || record.MaxRSSBytes == nil {
+		t.Errorf("cgroup record %s", marker(record))
+	}
+}
+
+func TestRunNoMarker(t *testing.T) {
+	sys, stderr := testSystem(t, nil)
+	out := filepath.Join(t.TempDir(), "1.json")
+	code := run(sys, runOptions{executor: 1, out: out, noMarker: true}, []string{"sh", "-c", "exit 4"})
+	if code != 4 || stderr.Len() != 0 {
+		t.Errorf("exit code %d, stderr %q", code, stderr.String())
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := decodeExecutor(data, 1)
+	if err != nil || *record.ExitCode != 4 {
+		t.Errorf("JSON file %q: %v", data, err)
+	}
+}
+
+func TestRunCantStart(t *testing.T) {
+	dir := t.TempDir()
+	plain := filepath.Join(dir, "plain")
+	if err := os.WriteFile(plain, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	broken := filepath.Join(dir, "broken")
+	if err := os.WriteFile(broken, []byte("\x7fELF garbage"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]int{
+		"no-such-program-tes-usage":   exitNotFound,
+		filepath.Join(dir, "missing"): exitNotFound,
+		plain:                         exitNotExecutable,
+		dir:                           exitNotExecutable,
+		broken:                        exitNotExecutable,
+	}
+	for program, want := range cases {
+		sys, stderr := testSystem(t, nil)
+		out := filepath.Join(t.TempDir(), "1.json")
+		if code := run(sys, runOptions{executor: 1, out: out}, []string{program, "secret-arg"}); code != want {
+			t.Errorf("%s: exit code %d, want %d", program, code, want)
+		}
+		output := stderr.String()
+		record := lastMarker(t, output)
+		if *record.ExitCode != want || record.WallSeconds != nil {
+			t.Errorf("%s: marker %s", program, marker(record))
+		}
+		if strings.Contains(output, program) || strings.Contains(output, "secret-arg") {
+			t.Errorf("%s: output names the command: %q", program, output)
+		}
+	}
+}
+
+func TestRunIgnoresUnwritableOutput(t *testing.T) {
+	sys, stderr := testSystem(t, nil)
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target")
+	link := filepath.Join(dir, "1.json")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if code := run(sys, runOptions{executor: 1, out: link}, []string{"true"}); code != 0 {
+		t.Fatalf("exit code %d", code)
+	}
+	if _, err := os.Stat(target); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("link followed: %v", err)
+	}
+	lastMarker(t, stderr.String())
+	sys, stderr = testSystem(t, nil)
+	if code := run(sys, runOptions{executor: 1, out: filepath.Join(dir, "no", "1.json")}, []string{"true"}); code != 0 {
+		t.Fatalf("exit code %d", code)
+	}
+	lastMarker(t, stderr.String())
+}
+
+func TestRunForwardsSignals(t *testing.T) {
+	sys, stderr := testSystem(t, nil)
+	dir := t.TempDir()
+	ready := filepath.Join(dir, "ready")
+	script := `trap 'exit 42' TERM; : > "$1"; while :; do sleep 0.05; done`
+	done := make(chan int)
+	go func() {
+		done <- run(sys, runOptions{executor: 1, out: filepath.Join(dir, "1.json")},
+			[]string{"sh", "-c", script, "sh", ready})
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(ready); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("child didn't start")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// The collector catches the signal (it would stop the test otherwise)
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case code := <-done:
+		if code != 42 {
+			t.Errorf("exit code %d, want 42 (trap of the forwarded signal)", code)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("signal not forwarded")
+	}
+	lastMarker(t, stderr.String())
+}
+
+func TestRunReapsOrphans(t *testing.T) {
+	sys, stderr := testSystem(t, nil)
+	sys.pid = 1 // no prctl call
+	called := false
+	sys.subreap = func() error { called = true; return nil }
+	// The child's child outlives it briefly and is reparented
+	code := run(sys, runOptions{executor: 1, out: filepath.Join(t.TempDir(), "1.json")},
+		[]string{"sh", "-c", "(sleep 0.2; exit 7) & exit 5"})
+	if code != 5 || called {
+		t.Errorf("exit code %d, subreaper %v", code, called)
+	}
+	lastMarker(t, stderr.String())
+}
+
+func TestRunBecomesSubreaper(t *testing.T) {
+	if err := becomeSubreaper(); err != nil {
+		t.Fatalf("prctl: %v", err)
+	}
+	sys, _ := testSystem(t, nil)
+	called := false
+	sys.subreap = func() error { called = true; return nil }
+	run(sys, runOptions{executor: 1, out: filepath.Join(t.TempDir(), "1.json")}, []string{"true"})
+	if !called {
+		t.Error("subreaper not set when not PID 1")
+	}
+}
+
+func TestRunWaitAndRusageErrors(t *testing.T) {
+	sys, stderr := testSystem(t, nil)
+	sys.waitChild = func(pid int) (syscall.WaitStatus, error) {
+		status, _ := reap(pid)
+		_ = status
+		return 0, syscall.ECHILD
+	}
+	sys.rusage = func() (syscall.Rusage, error) { return syscall.Rusage{}, syscall.EINVAL }
+	code := run(sys, runOptions{executor: 1, out: filepath.Join(t.TempDir(), "1.json")}, []string{"true"})
+	if code != exitNotExecutable {
+		t.Errorf("exit code %d after a failed wait", code)
+	}
+	record := lastMarker(t, stderr.String())
+	if record.Method != methodRusage || record.CPUSeconds != nil || record.MaxRSSBytes != nil {
+		t.Errorf("record without rusage: %s", marker(record))
+	}
+}
+
+func TestReapErrors(t *testing.T) {
+	// No children: wait4 fails with ECHILD
+	if _, err := reap(1 << 22); !errors.Is(err, syscall.ECHILD) {
+		t.Errorf("reap without children: %v", err)
+	}
+}
+
+func TestStartProcessFailure(t *testing.T) {
+	sys, stderr := testSystem(t, nil)
+	// Found by LookPath, but an empty file with the executable bit gives
+	// ENOEXEC from execve
+	empty := filepath.Join(t.TempDir(), "empty")
+	if err := os.WriteFile(empty, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	code := run(sys, runOptions{executor: 1, out: filepath.Join(t.TempDir(), "1.json")}, []string{empty})
+	if code != exitNotExecutable {
+		t.Errorf("exit code %d", code)
+	}
+	lastMarker(t, stderr.String())
+}

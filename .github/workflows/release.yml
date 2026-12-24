@@ -72,6 +72,8 @@ jobs:
       # packages before 1.0.0 (plugins and the meta distribution)
       prerelease: ${{ steps.release.outputs.prerelease }}
       image: ${{ steps.image.outputs.image }}
+      # Platforms of the image (`IMAGE_PLATFORMS` in `scripts/release.py`)
+      platforms: ${{ steps.package.outputs.platforms }}
     steps:
       # The pushed commit (`github.sha`), not the tag, which may have moved
       - name: Check out repository
@@ -92,7 +94,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           package="$(python -m scripts.release release "${TAG}")"
-          for key in path name version image; do
+          for key in path name version image platforms; do
               echo "${key}=$(jq -r ".${key}" <<< "${package}")" >> "${GITHUB_OUTPUT}"
           done
       # Guards against accidental releases from unmerged commits (the
@@ -227,7 +229,9 @@ jobs:
   # `scan` to scan and `image` to sign and tag, as cloud-registry's release
   # images. Digests of runs that fail (or fail the scan) are never signed or
   # tagged, but stay on Docker Hub, untagged (pullable by digest only).
-  # Linux/amd64 only, as in CI
+  # For the platforms of the package's image: linux/amd64 unless
+  # `IMAGE_PLATFORMS` in `scripts/release.py` lists more (then one digest
+  # of a multi-platform index, built without emulation)
   push:
     name: Push release image
     needs: prepare
@@ -261,7 +265,7 @@ jobs:
         with:
           context: ${{ needs.prepare.outputs.path }}
           file: ${{ needs.prepare.outputs.path }}/image/Dockerfile
-          platforms: linux/amd64
+          platforms: ${{ needs.prepare.outputs.platforms }}
           outputs: type=image,name=${{ needs.prepare.outputs.image }},push-by-digest=true,name-canonical=true,push=true
           sbom: true
           provenance: mode=max
