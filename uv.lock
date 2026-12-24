@@ -15,6 +15,7 @@ members = [
     "foca-plugin-tes-cache-tasks",
     "foca-plugin-tes-data-crypt4gh",
     "foca-plugin-tes-data-placement",
+    "foca-plugin-tes-metrics-usage",
     "foca-plugin-tes-routing-carbon",
     "foca-plugin-tes-routing-distance",
     "foca-plugin-wes-routing-workflow-type",
@@ -1378,6 +1379,21 @@ requires-dist = [
 name = "foca-plugin-tes-data-placement"
 version = "0.2.0"
 source = { editable = "plugins/tes/data/placement" }
+dependencies = [
+    { name = "foca" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "foca", git = "https://github.com/elixir-cloud-aai/foca?branch=dev" },
+    { name = "pydantic", specifier = ">=2.7,<3" },
+]
+
+[[package]]
+name = "foca-plugin-tes-metrics-usage"
+version = "0.1.0"
+source = { editable = "plugins/tes/metrics/usage" }
 dependencies = [
     { name = "foca" },
     { name = "pydantic" },
