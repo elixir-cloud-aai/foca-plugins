@@ -211,8 +211,8 @@ only Go version; CI reads it from the `FROM` line of the build stage):
 cd plugins/tes/metrics/usage/collector
 gofmt -l .        # prints nothing
 go vet ./...
-go test -race -coverprofile=cover.out ./...
-go tool cover -func=cover.out   # total at 95% or more
+go test -race -coverprofile=/tmp/cover.out ./...
+go tool cover -func=/tmp/cover.out   # total at 95% or more
 ```
 
 Coverage must stay at 95% or more of the collector's statements, not 100%

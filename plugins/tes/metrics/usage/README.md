@@ -159,8 +159,7 @@ can be read safely: `/proc/self/cgroup` has the single line `0::<path>`
 (without `..`), `/sys/fs/cgroup<path>/cpu.stat` exists, and the collector's
 own PID is in that directory's `cgroup.procs` (so that it never reports a
 cgroup that isn't the container's own, for example, the host's root
-cgroup mounted
-into the container):
+cgroup mounted into the container):
 
 | Field | Source | If missing |
 | --- | --- | --- |
@@ -312,8 +311,7 @@ volumes allow that, and executing files, is for the operator to check.
 - **One CPU architecture per task:** the binary that the setup executor
   copies runs only on nodes of its architecture; backends that run each
   executor on its own node (for example, TESK) may mix them. Offer the
-  preset only
-  at single-architecture backends.
+  preset only at single-architecture backends.
 - **Lost markers:** a backend that keeps only the head of the output, or an
   executor with a `stderr` file, loses the executor's own marker; the
   summary executor repeats it, if it runs. Executors killed by the backend
@@ -366,7 +364,7 @@ version of `image/Dockerfile`) on Linux (see "Go guidelines" in
 
 ```bash
 cd plugins/tes/metrics/usage/collector
-gofmt -l . && go vet ./... && go test -race -cover ./...
+test -z "$(gofmt -l .)" && go vet ./... && go test -race -cover ./...
 ```
 
 They cover the marker format and limits, the cgroup guard and its

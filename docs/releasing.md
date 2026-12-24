@@ -224,8 +224,8 @@ Images are built for `linux/amd64` only, unless `IMAGE_PLATFORMS` in
 collector of `tes.metrics.usage`); the release workflow sets up no
 emulation, so such an image must build on the runner's platform for all of
 them (for example, cross-compiled in a build stage with
-`--platform=$BUILDPLATFORM`,
-with nothing run in the stages of the target platforms). The scan and the
+`--platform=$BUILDPLATFORM`, with nothing run in the stages of the target
+platforms). The scan and the
 smoke test of the release (job `scan`) run on the runner's platform
 (`linux/amd64`) only; for the collector of `tes.metrics.usage`, CI's job
 `collector` vets the collector for `linux/arm64` too and checks that it
