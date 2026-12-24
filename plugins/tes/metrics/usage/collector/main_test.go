@@ -33,12 +33,19 @@ func collector(t *testing.T, stdin string, args ...string) (string, string, int)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(self, args...)
+	return collectorAt(t, self, stdin, args...)
+}
+
+// collectorAt runs a copy of the test binary as the collector, as
+// `collector` does.
+func collectorAt(t *testing.T, path, stdin string, args ...string) (string, string, int) {
+	t.Helper()
+	cmd := exec.Command(path, args...)
 	cmd.Env = append(os.Environ(), asCollector+"=1")
 	cmd.Stdin = strings.NewReader(stdin)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err = cmd.Run()
+	err := cmd.Run()
 	var exitErr *exec.ExitError
 	if err != nil && !errors.As(err, &exitErr) {
 		t.Fatal(err)
@@ -104,12 +111,12 @@ func TestEndToEndInstallRunSummary(t *testing.T) {
 		info.Mode().Perm() != 0o777 {
 		t.Errorf("volume mode %v, %v", info.Mode(), err)
 	}
-	// The installed copy is the test binary; it runs as the collector
-	if _, stderr, code := collector(t, "", "run", "--executor", "1", "--out",
+	// The installed copy (of the test binary) runs and summarizes
+	if _, stderr, code := collectorAt(t, installed, "", "run", "--executor", "1", "--out",
 		filepath.Join(volume, "1.json"), "--", "true"); code != 0 {
 		t.Fatalf("run: %d %q", code, stderr)
 	}
-	_, stderr, code = collector(t, "", "summary", "--dir", volume, "--wrapped", "1,2")
+	_, stderr, code = collectorAt(t, installed, "", "summary", "--dir", volume, "--wrapped", "1,2")
 	if code != 0 {
 		t.Fatalf("summary: %d", code)
 	}

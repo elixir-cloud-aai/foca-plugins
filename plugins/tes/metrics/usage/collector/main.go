@@ -25,7 +25,7 @@ import (
 )
 
 // Exit code of wrong arguments (not one of a command's usual ones).
-const exitUsage = 125
+const exitUsage = exitCollector
 
 // errUsage marks wrong arguments.
 var errUsage = errors.New("wrong arguments")

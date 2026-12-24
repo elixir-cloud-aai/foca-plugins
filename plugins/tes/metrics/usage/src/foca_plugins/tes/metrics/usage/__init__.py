@@ -176,7 +176,9 @@ class Usage(Plugin[UsageConfig, EmptyModel]):
         Raises:
             NotApplicable: The payload is no task (no JSON object).
             Rejected: With `422`, if the task uses the reserved volume, a
-                path in it or one of its parents, or has a relative path.
+                path in it or one of its parents, has a relative path or one
+                with a `..` component, or an executor's work directory or
+                stream file is in the volume (see `check_paths`).
         """
         task: Any = request.payload
         if not isinstance(task, dict):

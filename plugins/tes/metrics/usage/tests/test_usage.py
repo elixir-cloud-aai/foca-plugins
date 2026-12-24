@@ -368,6 +368,9 @@ def test_request_refuses_reserved_paths_of_wrapped_task() -> None:
             {"path": "in.txt", "url": "x"},
             r"inputs\[1\]: path must be absolute",
         ),
+        # A symbolic link before `..` may lead anywhere, the volume included
+        ("inputs", {"path": "/data/link/../x", "url": "x"}, r"inputs\[1\]: path"),
+        ("volumes", "/data/..", r"volumes\[1\]: path must not contain"),
     ],
 )
 def test_request_refuses_reserved_paths(field: str, value: Any, message: str) -> None:
@@ -384,6 +387,49 @@ def test_request_refuses_reserved_paths(field: str, value: Any, message: str) ->
         request(task)
     assert info.value.status == 422
     assert "/vol/usage" not in str(info.value)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("stdout", "/vol/usage/0.json", r"executors\[0\]\.stdout: path is reserved"),
+        ("stderr", "//vol/usage/./x", r"executors\[0\]\.stderr: path is reserved"),
+        ("stdin", "/vol/usage/bin/tes-usage", r"executors\[0\]\.stdin"),
+        ("workdir", "/vol/usage", r"executors\[0\]\.workdir"),
+        ("stdout", "out.txt", r"executors\[0\]\.stdout: path must be absolute"),
+        ("stdout", "/data/../vol/usage/1.json", r"executors\[0\]\.stdout: path must"),
+    ],
+)
+def test_request_refuses_reserved_executor_paths(
+    field: str, value: str, message: str
+) -> None:
+    """Work directories and stream files in the volume are refused with 422.
+
+    The collector writes `<volume>/<i>.json` and runs from `<volume>/bin/`:
+    an executor's stream file there would overwrite them or be overwritten.
+
+    Args:
+        field: Field of the executor.
+        value: Path.
+        message: Pattern of the message (names the position, not the path).
+    """
+    task = make_task()
+    task["executors"][0][field] = value
+    with pytest.raises(Rejected, match=message) as info:
+        request(task)
+    assert info.value.status == 422
+    assert "/vol/usage" not in str(info.value)
+
+
+def test_request_allows_executor_paths_outside_volume() -> None:
+    """The root or a parent of the volume as work directory is fine."""
+    task = make_task()
+    task["executors"][0].update(
+        {"workdir": "/", "stdin": "/data/in", "stdout": "/vol/out", "stderr": None}
+    )
+    task["executors"][0]["env"] = {"A": "b"}
+    result, _ = request(task)
+    assert result["executors"][1]["workdir"] == "/"
 
 
 def test_request_allows_unrelated_paths() -> None:

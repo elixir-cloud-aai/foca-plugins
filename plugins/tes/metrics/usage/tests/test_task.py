@@ -5,7 +5,9 @@ from typing import Any
 import pytest
 
 from foca_plugins.tes.metrics.usage.task import (
+    PathError,
     Wrapped,
+    check_paths,
     fixed_directory,
     normalize,
     overlaps,
@@ -183,3 +185,10 @@ def test_fixed_directory(path: str, expected: str) -> None:
         expected: Directory.
     """
     assert fixed_directory(path) == expected
+
+
+def test_check_paths_skips_odd_executors() -> None:
+    """Executors of the wrong shape (left to the app) aren't checked."""
+    check_paths({"executors": ["odd", {"stdout": 1}, {"stderr": ""}]}, VOLUME)
+    with pytest.raises(PathError, match=r"executors\[1\]\.stdout"):
+        check_paths({"executors": ["odd", {"stdout": "/vol/usage/1.json"}]}, VOLUME)

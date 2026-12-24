@@ -156,7 +156,9 @@ func TestRunCantStart(t *testing.T) {
 	}
 }
 
-func TestRunIgnoresUnwritableOutput(t *testing.T) {
+const notWritten = "tes-usage: usage record not written\n"
+
+func TestRunReplacesLinks(t *testing.T) {
 	sys, stderr := testSystem(t, nil)
 	dir := t.TempDir()
 	target := filepath.Join(dir, "target")
@@ -170,12 +172,65 @@ func TestRunIgnoresUnwritableOutput(t *testing.T) {
 	if _, err := os.Stat(target); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("link followed: %v", err)
 	}
-	lastMarker(t, stderr.String())
-	sys, stderr = testSystem(t, nil)
-	if code := run(sys, runOptions{executor: 1, out: filepath.Join(dir, "no", "1.json")}, []string{"true"}); code != 0 {
-		t.Fatalf("exit code %d", code)
+	if info, err := os.Lstat(link); err != nil || !info.Mode().IsRegular() {
+		t.Errorf("record not a regular file: %v %v", info, err)
+	}
+	if strings.Contains(stderr.String(), notWritten) {
+		t.Errorf("record reported as not written: %q", stderr.String())
 	}
 	lastMarker(t, stderr.String())
+}
+
+func TestRunRemovesStaleRecord(t *testing.T) {
+	sys, _ := testSystem(t, nil)
+	out := filepath.Join(t.TempDir(), "1.json")
+	if err := os.WriteFile(out, []byte(`{"stale":true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The command sees no record of an earlier attempt
+	code := run(sys, runOptions{executor: 1, out: out}, []string{"sh", "-c", `test ! -e "$0"`, out})
+	if code != 0 {
+		t.Errorf("record of an earlier attempt still there (exit code %d)", code)
+	}
+}
+
+func TestRunSaysWhenRecordIsNotWritten(t *testing.T) {
+	dir := t.TempDir()
+	fifo := filepath.Join(dir, "fifo.json")
+	cases := map[string][]string{
+		// The directory is missing
+		filepath.Join(dir, "no", "1.json"): {"true"},
+		// The command leaves a FIFO without a reader: opening it must not block
+		fifo: {"sh", "-c", `mkfifo "$0"`, fifo},
+		// The command leaves a directory
+		filepath.Join(dir, "dir.json"): {"sh", "-c", `mkdir "$0"`, filepath.Join(dir, "dir.json")},
+	}
+	for out, argv := range cases {
+		for _, noMarker := range []bool{false, true} {
+			sys, stderr := testSystem(t, nil)
+			done := make(chan int, 1)
+			go func() { done <- run(sys, runOptions{executor: 1, out: out, noMarker: noMarker}, argv) }()
+			select {
+			case code := <-done:
+				if code != 0 {
+					t.Fatalf("%s: exit code %d", out, code)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatalf("%s: collector blocked", out)
+			}
+			if noMarker {
+				if stderr.String() != notWritten {
+					t.Errorf("%s: stderr %q", out, stderr.String())
+				}
+				continue
+			}
+			if !strings.HasPrefix(stderr.String(), notWritten) {
+				t.Errorf("%s: no message in %q", out, stderr.String())
+			}
+			lastMarker(t, stderr.String())
+		}
+		_ = os.Remove(out)
+	}
 }
 
 func TestRunForwardsSignals(t *testing.T) {
@@ -213,18 +268,40 @@ func TestRunForwardsSignals(t *testing.T) {
 	lastMarker(t, stderr.String())
 }
 
-func TestRunReapsOrphans(t *testing.T) {
+func TestRunAsPID1SkipsSubreaper(t *testing.T) {
 	sys, stderr := testSystem(t, nil)
 	sys.pid = 1 // no prctl call
 	called := false
 	sys.subreap = func() error { called = true; return nil }
-	// The child's child outlives it briefly and is reparented
 	code := run(sys, runOptions{executor: 1, out: filepath.Join(t.TempDir(), "1.json")},
-		[]string{"sh", "-c", "(sleep 0.2; exit 7) & exit 5"})
+		[]string{"sh", "-c", "exit 5"})
 	if code != 5 || called {
 		t.Errorf("exit code %d, subreaper %v", code, called)
 	}
 	lastMarker(t, stderr.String())
+}
+
+func TestReapReapsOrphans(t *testing.T) {
+	if err := becomeSubreaper(); err != nil {
+		t.Fatalf("prctl: %v", err)
+	}
+	// The inner shell exits at once and orphans its child, which the test
+	// process (a subreaper) inherits; it exits while the command still runs
+	process, err := os.StartProcess("/bin/sh",
+		[]string{"sh", "-c", `sh -c '(sleep 0.1; exit 7) &'; sleep 0.5; exit 5`},
+		&os.ProcAttr{Files: []*os.File{nil, os.Stdout, os.Stderr}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := reap(process.Pid)
+	if err != nil || status.ExitStatus() != 5 {
+		t.Fatalf("reap: %v %v", status, err)
+	}
+	// The orphan was reaped on the way: no zombie is left
+	var orphan syscall.WaitStatus
+	if pid, err := syscall.Wait4(-1, &orphan, syscall.WNOHANG, nil); !errors.Is(err, syscall.ECHILD) {
+		t.Errorf("child left unreaped: pid %d, %v", pid, err)
+	}
 }
 
 func TestRunBecomesSubreaper(t *testing.T) {
@@ -240,17 +317,32 @@ func TestRunBecomesSubreaper(t *testing.T) {
 	}
 }
 
-func TestRunWaitAndRusageErrors(t *testing.T) {
+func TestRunWaitError(t *testing.T) {
 	sys, stderr := testSystem(t, nil)
 	sys.waitChild = func(pid int) (syscall.WaitStatus, error) {
-		status, _ := reap(pid)
-		_ = status
+		_, _ = reap(pid)
 		return 0, syscall.ECHILD
 	}
+	out := filepath.Join(t.TempDir(), "1.json")
+	code := run(sys, runOptions{executor: 1, out: out}, []string{"true"})
+	if code != exitCollector {
+		t.Errorf("exit code %d after a failed wait, want %d", code, exitCollector)
+	}
+	// No record and no marker: the command's exit status is unknown
+	if stderr.String() != "tes-usage: lost track of the command\n" {
+		t.Errorf("stderr %q", stderr.String())
+	}
+	if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("record written: %v", err)
+	}
+}
+
+func TestRunRusageError(t *testing.T) {
+	sys, stderr := testSystem(t, nil)
 	sys.rusage = func() (syscall.Rusage, error) { return syscall.Rusage{}, syscall.EINVAL }
 	code := run(sys, runOptions{executor: 1, out: filepath.Join(t.TempDir(), "1.json")}, []string{"true"})
-	if code != exitNotExecutable {
-		t.Errorf("exit code %d after a failed wait", code)
+	if code != 0 {
+		t.Errorf("exit code %d", code)
 	}
 	record := lastMarker(t, stderr.String())
 	if record.Method != methodRusage || record.CPUSeconds != nil || record.MaxRSSBytes != nil {

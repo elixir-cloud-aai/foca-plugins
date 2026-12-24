@@ -51,6 +51,10 @@ class Wrapped:
     summary_index: int | None
 
 
+# Fields of an executor with paths in its container
+EXECUTOR_PATHS = ("workdir", "stdin", "stdout", "stderr")
+
+
 def normalize(path: str) -> str:
     """Normalize an absolute path, as the container's file system reads it.
 
@@ -248,9 +252,13 @@ def check_paths(task: Mapping[str, Any], volume: str, own: bool = False) -> None
 
     Raises:
         PathError: An input, output or volume of the task has a relative
-            path, or is the volume, inside it or one of its parents, in any
-            spelling; for outputs with wildcards, the directory before the
-            first wildcard counts.
+            path or one with a `..` component (after a symbolic link, it
+            may lead anywhere), or is the volume, inside it or one of its
+            parents, in any spelling (for outputs with wildcards, the
+            directory before the first wildcard counts); or an executor's
+            work directory or stream file (`workdir`, `stdin`, `stdout`,
+            `stderr`) is relative, has a `..` component, or is the volume
+            or inside it (the collector's files are there).
     """
     paths = [
         (f"{field}[{index}]", item.get("path"))
@@ -267,11 +275,37 @@ def check_paths(task: Mapping[str, Any], volume: str, own: bool = False) -> None
     for name, path in paths:
         if not isinstance(path, str):
             continue
-        if not path.startswith("/"):
-            raise PathError(f"{name}: path must be absolute")
+        _check_form(name, path)
         checked = fixed_directory(path) if name.startswith("outputs") else path
         if overlaps(checked, volume):
             raise PathError(f"{name}: path is reserved for usage measurement")
+    for index, executor in enumerate(_items(task, "executors")):
+        if not isinstance(executor, Mapping):
+            continue
+        for field in EXECUTOR_PATHS:
+            path = executor.get(field)
+            if not isinstance(path, str) or not path:
+                continue
+            name = f"executors[{index}].{field}"
+            _check_form(name, path)
+            if within(path, volume):
+                raise PathError(f"{name}: path is reserved for usage measurement")
+
+
+def _check_form(name: str, path: str) -> None:
+    """Check that a path is absolute and has no `..` component.
+
+    Args:
+        name: Field and position of the path, for the message.
+        path: Path.
+
+    Raises:
+        PathError: The path is relative or has a `..` component.
+    """
+    if not path.startswith("/"):
+        raise PathError(f"{name}: path must be absolute")
+    if ".." in path.split("/"):
+        raise PathError(f"{name}: path must not contain '..' components")
 
 
 def setup_executor(image: str, volume: str, indexes: Sequence[int]) -> dict[str, Any]:

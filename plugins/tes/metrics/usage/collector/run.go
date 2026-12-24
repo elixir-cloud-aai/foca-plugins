@@ -16,6 +16,7 @@ import (
 // Exit codes of commands that can't be started, as container runtimes and
 // shells use them.
 const (
+	exitCollector     = 125
 	exitNotExecutable = 126
 	exitNotFound      = 127
 )
@@ -155,17 +156,40 @@ func measure(sys system, executor, code int, wall *Micros) Record {
 	return record
 }
 
-// report writes the executor's JSON file (errors ignored; an existing link
-// is not followed) and, unless `--no-marker`, its marker on standard error.
+// writeRecord writes the executor's JSON file: only to a regular file or a
+// new one, without following a link or blocking on a FIFO.
+func writeRecord(path string, data []byte) error {
+	file, err := os.OpenFile(
+		path, os.O_WRONLY|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o644,
+	)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errNotRegular
+	}
+	if err := file.Truncate(0); err != nil {
+		return err
+	}
+	_, err = file.Write(data)
+	return err
+}
+
+// errNotRegular: the record's path is no regular file.
+var errNotRegular = errors.New("not a regular file")
+
+// report writes the executor's JSON file and, unless `--no-marker`, its
+// marker on standard error. If the file can't be written, it says so on
+// standard error first (in one line, without the path), as with
+// `--no-marker` nothing else tells.
 func report(sys system, opts runOptions, record Record) {
-	if data := encode(record); data != nil {
-		file, err := os.OpenFile(
-			opts.out, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, 0o644,
-		)
-		if err == nil {
-			_, _ = file.Write(data)
-			_ = file.Close()
-		}
+	if data := encode(record); data == nil || writeRecord(opts.out, data) != nil {
+		_, _ = io.WriteString(sys.stderr, "tes-usage: usage record not written\n")
 	}
 	if !opts.noMarker {
 		_, _ = sys.stderr.Write(markerBlock(record))
@@ -175,9 +199,13 @@ func report(sys system, opts runOptions, record Record) {
 // run runs a command as a child with the collector's standard streams,
 // working directory and environment, forwards signals to it, measures it
 // when it exits, reports the measurement, and returns its exit code (126
-// or 127 if it can't be started). Never reads or reports the command's
-// arguments, environment or file names.
+// or 127 if it can't be started; 125, without a record, if the collector
+// loses track of it). It first removes the executor's JSON file of an
+// earlier attempt, so that a summary never repeats a stale record. Never
+// reads or reports the command's arguments, environment or file names.
 func run(sys system, opts runOptions, argv []string) int {
+	// A link or a file is removed, not followed; errors are left to report
+	_ = os.Remove(opts.out)
 	if sys.pid != 1 {
 		// Without it, orphans go to PID 1, and their usage after the
 		// command's exit is missing from rusage (not from cgroup counters)
@@ -219,10 +247,12 @@ func run(sys system, opts runOptions, argv []string) int {
 	}()
 	status, err := sys.waitChild(process.Pid)
 	wall := Micros(time.Since(started).Microseconds())
-	code := exitNotExecutable
-	if err == nil {
-		code = exitCode(status)
+	if err != nil {
+		// The command's exit status is unknown: no record
+		_, _ = io.WriteString(sys.stderr, "tes-usage: lost track of the command\n")
+		return exitCollector
 	}
+	code := exitCode(status)
 	report(sys, opts, measure(sys, opts.executor, code, &wall))
 	return code
 }

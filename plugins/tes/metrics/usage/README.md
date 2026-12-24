@@ -46,9 +46,12 @@ estimate, for the task's owner only.
    parent directories (for example, `/vol` or `/`), in any spelling (for
    example, `//vol/./usage`); for an output with wildcards, the directory
    before its first wildcard counts (for example, `/vol` for `/vol/use*`).
-   Relative paths are rejected too. The message names the field and
-   position, not the path.
-   The rule is that of `tes.data.crypt4gh`.
+   Relative paths, and paths with a `..` component (after a symbolic
+   link, `..` may lead anywhere), are rejected too. The same holds for each
+   executor's `workdir`, `stdin`, `stdout` and `stderr`, which may not be
+   the volume or inside it (its parents are fine). The message names the
+   field and position, not the path. For inputs, outputs and volumes, the
+   rule is that of `tes.data.crypt4gh`, plus the one on `..`.
 3. Keeps a task that is wrapped already (see [The wrapped-task
    predicate](#the-wrapped-task-predicate)), apart from step 2 (for which
    its own entry of the volume doesn't count), with the same annotations,
@@ -138,21 +141,27 @@ Apache-2.0):
   error exits with 1 and a one-line message, so the task fails before user
   code runs.
 - `tes-usage run --executor <i> --out <file> [--no-marker] -- <argv…>`
-  starts the command as a child, with the same standard streams, working
+  removes `<file>` of an earlier attempt (so that a summary never repeats
+  a stale record), then starts the command as a child, with the same standard streams, working
   directory and environment, without a shell (the program is looked up in
   `PATH`); becomes the child subreaper of its descendants (unless it is
   PID 1) and reaps them; forwards SIGTERM, SIGINT, SIGHUP, SIGQUIT,
   SIGUSR1, SIGUSR2 and SIGWINCH to the child. When the child exits, it
-  reads the counters at once, writes the JSON file (errors ignored; an
-  existing link isn't followed), writes the marker on standard error unless
-  `--no-marker`, and exits with the child's exit status, or 128+N if signal
-  N killed it. A command that can't be started exits with 127 (not found)
-  or 126 (not executable), with that exit code in the marker.
+  reads the counters at once, writes the JSON file (only to a regular
+  file: not through a link, never blocking on a FIFO; if it can't, it
+  writes the line `tes-usage: usage record not written` on standard error,
+  the only sign with `--no-marker`), writes the marker on standard error
+  unless `--no-marker`, and exits with the child's exit status, or 128+N
+  if signal N killed it. A command that can't be started exits with 127
+  (not found) or 126 (not executable), with that exit code in the marker.
+  If the collector loses track of the child (its wait fails), it writes
+  `tes-usage: lost track of the command` and exits with 125, without a
+  record or marker, as the exit status is unknown.
 - `tes-usage summary --dir <dir> --wrapped <i,j,…>` reads `<dir>/<i>.json`
   for each index (at most 4096 bytes each, strictly: unknown members,
   another executor's record or trailing data are refused) and prints one
   `summary` marker per file it could read; always exits with 0.
-- Wrong arguments exit with 125.
+- Wrong arguments exit with 125 (the collector's own errors).
 
 What it measures, method `cgroup2`, only if the container's own cgroup v2
 can be read safely: `/proc/self/cgroup` has the single line `0::<path>`
@@ -253,7 +262,7 @@ set the same under `plugins.available`, `plugins.presets` and
 | --- | --- | --- | --- |
 | `config.image` | image reference pinned by digest (`<name>@sha256:<64 hex>`); required | none | the collector image (see [The collector image](#the-collector-image)); the plugin refuses to load with a tag only |
 | `config.volume` | absolute, normalized path below `/`, without whitespace or commas | `/vol/usage` | the volume reserved for the plugin; tasks may not use it, paths in it or its parents |
-| `config.summary` | boolean | `true` | append the summary executor |
+| `config.summary` | boolean | `true` | append the summary executor (without it, executors with a `stderr` file report nothing the gateway can read) |
 
 The plugin has no parameters.
 
@@ -314,8 +323,9 @@ volumes allow that, and executing files, is for the operator to check.
   preset only at single-architecture backends.
 - **Lost markers:** a backend that keeps only the head of the output, or an
   executor with a `stderr` file, loses the executor's own marker; the
-  summary executor repeats it, if it runs. Executors killed by the backend
-  (cancellation, OOM) report nothing.
+  summary executor repeats it, if it runs; with `summary: false`, an
+  executor with a `stderr` file reports nothing the gateway can read.
+  Executors killed by the backend (cancellation, OOM) report nothing.
 - **Daemons:** processes that the command leaves running are still in the
   cgroup counters at its exit, not in `rusage`.
 
