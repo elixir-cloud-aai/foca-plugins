@@ -22,6 +22,7 @@ of its own (`foca-plugin-<group>-<subgroup>-<name>`) with the plugin ID
 | `data` | change the data of requests, for example add executors or inputs, or rewrite their URLs | `request`, `forward`, `response` |
 | `identity` | pass on or record the caller's identity, e.g., as tags | `request`, `forward` |
 | `cache` | reuse the results of earlier requests, e.g., rewrite a repeated task into a copy of its earlier outputs | `request`, `route`, `forward`, `response` |
+| `metrics` | measure what requests use, for example, wrap a task's executors to report their CPU time and memory | `request` |
 | `workflow` | fetch workflows from elsewhere (e.g., a TRS or a Git repository) and attach them to WES runs | `request` |
 | `example` | show the conventions; never published | any |
 

@@ -63,7 +63,10 @@ hooks. Update these pinned tools by hand from time to time, as it doesn't:
   bumps only the action `astral-sh/setup-uv`);
 - the build backend (`build-constraint-dependencies` in the root
   `pyproject.toml`);
-- cffconvert (`ci.yml`, job `lint`).
+- cffconvert (`ci.yml`, job `lint`);
+- the minor version of Go of the collector of `tes.metrics.usage` (the
+  `golang` image of `plugins/tes/metrics/usage/image/Dockerfile`;
+  Dependabot bumps only its patch versions).
 
 twine, the release workflow's other tool, is locked in `uv.lock`
 (dependency group `release`), so Dependabot updates it.
@@ -196,3 +199,24 @@ following is checked by pre-commit and CI; the rest is checked in reviews.
   [pip-audit](https://github.com/pypa/pip-audit) (known vulnerabilities of
   each plugin's dependencies, in CI), and the package conventions
   (`python -m scripts.checks check`).
+
+### Go guidelines
+
+The collector of `tes.metrics.usage` (`plugins/tes/metrics/usage/collector/`)
+is written in Go, with the standard library only. CI (job `collector`) runs,
+in the `golang` image of the plugin's `image/Dockerfile` (the collector's
+only Go version; CI reads it from the `FROM` line of the build stage):
+
+```bash
+cd plugins/tes/metrics/usage/collector
+gofmt -l .        # prints nothing
+go vet ./...
+go test -race -coverprofile=/tmp/cover.out ./...
+go tool cover -func=/tmp/cover.out   # total at 95% or more
+```
+
+Coverage must stay at 95% or more of the collector's statements, not 100%
+as for Python: a few error paths (of `prctl`, of an interrupted `wait4`, of
+reads after a successful open) can't be produced in a test. The collector
+reports the plugin's version (`version` in `record.go`): bump both
+together (a test of the plugin checks it).

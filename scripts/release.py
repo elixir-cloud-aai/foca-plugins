@@ -5,8 +5,9 @@ Commands, run from the repository root as `python -m scripts.release
 GitHub error annotations:
 
 - `release TAG`: the package that a release tag (`<distribution>-v<version>`)
-  is for, as JSON (`path`, `name`, `version`, and `image`: the name of its
-  Docker Hub repository in `IMAGES`, or empty), if the version matches and
+  is for, as JSON (`path`, `name`, `version`, `image`: the name of its
+  Docker Hub repository in `IMAGES`, or empty, and `platforms`: those of
+  its image, from `IMAGE_PLATFORMS`, or empty), if the version matches and
   the package may be published (not the example).
 - `notes TAG`: the release notes of a tag: the section of its version in the
   package's `CHANGELOG.md`, which must be the only one of that version, in
@@ -90,7 +91,16 @@ PYPI_TIMEOUT = 30.0
 IMAGES = {
     "foca-plugin-tes-cache-tasks": "foca-plugin-tes-cache-tasks-hashstep",
     "foca-plugin-tes-data-crypt4gh": "foca-plugin-tes-data-crypt4gh-decrypt",
+    "foca-plugin-tes-metrics-usage": "foca-plugin-tes-metrics-usage-collector",
 }
+# The platforms of the images (Docker's `--platform`, comma-separated):
+# `DEFAULT_PLATFORMS` unless listed here. Images built for more than one
+# platform must build without emulation (e.g., cross-compiled on the build
+# platform), as the release workflow sets up none
+IMAGE_PLATFORMS = {
+    "foca-plugin-tes-metrics-usage": "linux/amd64,linux/arm64",
+}
+DEFAULT_PLATFORMS = "linux/amd64"
 
 
 def release(tag: str, root: Path = ROOT) -> dict[str, str]:
@@ -102,7 +112,7 @@ def release(tag: str, root: Path = ROOT) -> dict[str, str]:
 
     Returns:
         Path, name and version of the package, and the name of its image
-        (empty if it has none).
+        and its platforms (both empty if it has none).
 
     Raises:
         ValueError: The tag is malformed, of no package or of another
@@ -128,7 +138,13 @@ def release(tag: str, root: Path = ROOT) -> dict[str, str]:
         raise ValueError(
             f"{tag!r}: {name} has an image/Dockerfile, but no image name in IMAGES"
         )
-    return {**asdict(package), "version": version, "image": image}
+    platforms = IMAGE_PLATFORMS.get(name, DEFAULT_PLATFORMS) if image else ""
+    return {
+        **asdict(package),
+        "version": version,
+        "image": image,
+        "platforms": platforms,
+    }
 
 
 def notes(tag: str, root: Path = ROOT) -> str:

@@ -27,6 +27,7 @@ def test_release(repo: Path) -> None:
         "name": DISTANCE.name,
         "version": "0.1.0",
         "image": "",
+        "platforms": "",
     }
     assert release.release(META_TAG, repo)["path"] == "meta"
 
@@ -46,7 +47,12 @@ def test_release_image(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     dockerfile = repo / DISTANCE.path / "image" / "Dockerfile"
     dockerfile.parent.mkdir()
     dockerfile.write_text("FROM scratch\n")
-    assert release.release(tag, repo)["image"] == "distance-image"
+    found = release.release(tag, repo)
+    assert (found["image"], found["platforms"]) == ("distance-image", "linux/amd64")
+    monkeypatch.setattr(
+        release, "IMAGE_PLATFORMS", {DISTANCE.name: "linux/amd64,linux/arm64"}
+    )
+    assert release.release(tag, repo)["platforms"] == "linux/amd64,linux/arm64"
     monkeypatch.setattr(release, "IMAGES", {})
     with pytest.raises(ValueError, match=re.escape("no image name in IMAGES")):
         release.release(tag, repo)
@@ -70,7 +76,12 @@ def test_images() -> None:
     assert release.IMAGES == {
         "foca-plugin-tes-cache-tasks": "foca-plugin-tes-cache-tasks-hashstep",
         "foca-plugin-tes-data-crypt4gh": "foca-plugin-tes-data-crypt4gh-decrypt",
+        "foca-plugin-tes-metrics-usage": "foca-plugin-tes-metrics-usage-collector",
     }
+    # Platforms only for packages with an image, each a Docker platform
+    assert set(release.IMAGE_PLATFORMS) <= set(release.IMAGES)
+    for platforms in release.IMAGE_PLATFORMS.values():
+        assert re.fullmatch(r"linux/[a-z0-9]+(,linux/[a-z0-9]+)*", platforms)
 
 
 @pytest.mark.parametrize(

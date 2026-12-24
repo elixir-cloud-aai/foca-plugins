@@ -15,7 +15,8 @@ dependencies (and scanner findings) out of their images.
     `tes.data.placement` (0.2.0), `generic.routing.carbon` and
     `tes.routing.carbon` (0.1.0 each), are experimental; the latest
     release train is `foca-plugins` 0.6.0, which pins all six.
-    `tes.cache.tasks` (experimental) is not released yet.
+    `tes.cache.tasks` and `tes.metrics.usage` (both experimental) are
+    not released yet.
     Distributions named below that don't exist yet are examples of the
     naming scheme.
 
@@ -45,9 +46,9 @@ those of `foca-plugins` 0.6.0 are the same; all need FOCA 0.24.
 in no extra yet: they are not released yet, although FOCA 0.23.0 released
 the WES run requests of its plugin API that they need; they join a later
 train (see their READMEs).
-`tes.cache.tasks` is in no extra yet either: it joins its group's and
-subgroup's extras and `[experimental]` with its first release (it doesn't
-wait for FOCA).
+`tes.cache.tasks` and `tes.metrics.usage` are in no extra yet either: each
+joins its group's and subgroup's extras and `[experimental]` with its first
+release (neither waits for FOCA).
 
 For example:
 

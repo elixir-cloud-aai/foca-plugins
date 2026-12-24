@@ -200,7 +200,11 @@ as `docker.io/elixircloud/foca-plugin-tes-data-crypt4gh-decrypt`, and
 `tes.cache.tasks` the image of its hash step
 (`plugins/tes/cache/tasks/image/Dockerfile`), which will be published as
 `docker.io/elixircloud/foca-plugin-tes-cache-tasks-hashstep` with the
-plugin's first release (not released yet). A
+plugin's first release (not released yet), and `tes.metrics.usage` the
+image of its collector (`plugins/tes/metrics/usage/image/Dockerfile`, a
+static Go binary), which will be published as
+`docker.io/elixircloud/foca-plugin-tes-metrics-usage-collector` with the
+plugin's first release, for `linux/amd64` and `linux/arm64`. A
 package's image is released with the package, from its tag, and tagged
 with the package's version only, exactly as on PyPI (e.g., `1.2.0` or
 `1.2.0rc1`; there is no `latest`, as the plugin's settings name the image
@@ -208,11 +212,24 @@ of the installed version, best by digest). The image is built from
 `<package>/image/Dockerfile` with the package's directory as the build
 context; `<package>/image/smoke.sh IMAGE`, if it exists, is its smoke test.
 CI builds, smoke tests and scans it for every pull request and push
-(jobs `smoke` and `smoke-cache`), and uploads the findings that have a fix
+(jobs `smoke`, `smoke-cache` and `smoke-usage`; for the runner's platform
+only), and uploads the findings that have a fix
 to code scanning: check the open alerts before a release, as the release's
 scan fails on the same ones. CI fails on them only if the package is
 affected, so that a finding for one image doesn't block the other
 packages.
+
+Images are built for `linux/amd64` only, unless `IMAGE_PLATFORMS` in
+`scripts/release.py` lists more platforms for the package (as for the
+collector of `tes.metrics.usage`); the release workflow sets up no
+emulation, so such an image must build on the runner's platform for all of
+them (for example, cross-compiled in a build stage with
+`--platform=$BUILDPLATFORM`, with nothing run in the stages of the target
+platforms). The scan and the
+smoke test of the release (job `scan`) run on the runner's platform
+(`linux/amd64`) only; for the collector of `tes.metrics.usage`, CI's job
+`collector` vets the collector for `linux/arm64` too and checks that it
+and its tests build for each platform.
 
 To add an image to a package, add the name of its Docker Hub repository to
 `IMAGES` in `scripts/release.py` (the job `prepare` fails for a package
