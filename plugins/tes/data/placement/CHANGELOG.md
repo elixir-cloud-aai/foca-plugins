@@ -16,7 +16,7 @@ in the docs).
   dir or at a Node that name the caller's own directory
   (`<prefix><owner>/...`) keep it, rather than being mapped into it again,
   and share their index entries with the plain URLs; other owners'
-  directories are still mapped into the caller's (#164).
+  directories are still mapped into the caller's (#164, #170).
 
 ## 0.2.0
 

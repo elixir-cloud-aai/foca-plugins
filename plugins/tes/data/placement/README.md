@@ -119,7 +119,9 @@ order:
    URL in the logical work dir or at a Node that names the caller's own
    directory first (`s3://work/<owner>/run/1/in.txt`) is taken without it
    (`run/1/in.txt`) in the steps below, so that it is mapped into the
-   directory once (see
+   directory once; where a Node's prefix is the logical prefix, such a
+   logical input counts as an input at that Node (step 6), without index
+   lookup (see
    [Engines that use their work dir](#engines-that-use-their-work-dir)).
 5. Rewrites the URL of each **logical input** (`inputs[].url` below the
    logical prefix) to the physical URL, in the caller's owner directory, at
@@ -168,7 +170,8 @@ Annotations: the counts `inputs_from_index` and `inputs_at_default_node`
 backend's, if the backend has the `node_label` label), `stale_entries`
 (entries of Nodes no longer configured, ignored), `outputs_recorded`,
 `outputs_unrecorded` and `owner_qualified_urls` (URLs that named the
-caller's own directory, with `owner_qualified_urls: true`); the flags `budget_exceeded` and `store_error`.
+caller's own directory, with `owner_qualified_urls: true`); the flags
+`budget_exceeded` and `store_error`.
 
 ## Configuration
 
@@ -342,19 +345,26 @@ owner directories if their work dir is the owner's directory, for example
 `s3://work/<owner>/` at a central Node whose prefix is the logical prefix
 and that is the `default_node`. The admin sets
 `owner_qualified_urls: true`; the engine stays as it is, with only its
-work dir set to the owner's directory. Then:
+work dir set to the owner's directory (see "Finding the directory" below
+for its name). Then:
 
 - **URLs keep the caller's own directory:** a task's input or output URL
   in the logical work dir or at a Node whose path starts with the caller's
   directory (`s3://work/<owner>/run/1/in.txt`, or the directory itself)
   is forwarded with it, once: the gateway takes its path without the
   directory (`run/1/in.txt`) and maps that into the directory as usual.
-  The engine finds the files it staged there, and the outputs where it
-  looks for them.
-- **One index entry per path:** the URL with the directory and the plain
-  URL (`s3://work/run/1/in.txt`) are the same object, at every Node: both
-  resolve by the index entry of `run/1/in.txt`, and outputs are recorded
-  under it.
+  The engine finds the outputs where it looks for them.
+- **Staged files are read where they are:** where a Node's prefix is the
+  logical prefix (the central Node), an input URL with the caller's
+  directory names that Node's object, like any URL at a Node: it is
+  forwarded as it is, without index lookup, so the engine's tasks read
+  the files it staged there itself, even if the index names another Node
+  for that path or a directory around it. Plain logical URLs
+  (`s3://work/run/1/in.txt`) still resolve by the index.
+- **One index entry per path:** outputs are recorded under their path
+  without the directory (`run/1/out.txt`), with or without it in the URL,
+  so plain logical inputs find them. Without a central Node, a logical
+  URL with the directory resolves by the index like the plain one.
 - **No access to other owners:** only the caller's own directory is
   taken off, and only as the first segment, spelled exactly as computed
   (32 lowercase hexadecimal digits; paths have no percent-encoding or dot
@@ -527,9 +537,11 @@ object may leave its Node).
   mapped into the owner's directory.
 - **Storage access outside the gateway:** staging tools, engines that read
   their work dir directly and a central `default_node` whose prefix equals
-  the logical prefix must use the owner's directory, or
-  `shared_work_dir: true` (single tenant only); see
-  [Owner directories](#owner-directories), "Outside the gateway".
+  the logical prefix must use the owner's directory (engines as their
+  work dir, with `owner_qualified_urls: true`), or `shared_work_dir: true`
+  (single tenant only); see [Owner directories](#owner-directories),
+  "Outside the gateway", and
+  [Engines that use their work dir](#engines-that-use-their-work-dir).
 - **Forward phase only:** URLs are mapped and checked only in `forward`;
   gateways that relay requests outside it must refuse or map the URLs that
   `locate()` or `check_spelling()` act on (see
