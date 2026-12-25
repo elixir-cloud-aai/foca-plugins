@@ -80,5 +80,7 @@ nav:
   - Installing: installing.md
   - Writing a plugin: writing-plugins.md
   - Plugin catalogue: catalogue.md
+  - Design notes:
+      - Right-sizing advice: design/right-sizing-advice.md
   - Contributing: contributing/index.md
   - Releasing: releasing.md
