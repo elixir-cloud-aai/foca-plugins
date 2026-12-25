@@ -15,8 +15,10 @@ By default, each owner's objects are kept below a sub-prefix of its own at
 each Node (`owner_segment()`): every URL in the logical work dir or at a
 Node's storage is mapped into the caller's sub-prefix, so that the tasks of
 one owner never name the objects of another, and tasks without an owner
-that use the work dir are refused. `shared_work_dir` keeps one shared
-layout for all owners (single-tenant deployments only).
+that use the work dir are refused. With `owner_qualified_urls`, URLs may
+name the caller's own sub-prefix (not another's), which engines then can
+use as their work dir. `shared_work_dir` keeps one shared layout for all
+owners (single-tenant deployments only).
 """
 
 from collections.abc import Iterable, Mapping, MutableMapping
@@ -173,6 +175,15 @@ class LocationIndexConfig(BaseModel):
             tasks can then read, overwrite or delete the objects of
             others); by default, each owner gets a sub-prefix of its own,
             and tasks without an owner that use the work dir are refused.
+        owner_qualified_urls: Whether URLs in the work dir or at a Node
+            may name the caller's own directory (`<prefix><owner>/...`):
+            such URLs keep it, rather than being mapped into it again
+            (`<prefix><owner>/<owner>/...`), so that engines whose work dir
+            is the owner's directory can stage files and read outputs
+            there themselves. Paths are the same with and without the
+            directory (one index entry). Another owner's directory is
+            still mapped into the caller's. Needs owner directories (not
+            `shared_work_dir`).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -189,6 +200,7 @@ class LocationIndexConfig(BaseModel):
     budget_window: float = Field(default=86_400, ge=1, allow_inf_nan=False)
     index_unattributed_clients: bool = False
     shared_work_dir: bool = False
+    owner_qualified_urls: bool = False
 
     @field_validator("prefix")
     @classmethod
@@ -234,8 +246,14 @@ class LocationIndexConfig(BaseModel):
 
         Raises:
             ValueError: Prefixes overlap (other than a Node's prefix equal
-                to the logical one), or the default Node isn't configured.
+                to the logical one), the default Node isn't configured, or
+                `owner_qualified_urls` is on with `shared_work_dir`.
         """
+        if self.owner_qualified_urls and self.shared_work_dir:
+            raise ValueError(
+                "owner_qualified_urls needs owner directories: turn off"
+                " shared_work_dir, or owner_qualified_urls"
+            )
         if self.default_node is not None and self.default_node not in self.nodes:
             raise ValueError(f"default_node {self.default_node!r} is not in nodes")
         identity = [n for n, s in self.nodes.items() if s.prefix == self.prefix]
@@ -839,6 +857,29 @@ def owner_segment(owner: tuple[str, ...]) -> str:
     return digest[:OWNER_SEGMENT_LENGTH]
 
 
+def unqualified(path: str, segment: str) -> str | None:
+    """Get a path without the owner's directory that it starts with.
+
+    The directory must be the first segment, spelled exactly as
+    `owner_segment()` gives it (paths below a prefix are compared as
+    spelled, and have no percent-encoding or dot segments, cf.
+    `unsafe_path()`); only one is removed.
+
+    Args:
+        path: Path below the logical prefix or a Node's prefix.
+        segment: Sub-prefix of the caller (cf. `owner_segment()`).
+
+    Returns:
+        The path below the owner's directory (empty for the directory
+        itself), or `None` if the path doesn't start with it.
+    """
+    if path == segment:
+        return ""
+    if path.startswith(f"{segment}/"):
+        return path[len(segment) + 1 :]
+    return None
+
+
 class LocationIndex:
     """Location index of one owner, in the plugin store.
 
@@ -1136,8 +1177,12 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
             elif located is not None:
                 at_nodes.append((item, *located))
         outputs = self._outputs_at_nodes(outbound.payload)
-        written = self._written(outputs)
         segment = self._segment(ctx, bool(logical or at_nodes or outputs))
+        if segment is not None and self.settings.owner_qualified_urls:
+            qualified = self._unqualify(logical, at_nodes, outputs, segment)
+            if qualified:
+                ctx.record("owner_qualified_urls", qualified)
+        written = self._written(outputs)
         if (
             len(logical) > self.settings.max_urls
             or len(written) > self.settings.max_urls
@@ -1340,6 +1385,46 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
                 status=403,
             )
         return owner_segment(parts)
+
+    @staticmethod
+    def _unqualify(
+        logical: list[tuple[MutableMapping[str, Any], str]],
+        at_nodes: list[tuple[MutableMapping[str, Any], str, str]],
+        outputs: list[tuple[MutableMapping[str, Any], str, str]],
+        segment: str,
+    ) -> int:
+        """Remove the caller's own directory from the paths of URLs.
+
+        For `owner_qualified_urls`: a URL that names the caller's directory
+        (`<prefix><owner>/...`) has the same path as the URL without it, so
+        that it is mapped into the directory once, and shares its index
+        entry. Other owners' directories stay in the paths (cf.
+        `unqualified()`).
+
+        Args:
+            logical: Logical inputs, each with its path (changed in place).
+            at_nodes: Inputs at Nodes, each with its Node and path (changed
+                in place).
+            outputs: Outputs at Nodes, each with its Node and path (changed
+                in place).
+            segment: Sub-prefix of the caller.
+
+        Returns:
+            Number of URLs that named the caller's directory.
+        """
+        count = 0
+        for position, (item, path) in enumerate(logical):
+            plain = unqualified(path, segment)
+            if plain is not None:
+                logical[position] = (item, plain)
+                count += 1
+        for entries in (at_nodes, outputs):
+            for position, (item, node, path) in enumerate(entries):
+                plain = unqualified(path, segment)
+                if plain is not None:
+                    entries[position] = (item, node, plain)
+                    count += 1
+        return count
 
     def _isolate(
         self,
