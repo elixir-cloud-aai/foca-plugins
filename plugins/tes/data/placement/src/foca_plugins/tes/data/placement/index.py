@@ -184,9 +184,8 @@ class LocationIndexConfig(BaseModel):
             without the directory (one index entry); at a Node whose
             prefix is the logical prefix, logical inputs with the
             directory are read at that Node, without index lookup.
-            Another owner's directory is
-            still mapped into the caller's. Needs owner directories (not
-            `shared_work_dir`).
+            Another owner's directory is still mapped into the caller's.
+            Needs owner directories (not `shared_work_dir`).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -1193,8 +1192,12 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
                 at_nodes.append((item, *located))
         outputs = self._outputs_at_nodes(outbound.payload)
         segment = self._segment(ctx, bool(logical or at_nodes or outputs))
+        moved = 0
         if segment is not None and self.settings.owner_qualified_urls:
+            before = len(logical)
             qualified = self._unqualify(logical, at_nodes, outputs, segment)
+            # logical inputs read in place at the central Node
+            moved = before - len(logical)
             if qualified:
                 ctx.record("owner_qualified_urls", qualified)
         written = self._written(outputs)
@@ -1234,7 +1237,9 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
             item["url"] = self.storage.physical(path, node, segment)
         if segment is not None:
             self._isolate([*at_nodes, *outputs], segment)
-        if logical:
+        if moved and here is not None and here != self.storage.identity_node:
+            counts["remote"] += moved
+        if logical or moved:
             ctx.record("inputs_from_index", counts["index"])
             ctx.record("inputs_at_default_node", counts["default"])
             if here is not None:

@@ -28,7 +28,12 @@ from foca_plugins.tes.data.placement import (
     PlacementConfig,
     PlacementParams,
 )
-from foca_plugins.tes.data.placement.index import owner, owner_segment, unqualified
+from foca_plugins.tes.data.placement.index import (
+    StorageMap,
+    owner,
+    owner_segment,
+    unqualified,
+)
 
 PLUGIN_ID = "tes.data.placement"
 LEADING = "(it starts with whitespace or a control character)"
@@ -822,3 +827,52 @@ def test_owner_qualified_root_with_slash_is_a_directory() -> None:
     assert urls(forward(h, make_task(["s3://work/x/y"]))) == [
         f"s3://fi-work/{ALICE_DIR}/x/y"
     ]
+
+
+def test_identity_node() -> None:
+    """The Node whose prefix is the logical prefix, if any."""
+    nodes = {"central": {"prefix": "s3://work/"}, "fi": {"prefix": "s3://fi-work/"}}
+    config = PlacementConfig.model_validate(
+        CONFIG | {"nodes": nodes, "default_node": "central"}
+    )
+    assert StorageMap.from_config(config).identity_node == "central"
+    config = PlacementConfig.model_validate(CONFIG)
+    assert StorageMap.from_config(config).identity_node is None
+
+
+def test_owner_qualified_inputs_at_a_central_node_are_annotated() -> None:
+    """Inputs read in place at the central Node count as at another Node."""
+    h = central()
+    forward(h, make_task([f"s3://work/{ALICE_DIR}/a", f"s3://work/{ALICE_DIR}/b"]))
+    assert h.executions[-1].annotations == {
+        "owner_qualified_urls": 2,
+        "inputs_from_index": 0,
+        "inputs_at_default_node": 0,
+        "inputs_at_other_nodes": 2,
+    }
+    backend = make_backend("central", labels={"node": "central"})
+    outbound = h.run_forward(
+        backend, make_inbound(make_task([f"s3://work/{ALICE_DIR}/a"])), ALICE
+    )
+    assert outbound is not None
+    assert h.executions[-1].annotations["inputs_at_other_nodes"] == 0
+
+
+def test_owner_qualified_inputs_at_a_central_node_need_no_lookups() -> None:
+    """Inputs read in place count as inputs at a Node, not to `max_urls`.
+
+    `max_urls` bounds the index lookups, which these inputs don't need;
+    `max_task_urls` still bounds them.
+    """
+    task = make_task([f"s3://work/{ALICE_DIR}/a", f"s3://work/{ALICE_DIR}/b"])
+    nodes = {"central": {"prefix": "s3://work/"}, "fi": {"prefix": "s3://fi-work/"}}
+    h = harness(
+        nodes=nodes, default_node="central", owner_qualified_urls=True, max_urls=1
+    )
+    assert len(urls(forward(h, task))) == 2
+    h = harness(
+        nodes=nodes, default_node="central", owner_qualified_urls=True, max_task_urls=1
+    )
+    with pytest.raises(PipelineRejected, match="At most 1 input") as caught:
+        h.run_forward(fi(), make_inbound(task), ALICE)
+    assert caught.value.code == 422

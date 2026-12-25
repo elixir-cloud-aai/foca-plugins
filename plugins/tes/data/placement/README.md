@@ -119,9 +119,8 @@ order:
    URL in the logical work dir or at a Node that names the caller's own
    directory first (`s3://work/<owner>/run/1/in.txt`) is taken without it
    (`run/1/in.txt`) in the steps below, so that it is mapped into the
-   directory once; where a Node's prefix is the logical prefix, such a
-   logical input counts as an input at that Node (step 6), without index
-   lookup (see
+   directory once. At a central Node, such logical inputs are inputs at
+   that Node (step 6), and don't count towards `max_urls` (see
    [Engines that use their work dir](#engines-that-use-their-work-dir)).
 5. Rewrites the URL of each **logical input** (`inputs[].url` below the
    logical prefix) to the physical URL, in the caller's owner directory, at
@@ -167,7 +166,8 @@ task, they are recorded (`store_error`) instead.
 Annotations: the counts `inputs_from_index` and `inputs_at_default_node`
 (logical inputs resolved by the index or sent to the default Node),
 `inputs_at_other_nodes` (logical inputs at another Node than the
-backend's, if the backend has the `node_label` label), `stale_entries`
+backend's, if the backend has the `node_label` label; also those read in
+place at a central Node, with `owner_qualified_urls: true`), `stale_entries`
 (entries of Nodes no longer configured, ignored), `outputs_recorded`,
 `outputs_unrecorded` and `owner_qualified_urls` (URLs that named the
 caller's own directory, with `owner_qualified_urls: true`); the flags
