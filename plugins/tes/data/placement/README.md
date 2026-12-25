@@ -115,9 +115,11 @@ order:
    where such tasks get no index and read from the `default_node`.
 4. Rejects the task (`422`) if it has more than `max_urls` logical inputs,
    or more than `max_urls` outputs at Nodes.
-   With `owner_qualified_urls: true`, the path of each input and output
-   URL in the logical work dir or at a Node that names the caller's own
-   directory first (`s3://work/<owner>/run/1/in.txt`) is taken without it
+   With `owner_qualified_urls: true`, the path of each input URL in the
+   logical work dir or at a Node, and of each output URL at a Node (step 2
+   rejects the other outputs in the logical work dir), that names the
+   caller's own directory first (`s3://work/<owner>/run/1/in.txt`) is
+   taken without it
    (`run/1/in.txt`) in the steps below, so that it is mapped into the
    directory once. At a central Node, such logical inputs are inputs at
    that Node (step 6), and don't count towards `max_urls` (see
@@ -221,7 +223,7 @@ then keeps the plugin's entries in the memory of each process.
 | `max_writes_per_owner` | integer | `1000` | Most index entries per owner and `budget_window` (overwrites count too) |
 | `budget_window` | number (seconds, at least 1) | `86400` | Window of the write budgets, fixed from an owner's first write in it; at most the store's `max_ttl` for this plugin, which caps the counters' lifetime: with a longer window, the plugin fails every task (see below) |
 | `index_unattributed_clients` | boolean | `false` | Whether service clients that name no user they act for get an index and an owner directory (all users behind such a client would share them) |
-| `owner_qualified_urls` | boolean | `false` | Whether input and output URLs in the logical work dir or at a Node may name the caller's own directory (`<prefix><owner>/...`), which is then not mapped into it again, so that engines can use the owner's directory as their work dir (see [Engines that use their work dir](#engines-that-use-their-work-dir)). Other owners' directories are still mapped into the caller's. Not with `shared_work_dir: true` (the settings are refused) |
+| `owner_qualified_urls` | boolean | `false` | Whether input URLs in the logical work dir or at a Node, and output URLs at a Node (outputs in the logical work dir but no Node's storage are rejected anyway), may name the caller's own directory (`<prefix><owner>/...`), which is then not mapped into it again, so that engines can use the owner's directory as their work dir (see [Engines that use their work dir](#engines-that-use-their-work-dir)). Other owners' directories are still mapped into the caller's. Not with `shared_work_dir: true` (the settings are refused) |
 | `shared_work_dir` | boolean | `false` | Whether all owners share one layout below each Node's prefix, as in version 0.1.0, instead of an owner directory each. **Single-tenant deployments only** (see [Owner directories](#owner-directories)); the plugin logs a warning at startup |
 
 The plugin has no parameters.
@@ -353,7 +355,10 @@ for its name). Then:
   directory (`s3://work/<owner>/run/1/in.txt`, or the directory itself)
   is forwarded with it, once: the gateway takes its path without the
   directory (`run/1/in.txt`) and maps that into the directory as usual.
-  The engine finds the outputs where it looks for them.
+  The engine finds the outputs where it looks for them. Outputs must still
+  be written to a Node's storage: an output in the logical work dir, with
+  or without the directory, is rejected (`422`, step 2) unless a Node's
+  prefix is the logical prefix (see [Limits](#limits)).
 - **Staged files are read where they are:** where a Node's prefix is the
   logical prefix (the central Node), an input URL with the caller's
   directory names that Node's object, like any URL at a Node: it is

@@ -12,8 +12,8 @@ in the docs).
 ### Features
 
 - Let engines use the owner's directory as their work dir: with
-  `owner_qualified_urls: true`, input and output URLs in the logical work
-  dir or at a Node that name the caller's own directory
+  `owner_qualified_urls: true`, input URLs in the logical work dir or at
+  a Node, and output URLs at a Node, that name the caller's own directory
   (`<prefix><owner>/...`) keep it, rather than being mapped into it again;
   outputs are recorded under their paths without the directory, and at a
   Node whose prefix is the logical prefix, input URLs with the directory

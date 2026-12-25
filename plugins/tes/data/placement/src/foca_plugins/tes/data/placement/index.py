@@ -175,8 +175,10 @@ class LocationIndexConfig(BaseModel):
             tasks can then read, overwrite or delete the objects of
             others); by default, each owner gets a sub-prefix of its own,
             and tasks without an owner that use the work dir are refused.
-        owner_qualified_urls: Whether URLs in the work dir or at a Node
-            may name the caller's own directory (`<prefix><owner>/...`):
+        owner_qualified_urls: Whether input URLs in the work dir or at a
+            Node, and output URLs at a Node (outputs in the work dir but no
+            Node's storage are rejected anyway), may name the caller's own
+            directory (`<prefix><owner>/...`):
             such URLs keep it, rather than being mapped into it again
             (`<prefix><owner>/<owner>/...`), so that engines whose work dir
             is the owner's directory can stage files and read outputs
