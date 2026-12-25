@@ -48,7 +48,10 @@ logical prefix to itself, but into each owner's directory below the same
 prefix: `s3://work/run/1/out.txt` is `s3://work/<owner>/run/1/out.txt`
 there. Engines and tools that write or read that storage themselves, outside
 the gateway, must use the owner's directory (see
-[Owner directories](#owner-directories), "Outside the gateway").
+[Owner directories](#owner-directories), "Outside the gateway"); with
+`owner_qualified_urls: true`, such engines can use the owner's directory
+as their work dir (see
+[Engines that use their work dir](#engines-that-use-their-work-dir)).
 
 `forward` (per attempt, on the copy of the task for the backend), in this
 order:
@@ -112,6 +115,12 @@ order:
    where such tasks get no index and read from the `default_node`.
 4. Rejects the task (`422`) if it has more than `max_urls` logical inputs,
    or more than `max_urls` outputs at Nodes.
+   With `owner_qualified_urls: true`, the path of each input and output
+   URL in the logical work dir or at a Node that names the caller's own
+   directory first (`s3://work/<owner>/run/1/in.txt`) is taken without it
+   (`run/1/in.txt`) in the steps below, so that it is mapped into the
+   directory once (see
+   [Engines that use their work dir](#engines-that-use-their-work-dir)).
 5. Rewrites the URL of each **logical input** (`inputs[].url` below the
    logical prefix) to the physical URL, in the caller's owner directory, at
    the Node that holds the object:
@@ -157,8 +166,9 @@ Annotations: the counts `inputs_from_index` and `inputs_at_default_node`
 (logical inputs resolved by the index or sent to the default Node),
 `inputs_at_other_nodes` (logical inputs at another Node than the
 backend's, if the backend has the `node_label` label), `stale_entries`
-(entries of Nodes no longer configured, ignored), `outputs_recorded` and
-`outputs_unrecorded`; the flags `budget_exceeded` and `store_error`.
+(entries of Nodes no longer configured, ignored), `outputs_recorded`,
+`outputs_unrecorded` and `owner_qualified_urls` (URLs that named the
+caller's own directory, with `owner_qualified_urls: true`); the flags `budget_exceeded` and `store_error`.
 
 ## Configuration
 
@@ -208,6 +218,7 @@ then keeps the plugin's entries in the memory of each process.
 | `max_writes_per_owner` | integer | `1000` | Most index entries per owner and `budget_window` (overwrites count too) |
 | `budget_window` | number (seconds, at least 1) | `86400` | Window of the write budgets, fixed from an owner's first write in it; at most the store's `max_ttl` for this plugin, which caps the counters' lifetime: with a longer window, the plugin fails every task (see below) |
 | `index_unattributed_clients` | boolean | `false` | Whether service clients that name no user they act for get an index and an owner directory (all users behind such a client would share them) |
+| `owner_qualified_urls` | boolean | `false` | Whether input and output URLs in the logical work dir or at a Node may name the caller's own directory (`<prefix><owner>/...`), which is then not mapped into it again, so that engines can use the owner's directory as their work dir (see [Engines that use their work dir](#engines-that-use-their-work-dir)). Other owners' directories are still mapped into the caller's. Not with `shared_work_dir: true` (the settings are refused) |
 | `shared_work_dir` | boolean | `false` | Whether all owners share one layout below each Node's prefix, as in version 0.1.0, instead of an owner directory each. **Single-tenant deployments only** (see [Owner directories](#owner-directories)); the plugin logs a warning at startup |
 
 The plugin has no parameters.
@@ -264,12 +275,14 @@ directory = hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:32]
 
 Consequences:
 
-- **Plain URLs in tasks:** tasks name the logical URL or the plain URL at
-  a Node (`s3://node-a-work/run/1/out.txt`), never the form with the owner
-  directory: that is mapped again, to
+- **Plain URLs in tasks:** by default, tasks name the logical URL or the
+  plain URL at a Node (`s3://node-a-work/run/1/out.txt`), never the form
+  with the owner directory: that is mapped again, to
   `s3://node-a-work/<owner>/<owner>/run/1/out.txt`, where nothing is. The
   owner directory is only for tools that read or write a Node's storage
-  outside the gateway.
+  outside the gateway. With `owner_qualified_urls: true`, tasks may name
+  the form with the caller's own directory, too (see
+  [Engines that use their work dir](#engines-that-use-their-work-dir)).
 - **Tasks without an owner** that use the work dir or a Node's storage are
   rejected (`403`), rather than writing to a directory nobody owns.
 - **Staged inputs:** objects that the engine or the user places at a Node's
@@ -288,9 +301,10 @@ Consequences:
   `s3://work/run/1/in.txt` is forwarded as
   `s3://work/<owner>/run/1/in.txt`, so an engine that staged
   `s3://work/run/1/in.txt` itself, or that looks for outputs at
-  `s3://work/run/1/`, doesn't find them. Engines can't put the owner
-  directory into their URLs instead (see "Plain URLs in tasks"); a way for
-  the gateway to hand an engine its owner's work dir is an open issue.
+  `s3://work/run/1/`, doesn't find them. With
+  `owner_qualified_urls: true`, such engines can use the owner's directory
+  as their work dir instead (see
+  [Engines that use their work dir](#engines-that-use-their-work-dir)).
 - **Forward phase only:** the mapping and the spelling check run in
   `forward`, so the isolation holds only for requests that pass it. A
   gateway that relays requests to backends outside the pipeline (for
@@ -319,6 +333,56 @@ the `default_node`. Use it **only for single-tenant deployments**: where
 backends can read or write a Node's storage, the tasks of any owner can
 then read, overwrite or delete the objects that the tasks of others wrote.
 The plugin logs a warning at startup when it is on.
+
+### Engines that use their work dir
+
+Engines that stage files in their work dir, or read it directly (for
+example their own control files next to a task's outputs), can work with
+owner directories if their work dir is the owner's directory, for example
+`s3://work/<owner>/` at a central Node whose prefix is the logical prefix
+and that is the `default_node`. The admin sets
+`owner_qualified_urls: true`; the engine stays as it is, with only its
+work dir set to the owner's directory. Then:
+
+- **URLs keep the caller's own directory:** a task's input or output URL
+  in the logical work dir or at a Node whose path starts with the caller's
+  directory (`s3://work/<owner>/run/1/in.txt`, or the directory itself)
+  is forwarded with it, once: the gateway takes its path without the
+  directory (`run/1/in.txt`) and maps that into the directory as usual.
+  The engine finds the files it staged there, and the outputs where it
+  looks for them.
+- **One index entry per path:** the URL with the directory and the plain
+  URL (`s3://work/run/1/in.txt`) are the same object, at every Node: both
+  resolve by the index entry of `run/1/in.txt`, and outputs are recorded
+  under it.
+- **No access to other owners:** only the caller's own directory is
+  taken off, and only as the first segment, spelled exactly as computed
+  (32 lowercase hexadecimal digits; paths have no percent-encoding or dot
+  segments). Every other path, also one that names another owner's
+  directory, is mapped into the caller's directory as before
+  (`s3://work/<caller>/<other>/...`). The physical URLs that a task can
+  reach are those below the caller's directory, with or without the
+  setting.
+- **One directory taken off:** `s3://work/<owner>/<owner>/a` is the path
+  `<owner>/a` in the caller's directory. A path whose first segment is
+  the caller's own directory name means the directory itself with the
+  setting, and a sub-directory of that name without it: turn the setting
+  on before engines write such paths.
+- **Finding the directory:** the directory's name is a fixed function of
+  the owner as the gateway sees it (see above), with no secret: the
+  issuer, subject type and subject of the token that calls the gateway,
+  and the user that a service client acts for. A user that calls the
+  gateway directly computes it from the claims of its own token; a WES
+  gateway that calls it as a service client, for a user, computes it
+  from its own client and that user (a different directory than the
+  user's own; see "One owner per identity"). The same name holds at every
+  Node.
+- **Where outputs are:** outputs are written where the task's URLs say.
+  An engine that reads its work dir directly finds the outputs of tasks
+  that write to the central Node; outputs written to other Nodes are in
+  the owner's directory there (`<prefix of the Node><owner>/...`), and are
+  found by later tasks through the index, not by the engine's direct
+  reads.
 
 ## Upgrading
 
