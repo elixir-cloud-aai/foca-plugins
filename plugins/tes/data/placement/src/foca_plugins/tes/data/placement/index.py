@@ -180,8 +180,11 @@ class LocationIndexConfig(BaseModel):
             such URLs keep it, rather than being mapped into it again
             (`<prefix><owner>/<owner>/...`), so that engines whose work dir
             is the owner's directory can stage files and read outputs
-            there themselves. Paths are the same with and without the
-            directory (one index entry). Another owner's directory is
+            there themselves. Outputs are recorded under their paths
+            without the directory (one index entry); at a Node whose
+            prefix is the logical prefix, logical inputs with the
+            directory are read at that Node, without index lookup.
+            Another owner's directory is
             still mapped into the caller's. Needs owner directories (not
             `shared_work_dir`).
     """
@@ -763,6 +766,18 @@ class StorageMap:
             segments = _segments(_split_origin(prefix)[1])
             hosts.setdefault(_client_host(prefix), []).append(segments)
         return hosts
+
+    @cached_property
+    def identity_node(self) -> str | None:
+        """Get the Node whose prefix is the logical prefix, if any.
+
+        Returns:
+            Name of the Node (e.g., a central storage), or `None`.
+        """
+        for name, prefix in self.nodes.items():
+            if prefix == self.prefix:
+                return name
+        return None
 
     def locate(self, url: str) -> tuple[str, str] | None:
         """Get the Node and logical path of a physical URL.
@@ -1350,7 +1365,11 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
         """
         found: dict[tuple[str, str], bool] = {}
         for item, node, path in outputs:
-            directory = path.endswith("/") or self.is_directory(item)
+            directory = (
+                path.endswith("/")
+                or item["url"].endswith("/")
+                or self.is_directory(item)
+            )
             key = (node, path.rstrip("/"))
             found[key] = found.get(key, False) or directory
         return [(node, path, directory) for (node, path), directory in found.items()]
@@ -1386,8 +1405,8 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
             )
         return owner_segment(parts)
 
-    @staticmethod
     def _unqualify(
+        self,
         logical: list[tuple[MutableMapping[str, Any], str]],
         at_nodes: list[tuple[MutableMapping[str, Any], str, str]],
         outputs: list[tuple[MutableMapping[str, Any], str, str]],
@@ -1397,9 +1416,13 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
 
         For `owner_qualified_urls`: a URL that names the caller's directory
         (`<prefix><owner>/...`) has the same path as the URL without it, so
-        that it is mapped into the directory once, and shares its index
-        entry. Other owners' directories stay in the paths (cf.
-        `unqualified()`).
+        that it is mapped into the directory once, and outputs share their
+        index entries with the plain URLs. A logical input that names the
+        directory, where a Node's prefix is the logical prefix (a central
+        Node), names that Node's object: it moves to the inputs at Nodes,
+        without index lookup, so that files that an engine staged there
+        itself are read there. Other owners' directories stay in the paths
+        (cf. `unqualified()`).
 
         Args:
             logical: Logical inputs, each with its path (changed in place).
@@ -1413,17 +1436,25 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
             Number of URLs that named the caller's directory.
         """
         count = 0
-        for position, (item, path) in enumerate(logical):
-            plain = unqualified(path, segment)
-            if plain is not None:
-                logical[position] = (item, plain)
-                count += 1
         for entries in (at_nodes, outputs):
             for position, (item, node, path) in enumerate(entries):
                 plain = unqualified(path, segment)
                 if plain is not None:
                     entries[position] = (item, node, plain)
                     count += 1
+        central = self.storage.identity_node
+        plain_logical: list[tuple[MutableMapping[str, Any], str]] = []
+        for item, path in logical:
+            plain = unqualified(path, segment)
+            if plain is None:
+                plain_logical.append((item, path))
+                continue
+            count += 1
+            if central is None:
+                plain_logical.append((item, plain))
+            else:
+                at_nodes.append((item, central, plain))
+        logical[:] = plain_logical
         return count
 
     def _isolate(

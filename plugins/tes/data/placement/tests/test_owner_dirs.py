@@ -28,7 +28,7 @@ from foca_plugins.tes.data.placement import (
     PlacementConfig,
     PlacementParams,
 )
-from foca_plugins.tes.data.placement.index import owner, owner_segment
+from foca_plugins.tes.data.placement.index import owner, owner_segment, unqualified
 
 PLUGIN_ID = "tes.data.placement"
 LEADING = "(it starts with whitespace or a control character)"
@@ -689,8 +689,9 @@ def test_owner_qualified_urls_at_a_central_node() -> None:
     assert urls(payload) == [staged]
     assert urls(payload, "outputs") == [out]
     submit(h, task)
+    # the plain logical URL by the index; the qualified one at the Node
     assert urls(forward(h, make_task([out, "s3://work/run/1/out.txt"]))) == [out, out]
-    assert h.executions[-1].annotations["inputs_from_index"] == 2
+    assert h.executions[-1].annotations["inputs_from_index"] == 1
 
 
 def test_owner_qualified_root_of_the_owners_dir() -> None:
@@ -764,3 +765,60 @@ def test_owner_qualified_urls_still_need_an_owner() -> None:
             fi(), make_inbound(make_task([f"s3://work/{ALICE_DIR}/a"])), Principal()
         )
     assert caught.value.code == 403
+
+
+@pytest.mark.parametrize(
+    ("path", "plain"),
+    [
+        (ALICE_DIR, ""),
+        (f"{ALICE_DIR}/", ""),
+        (f"{ALICE_DIR}/run/a", "run/a"),
+        (f"{ALICE_DIR}/{ALICE_DIR}/a", f"{ALICE_DIR}/a"),
+        (f"{ALICE_DIR}x/a", None),
+        (f"{ALICE_DIR.upper()}/a", None),
+        (f"{BOB_DIR}/a", None),
+        (f"run/{ALICE_DIR}/a", None),
+        ("", None),
+    ],
+)
+def test_unqualified(path: str, plain: str | None) -> None:
+    """Only the caller's directory, as the first segment, is taken off.
+
+    Args:
+        path: Path below a prefix.
+        plain: Expected path without the directory, if any.
+    """
+    assert unqualified(path, ALICE_DIR) == plain
+
+
+def test_plain_urls_with_owner_qualified_urls() -> None:
+    """With the setting, plain URLs map as before, without the annotation."""
+    h = harness(owner_qualified_urls=True)
+    payload = forward(h, make_task(["s3://fi-work/a"], ["s3://fi-work/b"]))
+    assert urls(payload) == [f"s3://fi-work/{ALICE_DIR}/a"]
+    assert urls(payload, "outputs") == [f"s3://fi-work/{ALICE_DIR}/b"]
+    assert "owner_qualified_urls" not in h.executions[-1].annotations
+
+
+def test_owner_qualified_inputs_at_a_central_node_skip_the_index() -> None:
+    """Regression: files the engine staged at the central Node are read there.
+
+    An index entry of an enclosing directory at another Node doesn't
+    redirect a URL that names the caller's directory at the central Node;
+    plain logical URLs still resolve by the index.
+    """
+    h = central()
+    submit(h, make_task(outputs=[f"s3://fi-work/{ALICE_DIR}/run/1/"]))
+    staged = f"s3://work/{ALICE_DIR}/run/1/staged.txt"
+    payload = forward(h, make_task([staged, "s3://work/run/1/staged.txt"]))
+    assert urls(payload) == [staged, f"s3://fi-work/{ALICE_DIR}/run/1/staged.txt"]
+    assert h.executions[-1].annotations["inputs_from_index"] == 1
+
+
+def test_owner_qualified_root_with_slash_is_a_directory() -> None:
+    """The owner's directory as an output with `/` covers the paths below."""
+    h = harness(owner_qualified_urls=True)
+    submit(h, make_task(outputs=[f"s3://fi-work/{ALICE_DIR}/"]))
+    assert urls(forward(h, make_task(["s3://work/x/y"]))) == [
+        f"s3://fi-work/{ALICE_DIR}/x/y"
+    ]
