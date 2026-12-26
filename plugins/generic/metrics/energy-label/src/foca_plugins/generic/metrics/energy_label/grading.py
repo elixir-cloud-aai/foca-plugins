@@ -27,20 +27,19 @@ peers with tasks of their own to learn about a few other users' tasks.
 Each owner counts with at most `max_peers_per_owner` tasks, their newest:
 a task of an owner who has as many peers already replaces that owner's
 oldest one, so that one busy owner neither outweighs the others in a grade
-nor pushes out more than `max_peers_per_owner` of their tasks, however
+nor holds more than `max_peers_per_owner` of the window's places, however
 many tasks they run, and `min_peers` and `min_owners` count only these
-capped peers. The earlier tasks are the last `window`
-tasks of the class, kept in the plugin store as their two values and a
-short tag of their owner (part of a hash, cf.
-:py:meth:`foca.plugins.Store.key_for`: keyed only if the operator sets the
-store's `key_secret`, otherwise a plain hash that anyone who reads the
-store can match against guessed owners), without task identifiers. The
-note of a task holds its own values, its grades and the number of peers
-(rounded down to a multiple of `PEERS_STEP`):
-no percentiles, band edges or other values that reveal single peers.
-Grades still tell how a task ranks among other users' tasks, so a user who
-varies the requests of many tasks can learn about the spread of other
-users' values over the bands.
+capped peers. The earlier tasks are the last `window` tasks of the class,
+kept in the plugin store as their two values and a short tag of their
+owner (part of a hash, cf. :py:meth:`foca.plugins.Store.key_for`: keyed
+only if the operator sets the store's `key_secret`, otherwise a plain hash
+that anyone who reads the store can match against guessed owners), without
+task identifiers. The note of a task holds its own values, its grades and
+the number of peers (rounded down to a multiple of `PEERS_STEP`): no
+percentiles, band edges or other values that reveal single peers. Grades
+still tell how a task ranks among other users' tasks, so a user who varies
+the requests of many tasks can learn about the spread of other users'
+values over the bands.
 
 Measured usage isn't graded: it is reported by the task, not verified, and
 must not be compared between users. The basis of the grades is always
@@ -88,8 +87,8 @@ SIGNIFICANT_DIGITS = 4
 
 PEERS_STEP = 5
 """Step to which the number of peers in a note is rounded down: the count
-then doesn't tell whether a new peer came from a new owner or replaced an
-owner's oldest peer."""
+changes only at multiples of it, so it mostly doesn't tell whether a new
+peer came from a new owner or replaced an owner's oldest peer."""
 
 OWNER_TAG_LENGTH = 8
 """Hexadecimal digits of the hash of an owner kept with each peer: enough to
@@ -124,9 +123,10 @@ class GradingConfig(BaseModel):
         min_owners: Fewest owners of those earlier tasks (the task's own
             owner's tasks are no peers). A grade needs at least
             `max(min_owners, ceil(min_peers / max_peers_per_owner))` other
-            owners, so lowering it matters only with a higher
-            `max_peers_per_owner`; then lower values let users learn more
-            about the tasks of others.
+            owners, so lowering it matters only if that number is below it
+            (with a higher `max_peers_per_owner` or a lower `min_peers`);
+            then lower values let users learn more about the tasks of
+            others.
         window: Earlier tasks of a class that are kept, the most recent
             ones; at least `min_peers`.
         max_peers_per_owner: Most earlier tasks of one owner that a class

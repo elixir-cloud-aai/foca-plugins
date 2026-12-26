@@ -63,11 +63,11 @@ plugin docs](https://github.com/elixir-cloud-aai/proTES/blob/dev/docs/plugins.md
    one.
 4. Keeps the task's values as a peer of later tasks (only if it has an
    owner): if its owner has `max_peers_per_owner` peers in the class
-   already, the task replaces that owner's oldest one, so that one owner,
-   however many tasks they run, pushes out at most `max_peers_per_owner`
-   tasks of other owners. It keeps the task's note for a day, so that a
-   task delivered again (proTES delivers at least once, within minutes)
-   gets the same note and isn't counted twice.
+   already, the task replaces that owner's oldest one, so that one owner
+   holds at most `max_peers_per_owner` of the window's places, however
+   many tasks they run. It keeps the task's note for a day, so that a task
+   delivered again (proTES delivers at least once, within minutes) gets
+   the same note and isn't counted twice.
 5. Answers with the **note**, or `None` if no value was graded:
 
 ```json
@@ -96,20 +96,22 @@ peers, so that a user can't make up the peers with tasks of their own and
 grade against a few other users' tasks. Each owner counts with at most
 `max_peers_per_owner` tasks, their newest, so that one busy owner can't
 dominate a grade. `min_peers`, `min_owners` and the number in the note
-count these capped peers only; rounded down, the number doesn't tell
-whether a new peer came from a new owner or replaced an owner's oldest
-one. A grade needs at least `max(min_owners, ceil(min_peers /
-max_peers_per_owner))` other owners: with the defaults, at least 20 tasks
-of at least 5 other owners, none of them more than a fifth of the peers.
-Grades still tell the owner in which seventh of other users' tasks their
-task ranks: a user who varies the requests of many tasks can learn about
-the spread of other users' values over the bands of a class, and, as
-grades of identical requests change, that peers were replaced, never less
-than `min_peers` tasks of that many owners. Raising `max_peers_per_owner`
-above `min_peers / min_owners`, or lowering both `min_owners` and that
-ratio, weakens this. Measured usage (reported by the tasks themselves)
-isn't graded: it isn't verified and must not be compared between users.
-The basis of the grades is always named.
+count these capped peers only; rounded down, the number changes only at
+multiples of 5, so it mostly doesn't tell whether a new peer came from a
+new owner or replaced an owner's oldest one. A grade needs at least
+`max(min_owners, ceil(min_peers / max_peers_per_owner))` other owners:
+with the defaults, at least 20 tasks of at least 5 other owners, none of
+them more than a fifth of the peers. Grades still tell the owner in which
+seventh of other users' tasks their task ranks: a user who varies the
+requests of many tasks can learn about the spread of other users' values
+over the bands of a class, never less than `min_peers` tasks of that many
+owners, and, as grades of identical requests change, that peers were
+replaced. Raising `max_peers_per_owner` above `min_peers / min_owners`
+lets one owner weigh more than `1/min_owners` of the peers; fewer owners
+suffice only if both `min_owners` and `ceil(min_peers /
+max_peers_per_owner)` are lowered. Measured usage (reported by the tasks
+themselves) isn't graded: it isn't verified and must not be compared
+between users. The basis of the grades is always named.
 
 Recommended protections, kept by the defaults: the plugin is opt-in (it
 grades only on gateways that list it), and each grade needs at least 5
@@ -148,10 +150,10 @@ default, about 120 peers) are cut to the newest half; keep `min_peers`
 well below that. The store has no transactions, so peers are approximate:
 two tasks of a class that finish at the same moment may lose one of their
 values as a peer, also a task of another owner than that of a task that
-finishes at the same moment (the cap holds for what is stored, not
-against such lost updates); a task delivered twice at the same moment, or whose note
-was stored but not its peer (or the other way around), may count twice or
-not at all.
+finishes at the same moment (the cap holds for what is stored, not against
+such lost updates); a task delivered twice at the same moment, or whose
+note was stored but not its peer (or the other way around), may count
+twice or not at all.
 
 Store size: each graded task keeps a note of about 400 bytes for a day,
 and each class up to `max_entry_size` bytes. Users who run many tasks of
@@ -185,8 +187,8 @@ of `plugins.available` that defines it.
 
 | Setting | Type | Default | Description |
 | --- | --- | --- | --- |
-| `min_peers` | integer, 5 to 1000 | `20` | Fewest earlier tasks of a class that a value is graded against; at least 5, the minimum of proTES' anonymous aggregates (`min_aggregate_tasks`); keep it at least that minimum of the gateway |
-| `min_owners` | integer, 1 to `min_peers` | `5` | Fewest owners of those tasks other than the task's own owner; a grade needs at least `ceil(min_peers / max_peers_per_owner)` other owners anyway, so lowering it matters only with a higher `max_peers_per_owner`; then lower values let users learn more about other users' tasks |
+| `min_peers` | integer, 5 to 1000 | `20` | Fewest earlier tasks of a class that a value is graded against; at least 5, the minimum of proTES' anonymous aggregates (`min_aggregate_tasks`); keep it at least that minimum of the gateway. The number of peers in a note is rounded down to a multiple of 5 and may therefore be below `min_peers` |
+| `min_owners` | integer, 1 to `min_peers` | `5` | Fewest owners of those tasks other than the task's own owner; a grade needs at least `ceil(min_peers / max_peers_per_owner)` other owners anyway, so lowering it matters only if that number is below it (with a higher `max_peers_per_owner` or a lower `min_peers`); then lower values let users learn more about other users' tasks |
 | `window` | integer, 5 to 1000, at least `min_peers` | `100` | Earlier tasks of a class that are kept as peers, the most recent ones; with the store's default `max_entry_size` (4096 bytes), at most about 120 fit, more are cut to the newest half |
 | `max_peers_per_owner` | integer, 1 to `window` | `4` | Most earlier tasks of one owner that a class keeps and that count for a grade and for `min_peers`, their newest; a task of an owner at the cap replaces their oldest peer. Keep it at most `min_peers / min_owners` (the default makes 20 peers come from at least 5 owners); higher values let one owner weigh more in other users' grades |
 
@@ -196,13 +198,14 @@ store's `max_ttl` (30 days by default) without new tasks of the class.
 ## Gateway contract
 
 The event needs `task_id` (string), `user_id` (string, the owner; tasks
-without one are graded but kept as no peer), `tool` (mapping with `identifiers`, a
-sequence of strings, and `version`, a string or null) and `footprint`
-(mapping with `estimate`, `energy_kwh`, `g_co2e` and `parameters.pue`), as
-proTES' usage records hold them. Events without task identifier, tool or
-footprint get no note. The gateway is to keep the answer with the task's
-usage record, for the task's owner only: proTES' events have `tool`, and
-proTES keeps the answers of `on_task_finished`, only from the release with
+without one are graded but kept as no peer), `tool` (mapping with
+`identifiers`, a sequence of strings, and `version`, a string or null) and
+`footprint` (mapping with `estimate`, `energy_kwh`, `g_co2e` and
+`parameters.pue`), as proTES' usage records hold them. Events without task
+identifier, tool or footprint get no note. The gateway is to keep the
+answer with the task's usage record, for the task's owner only: proTES'
+events have `tool`, and proTES keeps the answers of `on_task_finished`,
+only from the release with
 [proTES#639](https://github.com/elixir-cloud-aai/proTES/issues/639) on
 (not released yet).
 

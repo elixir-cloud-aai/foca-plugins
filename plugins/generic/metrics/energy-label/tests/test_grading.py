@@ -693,7 +693,7 @@ def test_full_window_keeps_other_owners_peers() -> None:
 def test_peer_count_is_rounded_down(count: int, shown: int) -> None:
     """The note shows the number of peers rounded down to a multiple of 5.
 
-    So that the count doesn't tell whether a new peer came from a new
+    So that the count mostly doesn't tell whether a new peer came from a new
     owner or replaced an owner's oldest one.
 
     Args:
