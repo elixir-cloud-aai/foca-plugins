@@ -48,18 +48,34 @@ measured usage from proTES.
 In the `request` phase, the plugin computes a **tool key** from the task as
 its owner sent it: per executor, in order, the image reference as given
 (with its tag or digest) and the last path component of `command[0]` (for
-example, `samtools`), never further arguments. It also derives the
-task's **scope** from the caller (FOCA's `Principal`: `subject`,
-`subject_type` and `acting_for`; see [Scopes](#scopes)). In the `response`
-phase, once a backend accepted the task, it stores the scope and a keyed
-hash of the tool key (`store.key_for()`, so that the entry stays small
-whatever the number of executors) under the gateway's task identifier
-(`client_payload.id` of the response to the client), with a time to live
-(`pending_ttl`, by default 7 days). The event hook takes the scope from
-this pending entry, not from the event's `user_id` (which names service
-clients as `client:<id>`, unlike `Principal.subject`). Tasks that finish
-later, or that the plugin didn't see when they were created, give no
-sample.
+example, `samtools`); if that is an interpreter of the setting
+`interpreters` (by default `python`, `python3`, `Rscript`, `bash`, `sh`,
+`perl`, `java`, `node`), also the last path component of the first
+argument that isn't an option (the script, for example `script_a.py`), so
+that different scripts run by one interpreter don't share advice. No other
+arguments go into the key, and the key is only ever stored as a keyed
+hash.
+
+It also derives the task's **scope** (see [Scopes](#scopes)) from the
+caller (FOCA's `Principal`): the owner as proTES stores it with the task
+(`<issuer>|<subject>` for users, so that equal subjects of different
+issuers stay apart; `client:<client ID>` for service clients) and, for
+service clients, `acting_for`. In the `response` phase, once a backend
+accepted the task, it stores keyed hashes of the scope and of the tool key
+(`store.key_for()`: no identifiers in clear, and small whatever the number
+of executors) under the gateway's task identifier (`client_payload.id` of
+the response to the client), with a time to live (`pending_ttl`, by
+default 7 days). The event hook takes the scope from this pending entry.
+Tasks that finish later, or that the plugin didn't see when they were
+created, give no sample.
+
+**Image tags:** a tag (for example `:latest`) may move to an image with
+other needs, while its tool key stays the same; the plugin can't resolve
+tags (it makes no calls to registries). Digests (`@sha256:...`) give exact
+keys; with tags, history from an earlier image counts until it ages out
+(`retention`), and the README recommends digests. The advice is never
+applied by itself, so a stale value can only mislead an owner who follows
+it.
 
 Why the plugin computes the key, rather than proTES: the key needs the
 executors, which the event deliberately leaves out, and a key of the plugin's
@@ -84,8 +100,11 @@ proTES change that adds a field `measured` to the event, with the values
 that proTES kept in its record (it leaves out values that fail its checks)
 and, per executor, `executor`, `checked`, `method`, `exit_code`,
 `wall_seconds`, `cpu_seconds`, `memory_peak_bytes`, `max_rss_bytes` and
-`oom_kills`; and of the record `source` and `complete`. These are numbers,
-so the event still holds nothing of the task's inputs, commands or logs.
+`oom_kills`; and of the record `source` and `complete`. As in proTES'
+record, `checked` and `complete` are booleans, `method` and `source`
+strings (`cgroup2` or `rusage`; `task` or `backend`), `executor` and
+`exit_code` integers, and the measurements numbers. None of this is an
+input, a command or a log of the task.
 
 What proTES checks: wall time and CPU time against the TES instance's
 logs and the requested cores, and drops values that fail. `checked: true`
@@ -129,29 +148,40 @@ The plugin store (FOCA's, kept in proTES' database) has `get`, `set`,
 `delete` and atomic `increment`, but no compare-and-set and no listing of
 keys. So:
 
-- **Deduplication:** the hook uses an event only if `delete` of the
-  task's pending entry returns `True`, which happens once; events may come
-  more than once, and the entry's space is freed at the same time.
-- **Samples:** the last `samples` samples (20 by default) per scope and
-  key, in slots; `increment` of a per-key counter picks the slot, so
-  concurrent events don't overwrite each other.
-- **Summary:** after writing a sample, the hook reads the slots and writes
-  one summary per scope and key (count, 95th percentiles of cores used and
-  memory peak, median run time per requested core count, recent OOM
-  kills). Creating a task then costs one `get`. Two events of the same key
-  at the same moment may write a summary that misses one sample; the next
-  event corrects it.
+- **Samples:** up to `samples` samples (20 by default) per scope and key,
+  in slots. Each sample holds a keyed hash of its task and the task's
+  `end_time`. The hook reads all slots of the key, and if none holds the
+  task yet, writes the sample into an empty slot or over the sample with
+  the oldest `end_time`; so the slots keep the samples of the tasks that
+  finished last, whatever the order in which events arrive, and no counter
+  is needed (counters keep the expiry of their first write).
+- **Deduplication:** events may come more than once; a task whose hash is
+  already in a slot is skipped. Only after the sample is written does the
+  hook delete the task's pending entry, so a hook that fails in between
+  leaves the pending entry for a redelivered event.
+- **Summary:** after writing a sample, the hook writes one summary per
+  scope and key from the slots it read (count, 95th percentiles of cores
+  used and memory peak, median run time per requested core count, OOM
+  kills among the samples). Creating a task then costs one `get`.
+- **Concurrency:** the store has no compare-and-set, so two events of the
+  same key at the same moment may pick the same slot (one sample is lost),
+  or the later write of an older summary may replace a newer one. Both
+  last until the next event of the key, and affect only advice, never
+  access; the README states it.
 - **Limits per owner,** so that one owner can't fill the plugin's
   namespace (FOCA's `max_namespace_size`, 16 MiB by default) for everyone:
-  at most `max_new_keys` tool keys per `retention` window (default 50; a
-  counter with `increment`, its `limit` and a time to live of `retention`;
-  `command[0]` is free text, so a daily limit wouldn't do), and at most
-  `max_pending` pending entries per `pending_ttl` window (default 1000;
-  tasks beyond it get no sample). At FOCA's accounting (key, value and 64
-  bytes per entry), a tool key with full slots takes about 6 KB and a
-  pending entry about 0.3 KB, so one owner at the limits holds about
-  0.6 MB: the default namespace serves about 25 such owners, and operators
-  size it for the owners they expect.
+  at most `max_new_keys` tool keys per `retention` window (default 50),
+  counted in the event hook when a key gets its first sample, so that
+  several tasks of one new tool count once (a counter with `increment`,
+  its `limit` and a time to live of `retention`; `command[0]` is free text,
+  so a daily limit wouldn't do); and at most `max_pending` pending entries
+  per `pending_ttl` window (default 1000; tasks beyond it get no sample).
+  At FOCA's accounting (key, value and 64 bytes per entry), a tool key
+  with full slots takes about 6 KB and a pending entry about 0.3 KB. As
+  the windows are fixed, entries of one window can still be live in the
+  next, so one owner holds at most about twice the limits, about 1.2 MB:
+  the default namespace serves about 12 such owners, and operators size it
+  for the owners they expect.
 - **Errors:** store errors in the `request` phase, including a full
   namespace, are recorded as annotations, never raised; in the event hook,
   which gets no context, they are logged (proTES logs them without the
@@ -198,9 +228,10 @@ tools for which the owner has too few samples of their own, and only if:
   `min_aggregate_owners` owners (default 10): the task minimum alone would
   let one owner's five tasks form an "aggregate", and a small owner
   minimum lets a median equal one owner's value;
-- owners are counted by `user_id` only: all tasks of a service client
-  count as one owner, whatever users it names, as `acting_for` is whatever
-  the client says;
+- owners are counted by the owner as proTES stores it only, never by
+  `acting_for`: a service client contributes one value over all its
+  tasks, whatever users it names, as `acting_for` is whatever the client
+  says;
 - the tool's images match `aggregate_images`, an allow list of image
   namespaces (default: empty, so no aggregates even when enabled; for
   example, public BioContainers): names of private images can identify a
@@ -219,24 +250,32 @@ count of owners is never shown.
 Layout (no expiring counters, which keep the expiry of their first write):
 
 - **Slots:** per tool, `aggregate_slots` slots (default 100, well above the
-  minimum). An owner's slot is found from the keyed hash of the owner,
-  modulo the number of slots, probing the following slots while a slot
-  holds another owner's live value (at most `aggregate_slots` probes; an
-  owner who finds none isn't counted).
-- **Values:** each slot value holds the owner's keyed hash and their value;
-  writing it with `set` renews its expiry (`retention`). An owner's slot
-  number is kept in a per-owner entry written with `set` too, renewed with
-  the value.
-- **Counting:** at refresh, owners are counted from the live slot values,
-  deduplicated by the owner hash they hold, never by counting slots.
+  minimum). An owner's slot is found from the keyed hash of the owner (as
+  stored, without `acting_for`), modulo the number of slots, probing the
+  following slots while a slot holds another owner's live value (at most
+  `aggregate_slots` probes; an owner who finds none isn't counted).
+- **Values:** each slot value holds the owner's keyed hash, their value
+  and the time it was written; writing it with `set` renews its expiry
+  (`retention`). An owner's slot number is kept in a per-owner entry
+  written with `set` too, renewed with the value. Each write of an owner
+  first reads the slot: if two owners claimed the same empty slot at the
+  same moment and the other one's value is there now, the owner probes
+  again. A lost value thus comes back with the owner's next event; until
+  then, the aggregate counts one owner less, which can only withhold it.
+- **Counting:** at refresh, owners are counted from the slot values that
+  stay live for at least `aggregate_refresh` (written within `retention`
+  minus `aggregate_refresh`), deduplicated by the owner hash they hold,
+  never by counting slots. The aggregate entry itself expires after
+  `aggregate_refresh`, so it is never served after the values it was
+  computed from have expired, and is withheld until the next refresh.
 - **Refresh:** FOCA has no periodic hook and the store can't list keys, so
   aggregates are refreshed lazily, in the event hook (off the request
   path), by the first event of the tool after `aggregate_refresh` (default
   24 hours): an `increment` with `limit=1` and a time to live of
   `aggregate_refresh` on a per-tool key lets one caller win, also across
   replicas. It reads at most `aggregate_slots` entries within the hook's
-  timeout; a refresh that runs out of time keeps the previous aggregate.
-  Creating a task reads only the stored aggregate.
+  timeout; a refresh that runs out of time writes no aggregate (the
+  previous one expires). Creating a task reads only the stored aggregate.
 
 ### Who can learn what
 
@@ -394,7 +433,7 @@ Admin settings (`Config`): `min_samples` (5), `samples` (20), `headroom`
 (1.25), `retention` (30 days), `pending_ttl` (7 days), `max_new_keys` (50
 per `retention`), `max_pending` (1000), `client_scope` (`none`), `aggregate` (`false`),
 `min_aggregate_tasks` (5), `min_aggregate_owners` (10), `aggregate_images`
-(empty), `aggregate_slots` (100), `aggregate_refresh` (24 hours). No
+(empty), `aggregate_slots` (100), `aggregate_refresh` (24 hours), `interpreters` (see [The tool key](#the-tool-key)). No
 client parameters: an owner who wants no advice uses a pipeline or preset
 without the plugin.
 
