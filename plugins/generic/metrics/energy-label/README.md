@@ -23,7 +23,7 @@ notes. Opt-in, experimental.
 | Maturity | experimental |
 | Data transfers | none |
 | Data stored | plugin store: per class (tool), the requested energy and CO2e of its last `window` tasks, at most `max_peers_per_owner` per owner, each with a short tag of a hash of its owner (keyed only with the store's `key_secret`), without task identifiers; per task, its note for a day, under a key derived from the task identifier |
-| FOCA | 0.24 (`>=0.24.0,<0.25`) |
+| FOCA | 0.24 and 0.25 (`>=0.24.0,<0.26`) |
 
 Gateways know what tasks request, not what they use, so the grades compare
 requests: a task that asks for far more cores or memory than its peers gets
