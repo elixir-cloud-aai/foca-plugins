@@ -261,9 +261,18 @@ def test_grade_cuts_seven_bands(value: float, expected: str) -> None:
 
 
 def test_settings_have_defaults() -> None:
-    """At least 20 peers of 5 other owners, out of the last 100 tasks."""
+    """At least 20 peers of 5 other owners, out of the last 100 tasks.
+
+    At most 4 peers per owner: 20 peers then always come from at least 5
+    owners, and no owner makes up more than a fifth of them.
+    """
     config = GradingConfig()
-    assert (config.min_peers, config.min_owners, config.window) == (20, 5, 100)
+    assert (
+        config.min_peers,
+        config.min_owners,
+        config.window,
+        config.max_peers_per_owner,
+    ) == (20, 5, 100, 4)
 
 
 @pytest.mark.parametrize(
@@ -274,6 +283,8 @@ def test_settings_have_defaults() -> None:
         {"min_peers": 50, "window": 40},
         {"min_owners": 0},
         {"min_peers": 5, "min_owners": 6},
+        {"max_peers_per_owner": 0},
+        {"min_peers": 5, "window": 5, "max_peers_per_owner": 6},
         {"other": 1},
     ],
 )
@@ -281,7 +292,8 @@ def test_settings_are_validated(data: dict[str, Any]) -> None:
     """Settings outside their ranges are refused.
 
     At least 5 peers (as proTES' aggregates), a window that holds them, at
-    least one other owner, and no more owners than peers.
+    least one other owner, no more owners than peers, and at least one and
+    at most `window` peers per owner.
 
     Args:
         data: Invalid settings.
@@ -589,3 +601,72 @@ def test_huge_integers_are_no_values() -> None:
     """Integers beyond floats are invalid, not an error."""
     assert task_values(make_footprint(g_co2e=10**400)) == (0.1, None)
     assert task_values(make_footprint(energy_kwh=10**400)) is None
+
+
+# peers per owner
+
+
+def stored_peers(store: Store) -> list[list[Any]]:
+    """Get the stored peers of the class of `TOOL`.
+
+    Args:
+        store: Store.
+
+    Returns:
+        Stored peers, oldest first.
+    """
+    peers: list[list[Any]] = store.get(store.key_for("class", class_id(TOOL) or ""))
+    return peers
+
+
+def test_heavy_owner_doesnt_push_others_out() -> None:
+    """An owner with many tasks replaces only their own oldest peers."""
+    store, g = make_store(), grader(window=10, max_peers_per_owner=2)
+    seed(store, [1.0, 2.0, 3.0, 4.0, 5.0], g)
+    seed(store, [float(v) for v in range(100, 120)], g, owner="bob", prefix="b")
+    peers = stored_peers(store)
+    bob = owner_tag(store, "bob")
+    assert len(peers) == 7  # five owners, and bob's newest two
+    assert [p[0] for p in peers if p[2] == bob] == [118.0, 119.0]
+    assert [p[0] for p in peers if p[2] != bob] == [1.0, 2.0, 3.0, 4.0, 5.0]
+
+
+def test_min_peers_counts_capped_peers() -> None:
+    """Peers beyond an owner's cap count for no minimum."""
+    store, g = make_store(), grader(min_owners=1, max_peers_per_owner=2)
+    seed(store, [1.0] * 10, g, owner="bob", prefix="b")
+    seed(store, [2.0] * 10, g, owner="carol", prefix="c")
+    assert g.label("t", OWNER, TOOL, make_footprint(), store) is None  # 4 peers
+    seed(store, [3.0], g, owner="dave", prefix="d")
+    note = g.label("u", OWNER, TOOL, make_footprint(), store)
+    assert note is not None
+    assert note["requested_energy"]["peers"] == 5
+    assert note["co2e"]["peers"] == 5
+
+
+def test_heavy_owner_counts_once_per_cap_in_a_grade() -> None:
+    """One owner's many tasks weigh as much as `max_peers_per_owner` tasks.
+
+    Four owners with a low value each and one with twenty high values: with
+    a cap of one, the task ranks in the middle of five peers, not near the
+    bottom of twenty-four.
+    """
+    store, g = make_store(), grader(min_owners=1, max_peers_per_owner=1)
+    seed(store, [1.0, 1.0, 1.0, 1.0], g)
+    seed(store, [9.0] * 20, g, owner="bob", prefix="b")
+    note = g.label("t", OWNER, TOOL, make_footprint(energy_kwh=4.0), store)
+    assert note is not None  # 2 kWh before PUE
+    assert note["requested_energy"]["peers"] == 5
+    assert note["requested_energy"]["grade"] == "F"  # percentile 0.8, not B
+
+
+def test_cap_applies_to_peers_kept_before() -> None:
+    """Peers kept by an earlier version are capped too when read."""
+    store, g = make_store(), grader(min_owners=1, max_peers_per_owner=1)
+    store.set(
+        store.key_for("class", class_id(TOOL) or ""),
+        [[1.0, 1.0, "0000000a"]] * 10
+        + [[2.0, 2.0, "0000000b"], [2.0, 2.0, "0000000c"], [2.0, 2.0, "0000000d"]],
+    )
+    assert g.label("t", OWNER, TOOL, make_footprint(), store) is None  # 4 peers
+    assert len([p for p in stored_peers(store) if p[2] == "0000000a"]) == 1

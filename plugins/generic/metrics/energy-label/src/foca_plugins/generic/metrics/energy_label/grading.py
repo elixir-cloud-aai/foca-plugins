@@ -24,16 +24,21 @@ them (mid-rank for ties) is cut into seven equal bands, A (lowest) to G
 tasks of other owners than the task's own owner, of at least `min_owners`
 owners: the owner's own tasks are no peers, so that nobody makes up the
 peers with tasks of their own to learn about a few other users' tasks.
-The earlier tasks are the last `window` tasks of the class,
-kept in the plugin store as their two values and a short tag of their
-owner (part of a hash, cf. :py:meth:`foca.plugins.Store.key_for`: keyed
-only if the operator sets the store's `key_secret`, otherwise a plain hash
-that anyone who reads the store can match against guessed owners), without
-task identifiers. The note of a task holds its own values, its grades and
-the number of peers: no percentiles, band edges or other values that
-reveal single peers. Grades still tell how a task ranks among other
-users' tasks, so a user who varies the requests of many tasks can learn
-about the spread of other users' values over the bands.
+Each owner counts with at most `max_peers_per_owner` tasks, their newest:
+a task of an owner who has as many peers already replaces that owner's
+oldest one, so that one busy owner neither outweighs the others in a grade
+nor pushes their tasks out of the window, and `min_peers` and `min_owners`
+count only these capped peers. The earlier tasks are the last `window`
+tasks of the class, kept in the plugin store as their two values and a
+short tag of their owner (part of a hash, cf.
+:py:meth:`foca.plugins.Store.key_for`: keyed only if the operator sets the
+store's `key_secret`, otherwise a plain hash that anyone who reads the
+store can match against guessed owners), without task identifiers. The
+note of a task holds its own values, its grades and the number of peers:
+no percentiles, band edges or other values that reveal single peers.
+Grades still tell how a task ranks among other users' tasks, so a user who
+varies the requests of many tasks can learn about the spread of other
+users' values over the bands.
 
 Measured usage isn't graded: it is reported by the task, not verified, and
 must not be compared between users. The basis of the grades is always
@@ -115,6 +120,10 @@ class GradingConfig(BaseModel):
             a grade).
         window: Earlier tasks of a class that are kept, the most recent
             ones; at least `min_peers`.
+        max_peers_per_owner: Most earlier tasks of one owner that a class
+            keeps and a value is graded against, their newest; at most
+            `window`. The default, 4, makes 20 peers come from at least 5
+            owners, each at most a fifth of them.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -122,6 +131,7 @@ class GradingConfig(BaseModel):
     min_peers: int = Field(default=20, ge=5, le=1000)
     min_owners: int = Field(default=5, ge=1, le=1000)
     window: int = Field(default=100, ge=5, le=1000)
+    max_peers_per_owner: int = Field(default=4, ge=1, le=1000)
 
     @model_validator(mode="after")
     def _window_holds_peers(self) -> "GradingConfig":
@@ -131,13 +141,16 @@ class GradingConfig(BaseModel):
             The settings.
 
         Raises:
-            ValueError: The window is smaller than `min_peers`, or
-                `min_owners` is larger than `min_peers`.
+            ValueError: The window is smaller than `min_peers` or than
+                `max_peers_per_owner`, or `min_owners` is larger than
+                `min_peers`.
         """
         if self.window < self.min_peers:
             raise ValueError("window must be at least min_peers")
         if self.min_owners > self.min_peers:
             raise ValueError("min_owners must be at most min_peers")
+        if self.max_peers_per_owner > self.window:
+            raise ValueError("max_peers_per_owner must be at most window")
         return self
 
 
@@ -334,6 +347,27 @@ def _peers(value: Any) -> list[list[Any]]:
     return peers
 
 
+def _capped(peers: list[list[Any]], cap: int) -> list[list[Any]]:
+    """Keep the newest `cap` peers of each owner.
+
+    Args:
+        peers: Peers, oldest first, as `[energy, co2e, owner tag]` items.
+        cap: Most peers per owner tag (tasks without owner count as one).
+
+    Returns:
+        The peers kept, in their order.
+    """
+    counts: dict[str | None, int] = {}
+    kept: list[list[Any]] = []
+    for peer in reversed(peers):
+        count = counts.get(peer[2], 0)
+        if count < cap:
+            counts[peer[2]] = count + 1
+            kept.append(peer)
+    kept.reverse()
+    return kept
+
+
 class EnergyGrader:
     """Grade tasks and keep them as peers of later tasks.
 
@@ -411,6 +445,18 @@ class EnergyGrader:
             return None
         return {"basis": BASIS, "class": name, "scale": SCALE, **grades}
 
+    def _window(self, peers: list[list[Any]]) -> list[list[Any]]:
+        """Get the peers that count: capped per owner, then the newest.
+
+        Args:
+            peers: Peers, oldest first.
+
+        Returns:
+            At most `max_peers_per_owner` peers per owner, of them the last
+            `window`.
+        """
+        return _capped(peers, self.config.max_peers_per_owner)[-self.config.window :]
+
     def _keep_peers(self, store: Store, key: str, peers: list[list[Any]]) -> None:
         """Store the peers of a class, the newest half if they don't fit.
 
@@ -469,8 +515,9 @@ class EnergyGrader:
             if isinstance(kept, Mapping) and "note" in kept:
                 note = kept["note"]
                 return dict(note) if isinstance(note, Mapping) else None
-            # newest first, also if `window` was lowered since they were kept
-            peers = _peers(store.get(class_key))[-self.config.window :]
+            # capped per owner, then the newest, also if the settings were
+            # lowered since they were kept
+            peers = self._window(_peers(store.get(class_key)))
         except StoreError as exc:
             logger.warning("Energy label: plugin store failed: %s", exc)
             return None
@@ -485,7 +532,7 @@ class EnergyGrader:
             return note  # no peer: tasks without owner aren't graded against
         peers.append([*values, own])
         try:
-            self._keep_peers(store, class_key, peers[-self.config.window :])
+            self._keep_peers(store, class_key, self._window(peers))
         except (StoreError, ValueError) as exc:
             logger.warning("Energy label: task not stored as a peer: %s", exc)
         return note

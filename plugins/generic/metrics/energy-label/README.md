@@ -22,7 +22,7 @@ notes. Opt-in, experimental.
 | Phases | `request` (does nothing), plus the gateway hook `on_task_finished` |
 | Maturity | experimental |
 | Data transfers | none |
-| Data stored | plugin store: per class (tool), the requested energy and CO2e of its last `window` tasks, each with a short tag of a hash of its owner (keyed only with the store's `key_secret`), without task identifiers; per task, its note for a day, under a key derived from the task identifier |
+| Data stored | plugin store: per class (tool), the requested energy and CO2e of its last `window` tasks, at most `max_peers_per_owner` per owner, each with a short tag of a hash of its owner (keyed only with the store's `key_secret`), without task identifiers; per task, its note for a day, under a key derived from the task identifier |
 | FOCA | 0.24 (`>=0.24.0,<0.25`) |
 
 Gateways know what tasks request, not what they use, so the grades compare
@@ -55,12 +55,17 @@ plugin docs](https://github.com/elixir-cloud-aai/proTES/blob/dev/docs/plugins.md
    earlier tasks of the class: the task's percentile among them (ties
    count half) is cut into seven equal bands, A (lowest values) to G
    (highest). The task's own owner's earlier tasks (the event's
-   `user_id`) are no peers, nor are tasks without owner. A value is
-   graded only against at least `min_peers` earlier tasks of at least
-   `min_owners` other owners, newest first, at the precision kept for
-   peers (4 significant digits); the CO2e counts only peers that have one.
+   `user_id`) are no peers, nor are tasks without owner. Each owner
+   counts with at most `max_peers_per_owner` tasks, their newest. A value
+   is graded only against at least `min_peers` such earlier tasks of at
+   least `min_owners` other owners, newest first, at the precision kept
+   for peers (4 significant digits); the CO2e counts only peers that have
+   one.
 4. Keeps the task's values as a peer of later tasks (only if it has an
-   owner), and its note for a day, so that a task delivered again (proTES delivers at least once,
+   owner): if its owner has `max_peers_per_owner` peers in the class
+   already, the task replaces that owner's oldest one, so that one owner's
+   many tasks never push other owners' tasks out of the window. It keeps
+   the task's note for a day, so that a task delivered again (proTES delivers at least once,
    within minutes) gets the same note and isn't counted twice.
 5. Answers with the **note**, or `None` if no value was graded:
 
@@ -87,13 +92,25 @@ no percentiles, band edges or other values that may reveal a single
 peer's value (quantiles of few peers often equal one), and no owners or
 identifiers. The owner's own tasks are no peers, so that a user can't make
 up the peers with tasks of their own and grade against a few other users'
-tasks. Grades still tell the owner in which seventh of other users' tasks
-their task ranks: a user who varies the requests of many tasks can learn
-about the spread of other users' values over the bands of a class, never
-less than `min_peers` tasks of `min_owners` owners; lowering `min_owners`
-weakens this. Measured usage (reported by the tasks themselves) isn't
+tasks. Each owner counts with at most `max_peers_per_owner` tasks, so that
+one busy owner neither decides a grade nor keeps the tasks of others out
+of the window, and the number of peers in the note counts these capped
+peers only: it doesn't tell how many tasks one owner ran. With the
+defaults, a grade rests on at least 20 tasks of at least 5 other owners,
+none of them more than a fifth of the peers. Grades still tell the owner
+in which seventh of other users' tasks their task ranks: a user who
+varies the requests of many tasks can learn about the spread of other
+users' values over the bands of a class, never less than `min_peers`
+tasks of `min_owners` owners; lowering `min_owners`, or raising
+`max_peers_per_owner` above `min_peers / min_owners`, weakens this. Measured usage (reported by the tasks themselves) isn't
 graded: it isn't verified and must not be compared between users. The
 basis of the grades is always named.
+
+Recommended protections, kept by the defaults: the plugin is opt-in (it
+grades only on gateways that list it), and each grade needs at least 5
+other owners (`min_owners`). On a gateway that several users share, the
+store's key secret is a requirement, not an option: don't enable the
+plugin on such a gateway without it.
 
 The owner tags in the store are 8 hexadecimal digits of a hash of the
 owner (`Store.key_for`). Set the store's key secret
@@ -144,6 +161,7 @@ plugins:
         min_peers: 20
         min_owners: 5
         window: 100
+        max_peers_per_owner: 4
 ```
 
 The plugin needs no pipeline step: gateways call the hook of every plugin
@@ -153,6 +171,7 @@ of `plugins.available` that defines it.
 | --- | --- | --- | --- |
 | `min_peers` | integer, 5 to 1000 | `20` | Fewest earlier tasks of a class that a value is graded against; at least 5, the minimum of proTES' anonymous aggregates (`min_aggregate_tasks`); keep it at least that minimum of the gateway |
 | `min_owners` | integer, 1 to `min_peers` | `5` | Fewest owners of those tasks other than the task's own owner; lower values let users learn more about other users' tasks |
+| `max_peers_per_owner` | integer, 1 to `window` | `4` | Most earlier tasks of one owner that a class keeps and that count for a grade and for `min_peers`, their newest; a task of an owner at the cap replaces their oldest peer. Keep it at most `min_peers / min_owners` (the default makes 20 peers come from at least 5 owners); higher values let one owner weigh more in other users' grades |
 | `window` | integer, 5 to 1000, at least `min_peers` | `100` | Earlier tasks of a class that are kept as peers, the most recent ones; with the store's default `max_entry_size` (4096 bytes), at most about 120 fit, more are cut to the newest half |
 
 The plugin has no parameters. The peers of a class expire after the

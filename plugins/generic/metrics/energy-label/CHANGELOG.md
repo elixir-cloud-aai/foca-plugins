@@ -13,3 +13,6 @@ and pull request numbers (see "Releasing" in the docs).
 - Add the plugin `generic.metrics.energy-label`: grades the requested
   energy and the CO2e of each finished task against earlier tasks of the
   same tool, A (lowest) to G (highest), for its owner (#176, #178).
+  Each owner counts with at most `max_peers_per_owner` tasks (default 4)
+  in the peers of a class, so that one owner can't dominate other users'
+  grades or push their tasks out of the window (#176, #178).

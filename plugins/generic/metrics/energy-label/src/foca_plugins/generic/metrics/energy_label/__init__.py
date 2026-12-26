@@ -45,6 +45,9 @@ class EnergyLabelConfig(GradingConfig):
             owner (at least 1, at most `min_peers`).
         window: Earlier tasks of a class that are kept, the most recent
             ones (at least `min_peers`).
+        max_peers_per_owner: Most earlier tasks of one owner that a class
+            keeps and a value is graded against, their newest (at least 1,
+            at most `window`).
     """
 
 
@@ -74,7 +77,8 @@ class EnergyLabel(Plugin[EnergyLabelConfig, EnergyLabelParams]):
     )
     data_stored = (
         "Per class (tool and version): the requested energy and CO2e of its"
-        " last 'window' finished tasks, each with a short tag of a hash of its"
+        " last 'window' finished tasks, at most 'max_peers_per_owner' per"
+        " owner, each with a short tag of a hash of its"
         " owner (keyed only with the store's key secret), without task"
         " identifiers; for up to the store's"
         " 'max_ttl' after the class's last task",
