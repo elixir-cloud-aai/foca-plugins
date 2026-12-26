@@ -1277,8 +1277,8 @@ wheels = [
 
 [[package]]
 name = "foca"
-version = "0.24.0"
-source = { git = "https://github.com/elixir-cloud-aai/foca?branch=dev#ed1c579ec3ff90628c693fdd48cd46a4060e2f1a" }
+version = "0.25.1.dev1+ge8cc6ae11"
+source = { git = "https://github.com/elixir-cloud-aai/foca?branch=dev#e8cc6ae11acf61e66d71211af90d99d3a2800dd1" }
 dependencies = [
     { name = "addict" },
     { name = "celery" },
