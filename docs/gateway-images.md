@@ -32,15 +32,8 @@ train](installing.md#release-trains-the-meta-distribution).
 
 For example, the image of proTES 0.10.0 has `generic.routing.random`, which
 its default pipeline uses, and `tes.routing.distance`, which you must enable;
-it doesn't have `tes.data.crypt4gh`. To list the plugins of any image (FOCA's
-own, `foca.*`, are always there and aren't listed):
-
-```bash
-docker run --rm --entrypoint python "$BASE_IMAGE" -c '
-from importlib.metadata import entry_points
-for plugin in entry_points(group="foca.plugins"):
-    print(plugin.name, plugin.dist.name, plugin.dist.version)'
-```
+it doesn't have `tes.data.crypt4gh`. [Step 1](#1-pin-the-base-image) shows
+how to list the plugins of an image.
 
 ## Before you start
 
@@ -56,9 +49,14 @@ directory in version control:
 
 ```bash
 git clone --depth 1 --branch v0.10.0 https://github.com/elixir-cloud-aai/proTES.git
+git -C proTES rev-parse HEAD  # must print ac2a5a106fbb713e007332faecd9339aa0a6fb4e
 cp -r proTES/examples/plugin-image gateway-image
 cd gateway-image
 ```
+
+The scripts and the `Dockerfile` run with your rights, so check that the
+commit is the one of the release (for other releases, the release page on
+GitHub shows it), and review the files before you use them.
 
 Run all further commands in this directory, in the same shell. They use
 these variables; replace the registry with yours:
@@ -92,6 +90,16 @@ Check that the app's release workflow built and signed it:
 cosign verify "$BASE_IMAGE" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-identity https://github.com/elixir-cloud-aai/protes/.github/workflows/release.yml@refs/tags/v0.10.0
+```
+
+Only then run it, for example, to list its plugins (FOCA's own, `foca.*`, are
+always there and aren't listed):
+
+```bash
+docker run --rm --entrypoint python "$BASE_IMAGE" -c '
+from importlib.metadata import entry_points
+for plugin in entry_points(group="foca.plugins"):
+    print(plugin.name, plugin.dist.name, plugin.dist.version)'
 ```
 
 ## 2. Pin the plugins
@@ -145,23 +153,30 @@ pin it by digest in the plugin's configuration (see the plugin's README).
 
 ## 4. Build and push
 
+Create a builder, once (Docker's default builder may not support SBOM and
+provenance):
+
+```bash
+docker buildx create --name gateway-image --driver docker-container
+```
+
 Build the image with an SBOM and build provenance, and push it by digest,
 without a tag, so that nobody deploys it by its version before it is scanned:
 
 ```bash
-docker buildx create --name gateway-image --driver docker-container
+rm -f metadata.json  # of an earlier build
 docker buildx build --builder gateway-image \
   --build-arg PROTES_IMAGE="$BASE_IMAGE" \
   --sbom=true --provenance=mode=max \
   --output "type=image,name=$IMAGE,push-by-digest=true,name-canonical=true,push=true" \
-  --metadata-file metadata.json .
-export DIGEST="$(jq -r '."containerimage.digest"' metadata.json)"
+  --metadata-file metadata.json . \
+  && export DIGEST="$(jq -r '."containerimage.digest"' metadata.json)" \
+  || unset DIGEST
 ```
 
 The build installs only the wheels in `wheels/`, never from a package index,
 and fails if the hash of a wheel differs from `plugins.txt` or a dependency
-is missing. Create the builder only once; the default builder
-of Docker may not support SBOM and provenance.
+is missing. Then `DIGEST` isn't set: fix the build before you go on.
 
 If a plugin needs a data file (for example, the GeoIP database of
 `tes.routing.distance`), put the file into the directory, let it into the
