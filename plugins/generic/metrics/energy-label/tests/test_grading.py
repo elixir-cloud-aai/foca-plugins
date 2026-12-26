@@ -329,10 +329,10 @@ def test_label_grades_both_values() -> None:
     assert note is not None
     energy, co2e = note["requested_energy"], note["co2e"]
     assert energy["grade"] == "A"  # 1 kWh before PUE, lowest but one
-    assert energy["peers"] == 14
+    assert energy["peers"] == 10  # 14, rounded down to a multiple of 5
     assert energy["value_kwh"] == pytest.approx(1.0)
     assert co2e["grade"] == "G"  # 1500 g, above all peers
-    assert co2e["peers"] == 14
+    assert co2e["peers"] == 10
     assert co2e["value_g"] == 1500.0
     assert note["scale"].startswith("A (lowest) to G (highest)")
 
@@ -377,7 +377,7 @@ def test_own_tasks_are_no_peers() -> None:
     seed(store, [4.4], g, prefix="more")
     note = g.label("u", OWNER, TOOL, make_footprint(energy_kwh=2.0), store)
     assert note is not None
-    assert note["requested_energy"]["peers"] == 5  # without the 16 own tasks
+    assert note["requested_energy"]["peers"] == 5  # without the own peers
 
 
 def test_label_needs_min_owners() -> None:
@@ -476,7 +476,7 @@ def test_label_keeps_window() -> None:
     seed(store, [100.0] * 6 + [1.0] * 6, g)
     note = g.label("t", OWNER, TOOL, make_footprint(energy_kwh=2.0), store)
     assert note is not None
-    assert note["requested_energy"]["peers"] == 6
+    assert note["requested_energy"]["peers"] == 5  # 6, rounded down
     assert note["requested_energy"]["grade"] == "D"  # ties with all peers
 
 
@@ -670,3 +670,39 @@ def test_cap_applies_to_peers_kept_before() -> None:
     )
     assert g.label("t", OWNER, TOOL, make_footprint(), store) is None  # 4 peers
     assert len([p for p in stored_peers(store) if p[2] == "0000000a"]) == 1
+
+
+def test_full_window_keeps_other_owners_peers() -> None:
+    """An owner at the cap replaces their own oldest peer, also in a full window.
+
+    Capped first, then cut to the window: cut first, the owner's new task
+    would push out another owner's oldest peer.
+    """
+    store, g = make_store(), grader(window=6, max_peers_per_owner=2)
+    seed(store, [1.0, 2.0, 3.0, 4.0], g)
+    seed(store, [10.0, 11.0], g, owner="bob", prefix="b")
+    assert len(stored_peers(store)) == 6  # full
+    seed(store, [12.0], g, owner="bob", prefix="b2")
+    peers = stored_peers(store)
+    bob = owner_tag(store, "bob")
+    assert [p[0] for p in peers if p[2] != bob] == [1.0, 2.0, 3.0, 4.0]
+    assert [p[0] for p in peers if p[2] == bob] == [11.0, 12.0]
+
+
+@pytest.mark.parametrize(("count", "shown"), [(5, 5), (9, 5), (10, 10), (24, 20)])
+def test_peer_count_is_rounded_down(count: int, shown: int) -> None:
+    """The note shows the number of peers rounded down to a multiple of 5.
+
+    So that the count doesn't tell whether a new peer came from a new
+    owner or replaced an owner's oldest one.
+
+    Args:
+        count: Number of peers.
+        shown: Number in the note.
+    """
+    store, g = make_store(), grader(window=50)
+    seed(store, [1.0 + index for index in range(count)], g)
+    note = g.label("t", OWNER, TOOL, make_footprint(), store)
+    assert note is not None
+    assert note["requested_energy"]["peers"] == shown
+    assert note["co2e"]["peers"] == shown
