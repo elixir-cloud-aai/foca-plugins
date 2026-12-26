@@ -268,7 +268,6 @@ def test_loaded_plugin_grades_finished_tasks(host: PluginHost) -> None:
         "scale": note["scale"],
         "requested_energy": {
             "grade": "G",
-            "percentile": 1.0,
             "peers": 5,
             "value_kwh": 5.0,
         },

@@ -4,7 +4,7 @@ Grades each finished task, for its owner, against earlier tasks of the same
 tool: the energy it requested (before PUE and grid) and the CO2e that this
 became where it ran, both from the gateway's allocation-based footprint of
 the task, each as one of seven grades, A (lowest) to G (highest), with the
-task's percentile, the band edges and the number of peers (cf.
+number of peers (cf.
 :py:mod:`foca_plugins.generic.metrics.energy_label.grading`). For gateways
 of any API whose finished tasks (or runs) have a recorded footprint and
 tool; a TES variant with the class rules of TES tasks is planned.
@@ -74,11 +74,12 @@ class EnergyLabel(Plugin[EnergyLabelConfig, EnergyLabelParams]):
     )
     data_stored = (
         "Per class (tool and version): the requested energy and CO2e of its"
-        " last 'window' finished tasks, each with a short tag of a keyed hash"
-        " of its owner, without task identifiers; for up to the store's"
+        " last 'window' finished tasks, each with a short tag of a hash of its"
+        " owner (keyed only with the store's key secret), without task"
+        " identifiers; for up to the store's"
         " 'max_ttl' after the class's last task",
         "Per finished task, by a hash of its identifier: its note (grades,"
-        " percentiles, number of peers, its own values), for a day",
+        " number of peers, its own values), for a day",
     )
 
     # Set by `setup()`, from the admin settings

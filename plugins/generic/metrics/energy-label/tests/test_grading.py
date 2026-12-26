@@ -319,7 +319,6 @@ def test_label_grades_both_values() -> None:
     assert energy["peers"] == 14
     assert energy["value_kwh"] == pytest.approx(1.0)
     assert co2e["grade"] == "G"  # 1500 g, above all peers
-    assert co2e["percentile"] == 1.0
     assert co2e["peers"] == 14
     assert co2e["value_g"] == 1500.0
     assert note["scale"].startswith("A (lowest) to G (highest)")
@@ -343,30 +342,29 @@ def test_label_has_no_peer_values_or_owners(count: int) -> None:
     assert set(note) == {"basis", "class", "scale", "requested_energy", "co2e"}
     assert set(note["requested_energy"]) == {
         "grade",
-        "percentile",
         "peers",
         "value_kwh",
     }
-    assert set(note["co2e"]) == {"grade", "percentile", "peers", "value_g"}
+    assert set(note["co2e"]) == {"grade", "peers", "value_g"}
     text = json.dumps(note)
     assert "seed-" not in text
     assert OWNER not in text
 
 
-def test_own_tasks_dont_count_as_other_owners() -> None:
-    """A user's own earlier tasks don't make up the owners of a grade.
+def test_own_tasks_are_no_peers() -> None:
+    """A user's own earlier tasks don't make up the peers of a grade.
 
-    Otherwise, a user could grade tasks of their own against one other
-    user's task and learn its value.
+    Otherwise, a user could grade tasks of their own against a few other
+    users' tasks and learn their values.
     """
     store, g = make_store(), grader(min_owners=1)
-    seed(store, [0.0, 0.0, 100.0, 100.0], g, owner=OWNER)
+    seed(store, [100.0] * 15, g, owner=OWNER)
+    seed(store, [0.4242, 1.1, 2.2, 3.3], g, prefix="other")
     assert g.label("t", OWNER, TOOL, make_footprint(), store) is None
-    seed(store, [0.4242], g, prefix="victim")
-    note = g.label("u", OWNER, TOOL, make_footprint(), store)
-    assert note is not None  # one other owner, as min_owners allows
-    strict = grader()
-    assert strict.label("v", OWNER, TOOL, make_footprint(), store) is None
+    seed(store, [4.4], g, prefix="more")
+    note = g.label("u", OWNER, TOOL, make_footprint(energy_kwh=2.0), store)
+    assert note is not None
+    assert note["requested_energy"]["peers"] == 5  # without the 16 own tasks
 
 
 def test_label_needs_min_owners() -> None:
@@ -419,7 +417,7 @@ def test_label_is_kept_for_a_task_delivered_again() -> None:
     assert again == first
     later = g.label("u", OWNER, TOOL, make_footprint(), store)
     assert later is not None
-    assert later["requested_energy"]["peers"] == 6
+    assert later["requested_energy"]["peers"] == 5  # not "t" of the same owner
 
 
 def test_label_none_is_kept_for_a_task_delivered_again() -> None:

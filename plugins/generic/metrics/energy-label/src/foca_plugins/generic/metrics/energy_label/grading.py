@@ -21,14 +21,19 @@ Each value is graded against the same value of earlier tasks of the task's
 class (its tool: first identifier and version): the task's percentile among
 them (mid-rank for ties) is cut into seven equal bands, A (lowest) to G
 (highest). A value is graded only against at least `min_peers` earlier
-tasks of at least `min_owners` owners other than the task's own owner, so
-that nobody learns about another user's tasks by grading tasks of their own
-against them. The earlier tasks are the last `window` tasks of the class,
+tasks of other owners than the task's own owner, of at least `min_owners`
+owners: the owner's own tasks are no peers, so that nobody makes up the
+peers with tasks of their own to learn about a few other users' tasks.
+The earlier tasks are the last `window` tasks of the class,
 kept in the plugin store as their two values and a short tag of their
-owner (part of a keyed hash, cf. :py:meth:`foca.plugins.Store.key_for`),
-without task identifiers. The note of a task holds its own values, its
-grades, its percentiles (two decimals) and the number of peers: no band
-edges or other values derived from single peers.
+owner (part of a hash, cf. :py:meth:`foca.plugins.Store.key_for`: keyed
+only if the operator sets the store's `key_secret`, otherwise a plain hash
+that anyone who reads the store can match against guessed owners), without
+task identifiers. The note of a task holds its own values, its grades and
+the number of peers: no percentiles, band edges or other values that
+reveal single peers. Grades still tell how a task ranks among other
+users' tasks, so a user who varies the requests of many tasks can learn
+about the spread of other users' values over the bands.
 
 Measured usage isn't graded: it is reported by the task, not verified, and
 must not be compared between users. The basis of the grades is always
@@ -74,8 +79,9 @@ SIGNIFICANT_DIGITS = 4
 """Significant digits of stored and shown values."""
 
 OWNER_TAG_LENGTH = 8
-"""Hexadecimal digits of the keyed hash of an owner kept with each peer: enough
-to tell owners apart, too few to look one up."""
+"""Hexadecimal digits of the hash of an owner kept with each peer: enough to
+tell owners apart; a short pseudonym, which only the store's `key_secret`
+keeps from being matched against guessed owners."""
 
 OWNER_TAG = re.compile(rf"[0-9a-f]{{{OWNER_TAG_LENGTH}}}")
 """Form of the owner tags of peers."""
@@ -102,9 +108,10 @@ class GradingConfig(BaseModel):
         min_peers: Fewest earlier tasks of a class that a value is graded
             against; at least 5, as the minimum of anonymous aggregates of
             proTES (`min_aggregate_tasks`).
-        min_owners: Fewest owners of those earlier tasks, other than the
-            task's own owner; lower values let users learn more about the
-            tasks of others (1: one other user's tasks may decide a grade).
+        min_owners: Fewest owners of those earlier tasks (the task's own
+            owner's tasks are no peers); lower values let users learn more
+            about the tasks of others (1: one other user's tasks may decide
+            a grade).
         window: Earlier tasks of a class that are kept, the most recent
             ones; at least `min_peers`.
     """
@@ -308,13 +315,13 @@ class EnergyGrader:
 
         Args:
             value: Value of the task.
-            peers: Values of the peers, with their owner tags; the task's own
-                owner's tasks are left out of the owners already.
+            peers: Values of the peers, with their owner tags, without the
+                tasks of the task's own owner.
             unit: Suffix of the value's field (`kwh`, `g`).
 
         Returns:
-            Grade, percentile, number of peers and the value; `None` with
-            fewer than `min_peers` peers or `min_owners` other owners.
+            Grade, number of peers and the value; `None` with fewer than
+            `min_peers` peers or `min_owners` owners.
         """
         owners = {owner for _, owner in peers if owner is not None}
         if len(peers) < self.config.min_peers or len(owners) < self.config.min_owners:
@@ -322,7 +329,6 @@ class EnergyGrader:
         share = percentile(value, [peer for peer, _ in peers])
         return {
             "grade": grade(share),
-            "percentile": round(share, 2),
             "peers": len(peers),
             f"value_{unit}": _round(value),
         }
@@ -346,17 +352,15 @@ class EnergyGrader:
             The note; `None` if no value is graded.
         """
         energy, co2e = values
-        others = [(peer, None if owner == own else owner) for peer, _, owner in peers]
+        # the owner's own earlier tasks are no peers: they would let a user
+        # make up the peers and learn the ranks of a few other users' tasks
+        others = [peer for peer in peers if own is None or peer[2] != own]
         grades: dict[str, Any] = {}
-        graded = self._graded(energy, others, "kwh")
+        graded = self._graded(energy, [(p[0], p[2]) for p in others], "kwh")
         if graded is not None:
             grades["requested_energy"] = graded
         if co2e is not None:
-            emitted = [
-                (peer[1], None if peer[2] == own else peer[2])
-                for peer in peers
-                if peer[1] is not None
-            ]
+            emitted = [(p[1], p[2]) for p in others if p[1] is not None]
             graded = self._graded(co2e, emitted, "g")
             if graded is not None:
                 grades["co2e"] = graded

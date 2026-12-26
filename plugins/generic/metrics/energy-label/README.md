@@ -22,7 +22,7 @@ notes. Opt-in, experimental.
 | Phases | `request` (does nothing), plus the gateway hook `on_task_finished` |
 | Maturity | experimental |
 | Data transfers | none |
-| Data stored | plugin store: per class (tool), the requested energy and CO2e of its last `window` tasks, each with a short tag of a keyed hash of its owner, without task identifiers; per task, its note for a day, under a key derived from the task identifier |
+| Data stored | plugin store: per class (tool), the requested energy and CO2e of its last `window` tasks, each with a short tag of a hash of its owner (keyed only with the store's `key_secret`), without task identifiers; per task, its note for a day, under a key derived from the task identifier |
 | FOCA | 0.24 (`>=0.24.0,<0.25`) |
 
 Gateways know what tasks request, not what they use, so the grades compare
@@ -54,9 +54,10 @@ plugin docs](https://github.com/elixir-cloud-aai/proTES/blob/dev/docs/plugins.md
 3. **Grades** each value against the same value of the last `window`
    earlier tasks of the class: the task's percentile among them (ties
    count half) is cut into seven equal bands, A (lowest values) to G
-   (highest). A value is graded only against at least `min_peers` earlier
-   tasks of at least `min_owners` owners other than the task's own owner
-   (the event's `user_id`); the CO2e counts only peers that have one.
+   (highest). The task's own owner's earlier tasks (the event's
+   `user_id`) are no peers. A value is graded only against at least
+   `min_peers` earlier tasks of at least `min_owners` other owners; the
+   CO2e counts only peers that have one.
 4. Keeps the task's values as a peer of later tasks, and its note for a
    day, so that a task delivered again (proTES delivers at least once,
    within minutes) gets the same note and isn't counted twice.
@@ -69,29 +70,36 @@ plugin docs](https://github.com/elixir-cloud-aai/proTES/blob/dev/docs/plugins.md
   "scale": "A (lowest) to G (highest): seven equal bands of the percentile among earlier tasks of the same class",
   "requested_energy": {
     "grade": "C",
-    "percentile": 0.36,
     "peers": 42,
     "value_kwh": 0.017
   },
   "co2e": {
     "grade": "B",
-    "percentile": 0.25,
     "peers": 40,
     "value_g": 1.4
   }
 }
 ```
 
-The note holds the task's own values, its grades, its percentiles (two
-decimals) and the number of peers: no band edges or other values that may
-equal a single peer's value (quantiles of few peers often do), and no
-owners or identifiers. Grades and percentiles still tell the owner how
-their task ranks among other users' tasks: the owner minimum keeps a user
-from grading tasks of their own against a single other user's task to
-learn its value; lowering `min_owners` weakens that. Measured usage
-(reported by the tasks themselves) isn't graded: it isn't verified and
-must not be compared between users. The basis of the grades is always
-named.
+The note holds the task's own values, its grades and the number of peers:
+no percentiles, band edges or other values that may reveal a single
+peer's value (quantiles of few peers often equal one), and no owners or
+identifiers. The owner's own tasks are no peers, so that a user can't make
+up the peers with tasks of their own and grade against a few other users'
+tasks. Grades still tell the owner in which seventh of other users' tasks
+their task ranks: a user who varies the requests of many tasks can learn
+about the spread of other users' values over the bands of a class, never
+less than `min_peers` tasks of `min_owners` owners; lowering `min_owners`
+weakens this. Measured usage (reported by the tasks themselves) isn't
+graded: it isn't verified and must not be compared between users. The
+basis of the grades is always named.
+
+The owner tags in the store are 8 hexadecimal digits of a hash of the
+owner (`Store.key_for`). Set the store's key secret
+(`plugins.defaults.store.key_secret`): without it, the hash is plain, and
+anyone who can read the store (for example, the database or a backup) can
+match tags against guessed owners and learn which tools they ran, with
+the requested energy of each run.
 
 In a request pipeline (`request` phase), the plugin leaves requests as they
 are and records nothing: FOCA needs a hook of a pipeline phase, and the
@@ -110,7 +118,7 @@ and each class up to `max_entry_size` bytes. Users who run many tasks of
 distinct tools can fill the plugin's namespace (`max_namespace_size`,
 16 MiB by default); notes and new peers are then not kept, and grades go
 stale until entries expire. Size the namespace for the expected tasks per
-day and classes, e.g., with
+day and classes, for example, with
 `plugins.available."generic.metrics.energy-label".store.max_namespace_size`.
 
 Limits of the classes: tasks of one tool may need very different resources
