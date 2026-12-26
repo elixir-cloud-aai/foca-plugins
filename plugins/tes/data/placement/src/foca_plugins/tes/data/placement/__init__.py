@@ -16,7 +16,9 @@ keeps its logical URLs, as `forward` changes only the copy for the backend.
 By default, every URL in the work dir or at a Node is mapped into the
 caller's own directory at the Node (`owner_segment()`), tasks without an
 owner that use them are refused (403), and other spellings of URLs at a
-storage host are refused (400); `shared_work_dir` keeps one shared layout.
+storage host are refused (400). With `owner_qualified_urls`, URLs may name
+the caller's own directory, which then isn't mapped into it again;
+`shared_work_dir` keeps one shared layout.
 
 The TES variant of the API-independent part in `index.py` (settings,
 mapping, index, abstract plugin). Part of federated data placement
