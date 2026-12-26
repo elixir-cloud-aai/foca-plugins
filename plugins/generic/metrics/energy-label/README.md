@@ -6,8 +6,11 @@ tool, like an energy label: the energy that it requested (before PUE and
 grid) and the CO2e that this became where it ran, both from the gateway's
 allocation-based footprint of the task, each as one of seven grades, A
 (lowest) to G (highest). Works on the gateway's hook for finished tasks
-(`on_task_finished` of proTES), whose answer the gateway keeps in the
-task's usage record; opt-in, experimental.
+(`on_task_finished` of proTES); proTES is to keep the answer in the task's
+usage record and pass the task's tool from the release with
+[proTES#639](https://github.com/elixir-cloud-aai/proTES/issues/639) on
+(not released yet): with earlier proTES versions, the plugin gives no
+notes. Opt-in, experimental.
 <!-- --8<-- [end:summary] -->
 
 | | |
@@ -19,7 +22,7 @@ task's usage record; opt-in, experimental.
 | Phases | `request` (does nothing), plus the gateway hook `on_task_finished` |
 | Maturity | experimental |
 | Data transfers | none |
-| Data stored | plugin store: per class (tool), the requested energy and CO2e of its last `window` tasks, without owners or task identifiers; per task, its note for a day, under a key derived from the task identifier |
+| Data stored | plugin store: per class (tool), the requested energy and CO2e of its last `window` tasks, each with a short tag of a keyed hash of its owner, without task identifiers; per task, its note for a day, under a key derived from the task identifier |
 | FOCA | 0.24 (`>=0.24.0,<0.25`) |
 
 Gateways know what tasks request, not what they use, so the grades compare
@@ -32,11 +35,13 @@ source.
 
 `on_task_finished(event, store)` (a hook of the gateway, not of FOCA's
 pipelines; proTES calls it once the final state and the usage record of a
-task are stored):
+task are stored, see "Finished tasks" in [proTES'
+plugin docs](https://github.com/elixir-cloud-aai/proTES/blob/dev/docs/plugins.md#finished-tasks)):
 
 1. Gets the **class** of the task from the event's `tool`: its first
-   identifier (proTES lists a bio.tools or RRID identifier from the task's
-   tags first, then the image repository) and, with `@`, its version.
+   identifier (proTES' usage records list a bio.tools or RRID identifier
+   from the task's tags first, then the image repository) and, with `@`,
+   its version.
    Without a tool or identifier, the task gets no note.
 2. Gets two **values** from the event's `footprint`, only if it is an
    allocation-based estimate (`estimate: allocation-based`):
@@ -49,8 +54,9 @@ task are stored):
 3. **Grades** each value against the same value of the last `window`
    earlier tasks of the class: the task's percentile among them (ties
    count half) is cut into seven equal bands, A (lowest values) to G
-   (highest). A value with fewer than `min_peers` earlier tasks isn't
-   graded; the CO2e counts only peers that have one.
+   (highest). A value is graded only against at least `min_peers` earlier
+   tasks of at least `min_owners` owners other than the task's own owner
+   (the event's `user_id`); the CO2e counts only peers that have one.
 4. Keeps the task's values as a peer of later tasks, and its note for a
    day, so that a task delivered again (proTES delivers at least once,
    within minutes) gets the same note and isn't counted twice.
@@ -65,24 +71,27 @@ task are stored):
     "grade": "C",
     "percentile": 0.36,
     "peers": 42,
-    "band_edges_kwh": [0.011, 0.014, 0.019, 0.022, 0.03, 0.041],
     "value_kwh": 0.017
   },
   "co2e": {
     "grade": "B",
     "percentile": 0.25,
     "peers": 40,
-    "band_edges_g": [0.9, 1.6, 2.4, 3.1, 4.6, 7.2],
     "value_g": 1.4
   }
 }
 ```
 
-The note holds aggregates over at least `min_peers` tasks (percentile,
-band edges, number of peers) and the task's own values, never another
-task's value, owner or identifier. Measured usage (reported by the tasks
-themselves) isn't graded: it isn't verified and must not be compared
-between users. The basis of the grades is always named.
+The note holds the task's own values, its grades, its percentiles (two
+decimals) and the number of peers: no band edges or other values that may
+equal a single peer's value (quantiles of few peers often do), and no
+owners or identifiers. Grades and percentiles still tell the owner how
+their task ranks among other users' tasks: the owner minimum keeps a user
+from grading tasks of their own against a single other user's task to
+learn its value; lowering `min_owners` weakens that. Measured usage
+(reported by the tasks themselves) isn't graded: it isn't verified and
+must not be compared between users. The basis of the grades is always
+named.
 
 In a request pipeline (`request` phase), the plugin leaves requests as they
 are and records nothing: FOCA needs a hook of a pipeline phase, and the
@@ -92,9 +101,17 @@ Errors of the plugin store are logged without data of the task: a store
 that fails gives no note; a full store, or one whose entries are too small
 for the note, still gives the note, which is then not kept. Peers that
 don't fit into one entry of the store (`max_entry_size`, 4096 bytes by
-default, about 150 peers) are cut to the newest half. Two tasks of a class
+default, about 120 peers) are cut to the newest half. Two tasks of a class
 that finish at the same moment may lose one of their values as a peer:
 peers are approximate.
+
+Store size: each graded task keeps a note of about 400 bytes for a day,
+and each class up to `max_entry_size` bytes. Users who run many tasks of
+distinct tools can fill the plugin's namespace (`max_namespace_size`,
+16 MiB by default); notes and new peers are then not kept, and grades go
+stale until entries expire. Size the namespace for the expected tasks per
+day and classes, e.g., with
+`plugins.available."generic.metrics.energy-label".store.max_namespace_size`.
 
 Limits of the classes: tasks of one tool may need very different resources
 for different inputs, and the grades don't know the inputs. Engines that
@@ -110,6 +127,7 @@ plugins:
       distribution: foca-plugin-generic-metrics-energy-label
       config:
         min_peers: 20
+        min_owners: 5
         window: 100
 ```
 
@@ -119,19 +137,24 @@ of `plugins.available` that defines it.
 | Setting | Type | Default | Description |
 | --- | --- | --- | --- |
 | `min_peers` | integer, 5 to 1000 | `20` | Fewest earlier tasks of a class that a value is graded against; at least 5, the minimum of proTES' anonymous aggregates (`min_aggregate_tasks`); keep it at least that minimum of the gateway |
-| `window` | integer, 5 to 1000, at least `min_peers` | `100` | Earlier tasks of a class that are kept as peers, the most recent ones |
+| `min_owners` | integer, 1 to `min_peers` | `5` | Fewest owners of those tasks other than the task's own owner; lower values let users learn more about other users' tasks |
+| `window` | integer, 5 to 1000, at least `min_peers` | `100` | Earlier tasks of a class that are kept as peers, the most recent ones; with the store's default `max_entry_size` (4096 bytes), at most about 120 fit, more are cut to the newest half |
 
 The plugin has no parameters. The peers of a class expire after the
 store's `max_ttl` (30 days by default) without new tasks of the class.
 
 ## Gateway contract
 
-The event needs `task_id` (string), `tool` (mapping with `identifiers`, a
+The event needs `task_id` (string), `user_id` (string, the owner; tasks
+without one count for no owner), `tool` (mapping with `identifiers`, a
 sequence of strings, and `version`, a string or null) and `footprint`
 (mapping with `estimate`, `energy_kwh`, `g_co2e` and `parameters.pue`), as
-proTES' usage records hold them. Events without one of them get no note.
-The gateway keeps the answer with the task's usage record, for the task's
-owner only (proTES: elixir-cloud-aai/proTES#639).
+proTES' usage records hold them. Events without task identifier, tool or
+footprint get no note. The gateway is to keep the answer with the task's
+usage record, for the task's owner only: proTES' events have `tool`, and
+proTES keeps the answers of `on_task_finished`, only from the release with
+[proTES#639](https://github.com/elixir-cloud-aai/proTES/issues/639) on
+(not released yet).
 
 ## Installation
 
