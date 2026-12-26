@@ -56,8 +56,10 @@ the WES run requests that they need; they join a later train.
 `tes.cache.tasks` (an owner-scoped job cache for TES gateways,
 experimental) and `tes.metrics.usage` (measures the CPU time, peak
 memory and block I/O of TES executors from inside their containers,
-opt-in, experimental) are not released yet either. The latest release train is
-`foca-plugins` 0.6.0.
+opt-in, experimental) and `generic.metrics.energy-label` (grades the
+requested energy and CO2e of each finished task against earlier tasks of
+the same tool, for its owner, experimental) are not released yet either.
+The latest release train is `foca-plugins` 0.6.0.
 <!-- --8<-- [end:status] -->
 
 **Read the [documentation][docs]** for installing plugins, writing them,
