@@ -47,6 +47,7 @@ values as a peer (the store has no atomic append): peers are approximate.
 """
 
 from collections.abc import Mapping, Sequence
+import json
 import logging
 import math
 import re
@@ -151,7 +152,10 @@ def _number(value: Any) -> float | None:
     """
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
-    number = float(value)
+    try:
+        number = float(value)
+    except OverflowError:  # integers beyond floats
+        return None
     return number if math.isfinite(number) and number >= 0 else None
 
 
@@ -167,6 +171,51 @@ def _round(value: float) -> float:
     return float(f"{value:.{SIGNIFICANT_DIGITS}g}")
 
 
+def _class_parts(tool: Any) -> tuple[str, str | None] | None:
+    """Get the first identifier and the version of a tool.
+
+    Args:
+        tool: Tool of the task (cf. :py:func:`peer_class`).
+
+    Returns:
+        Identifier and version (`None` if empty); `None` without valid
+        identifier, with an invalid version, or if the class would be longer
+        than `MAX_CLASS_LENGTH`.
+    """
+    if not isinstance(tool, Mapping):
+        return None
+    identifiers = tool.get("identifiers")
+    if isinstance(identifiers, str | bytes) or not isinstance(identifiers, Sequence):
+        return None
+    first = identifiers[0] if identifiers else None
+    version = tool.get("version")
+    if not isinstance(first, str) or not first:
+        return None
+    if version is not None and not isinstance(version, str):
+        return None
+    if len(first) + len(version or "") + 1 > MAX_CLASS_LENGTH:
+        return None
+    return first, version or None
+
+
+def class_id(tool: Any) -> str | None:
+    """Get the identity of a task's class, as the store keys it.
+
+    Unlike the class's name (:py:func:`peer_class`), it can't be the same
+    for two different pairs of identifier and version (identifiers may
+    hold `@`, e.g., image digests).
+
+    Args:
+        tool: Tool of the task (cf. :py:func:`peer_class`).
+
+    Returns:
+        Identifier and version as a JSON array; `None` as for
+        :py:func:`peer_class`.
+    """
+    parts = _class_parts(tool)
+    return None if parts is None else json.dumps(list(parts))
+
+
 def peer_class(tool: Any) -> str | None:
     """Get the class of a task from its tool.
 
@@ -180,19 +229,11 @@ def peer_class(tool: Any) -> str | None:
         `None` without valid identifier or with an invalid version, or if
         the class would be longer than `MAX_CLASS_LENGTH`.
     """
-    if not isinstance(tool, Mapping):
+    parts = _class_parts(tool)
+    if parts is None:
         return None
-    identifiers = tool.get("identifiers")
-    if isinstance(identifiers, str | bytes) or not isinstance(identifiers, Sequence):
-        return None
-    first = identifiers[0] if identifiers else None
-    version = tool.get("version")
-    if not isinstance(first, str) or not first:
-        return None
-    if version is not None and not isinstance(version, str):
-        return None
-    name = first if not version else f"{first}@{version}"
-    return name if len(name) <= MAX_CLASS_LENGTH else None
+    first, version = parts
+    return first if version is None else f"{first}@{version}"
 
 
 def task_values(footprint: Any) -> tuple[float, float | None] | None:
@@ -316,7 +357,7 @@ class EnergyGrader:
         Args:
             value: Value of the task.
             peers: Values of the peers, with their owner tags, without the
-                tasks of the task's own owner.
+                tasks of the task's own owner and tasks without owner.
             unit: Suffix of the value's field (`kwh`, `g`).
 
         Returns:
@@ -353,8 +394,10 @@ class EnergyGrader:
         """
         energy, co2e = values
         # the owner's own earlier tasks are no peers: they would let a user
-        # make up the peers and learn the ranks of a few other users' tasks
-        others = [peer for peer in peers if own is None or peer[2] != own]
+        # make up the peers and learn the ranks of a few other users' tasks;
+        # nor are tasks without owner, which nobody could be kept from
+        # making up the peers with
+        others = [peer for peer in peers if peer[2] is not None and peer[2] != own]
         grades: dict[str, Any] = {}
         graded = self._graded(energy, [(p[0], p[2]) for p in others], "kwh")
         if graded is not None:
@@ -402,7 +445,7 @@ class EnergyGrader:
         Args:
             task_id: Identifier of the task.
             owner: Owner of the task (e.g., its subject identifier), if
-                known; tasks without owner count for no owner.
+                known; tasks without owner are graded but kept as no peer.
             tool: Tool of the task (cf. :py:func:`peer_class`).
             footprint: Footprint of the task (cf. :py:func:`task_values`).
             store: Plugin store.
@@ -411,30 +454,36 @@ class EnergyGrader:
             The note, as for the first delivery of the task; `None` without
             class or values, or if no value has enough peers and owners.
         """
-        name = peer_class(tool)
-        values = task_values(footprint)
-        if name is None or values is None:
+        name, identity = peer_class(tool), class_id(tool)
+        measured = task_values(footprint)
+        if name is None or identity is None or measured is None:
             return None
+        # ranked at the precision kept for peers, so that ties stay ties
+        energy, co2e = measured
+        values = (_round(energy), None if co2e is None else _round(co2e))
         task_key = store.key_for(TASK_KEY, task_id)
-        class_key = store.key_for(CLASS_KEY, name)
+        class_key = store.key_for(CLASS_KEY, identity)
         own = owner_tag(store, owner)
         try:
             kept = store.get(task_key)
             if isinstance(kept, Mapping) and "note" in kept:
                 note = kept["note"]
                 return dict(note) if isinstance(note, Mapping) else None
-            peers = _peers(store.get(class_key))
+            # newest first, also if `window` was lowered since they were kept
+            peers = _peers(store.get(class_key))[-self.config.window :]
         except StoreError as exc:
             logger.warning("Energy label: plugin store failed: %s", exc)
             return None
         note = self._note(name, values, peers, own)
-        energy, co2e = values
-        peers.append([_round(energy), None if co2e is None else _round(co2e), own])
         # the note first: a task whose note is kept is never counted twice
+
         try:
             store.set(task_key, {"note": note}, ttl=TASK_TTL)
         except (StoreError, ValueError) as exc:
             logger.warning("Energy label: note of the task not stored: %s", exc)
+        if own is None:
+            return note  # no peer: tasks without owner aren't graded against
+        peers.append([*values, own])
         try:
             self._keep_peers(store, class_key, peers[-self.config.window :])
         except (StoreError, ValueError) as exc:

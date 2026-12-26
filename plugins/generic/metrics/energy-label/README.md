@@ -55,11 +55,12 @@ plugin docs](https://github.com/elixir-cloud-aai/proTES/blob/dev/docs/plugins.md
    earlier tasks of the class: the task's percentile among them (ties
    count half) is cut into seven equal bands, A (lowest values) to G
    (highest). The task's own owner's earlier tasks (the event's
-   `user_id`) are no peers. A value is graded only against at least
-   `min_peers` earlier tasks of at least `min_owners` other owners; the
-   CO2e counts only peers that have one.
-4. Keeps the task's values as a peer of later tasks, and its note for a
-   day, so that a task delivered again (proTES delivers at least once,
+   `user_id`) are no peers, nor are tasks without owner. A value is
+   graded only against at least `min_peers` earlier tasks of at least
+   `min_owners` other owners, newest first, at the precision kept for
+   peers (4 significant digits); the CO2e counts only peers that have one.
+4. Keeps the task's values as a peer of later tasks (only if it has an
+   owner), and its note for a day, so that a task delivered again (proTES delivers at least once,
    within minutes) gets the same note and isn't counted twice.
 5. Answers with the **note**, or `None` if no value was graded:
 
@@ -99,7 +100,10 @@ owner (`Store.key_for`). Set the store's key secret
 (`plugins.defaults.store.key_secret`): without it, the hash is plain, and
 anyone who can read the store (for example, the database or a backup) can
 match tags against guessed owners and learn which tools they ran, with
-the requested energy of each run.
+the requested energy of each run. The key secret doesn't hide the values
+themselves: peers and notes hold the exact (rounded) values of tasks, so
+the store, its database and backups need the access control of the usage
+records.
 
 In a request pipeline (`request` phase), the plugin leaves requests as they
 are and records nothing: FOCA needs a hook of a pipeline phase, and the
@@ -109,9 +113,12 @@ Errors of the plugin store are logged without data of the task: a store
 that fails gives no note; a full store, or one whose entries are too small
 for the note, still gives the note, which is then not kept. Peers that
 don't fit into one entry of the store (`max_entry_size`, 4096 bytes by
-default, about 120 peers) are cut to the newest half. Two tasks of a class
-that finish at the same moment may lose one of their values as a peer:
-peers are approximate.
+default, about 120 peers) are cut to the newest half; keep `min_peers`
+well below that. The store has no transactions, so peers are approximate:
+two tasks of a class that finish at the same moment may lose one of their
+values as a peer; a task delivered twice at the same moment, or whose note
+was stored but not its peer (or the other way around), may count twice or
+not at all.
 
 Store size: each graded task keeps a note of about 400 bytes for a day,
 and each class up to `max_entry_size` bytes. Users who run many tasks of
@@ -154,7 +161,7 @@ store's `max_ttl` (30 days by default) without new tasks of the class.
 ## Gateway contract
 
 The event needs `task_id` (string), `user_id` (string, the owner; tasks
-without one count for no owner), `tool` (mapping with `identifiers`, a
+without one are graded but kept as no peer), `tool` (mapping with `identifiers`, a
 sequence of strings, and `version`, a string or null) and `footprint`
 (mapping with `estimate`, `energy_kwh`, `g_co2e` and `parameters.pue`), as
 proTES' usage records hold them. Events without task identifier, tool or

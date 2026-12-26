@@ -20,6 +20,7 @@ from foca_plugins.generic.metrics.energy_label.grading import (
     OWNER_TAG_LENGTH,
     EnergyGrader,
     GradingConfig,
+    class_id,
     grade,
     owner_tag,
     peer_class,
@@ -377,11 +378,22 @@ def test_label_needs_min_owners() -> None:
     assert g.label("u", OWNER, TOOL, make_footprint(), store) is not None
 
 
-def test_tasks_without_owner_count_for_no_owner() -> None:
-    """Peers without owner count as peers, not as owners."""
-    store, g = make_store(), grader()
+def test_tasks_without_owner_are_no_peers() -> None:
+    """Tasks without owner are graded, but kept as no peers.
+
+    Otherwise, they could make up the peers of a grade.
+    """
+    store, g = make_store(), grader(min_owners=1)
+    seed(store, [1.0, 2.0, 3.0, 4.0, 5.0], g)
     for index in range(5):
-        g.label(f"x{index}", None, TOOL, make_footprint(), store)
+        note = g.label(f"x{index}", None, TOOL, make_footprint(), store)
+        assert note is not None
+        assert note["requested_energy"]["peers"] == 5
+    assert len(store.get(store.key_for("class", class_id(TOOL) or ""))) == 5
+    store.set(  # kept by an earlier version
+        store.key_for("class", class_id(TOOL) or ""),
+        [[1.0, 1.0, None]] * 10 + [[2.0, 2.0, "0000000a"]] * 4,
+    )
     assert g.label("t", OWNER, TOOL, make_footprint(), store) is None
     assert owner_tag(store, None) is None
     assert owner_tag(store, "") is None
@@ -415,9 +427,8 @@ def test_label_is_kept_for_a_task_delivered_again() -> None:
     seed(store, [9.0, 9.0, 9.0], g)  # seed-0 to seed-2 again: no new peers
     again = g.label("t", OWNER, TOOL, make_footprint(energy_kwh=100.0), store)
     assert again == first
-    later = g.label("u", OWNER, TOOL, make_footprint(), store)
-    assert later is not None
-    assert later["requested_energy"]["peers"] == 5  # not "t" of the same owner
+    peers = store.get(store.key_for("class", class_id(TOOL) or ""))
+    assert len(peers) == 6  # five seeds and "t" once
 
 
 def test_label_none_is_kept_for_a_task_delivered_again() -> None:
@@ -461,7 +472,7 @@ def test_label_shrinks_peers_that_dont_fit() -> None:
     """Peers that exceed the store's entry size are cut to the newest half."""
     store, g = make_store(max_entry_size=400), grader(window=100)
     seed(store, [1.0 + v / 1000 for v in range(40)], g)
-    peers = store.get(store.key_for("class", peer_class(TOOL) or ""))
+    peers = store.get(store.key_for("class", class_id(TOOL) or ""))
     assert 5 <= len(peers) < 40
     assert len(json.dumps(peers, separators=(",", ":"))) <= 400
 
@@ -503,17 +514,17 @@ def test_label_with_failing_store_answers_nothing(
 def test_label_ignores_invalid_stored_entries() -> None:
     """Stored entries of another form count as absent."""
     store, g = make_store(), grader()
-    store.set(store.key_for("class", peer_class(TOOL) or ""), {"not": "a list"})
+    store.set(store.key_for("class", class_id(TOOL) or ""), {"not": "a list"})
     store.set(store.key_for("task", "t"), "not a mapping")
     assert g.label("t", OWNER, TOOL, make_footprint(), store) is None
-    peers = store.get(store.key_for("class", peer_class(TOOL) or ""))
+    peers = store.get(store.key_for("class", class_id(TOOL) or ""))
     assert peers == [[0.1, 50.0, owner_tag(store, OWNER)]]
     store.set(
-        store.key_for("class", peer_class(TOOL) or ""),
+        store.key_for("class", class_id(TOOL) or ""),
         [[1.0, 2.0], "x", [-1, 2, None], [1.0, None, "ABCDEFGH"], [1.0, "1", None]],
     )
     assert g.label("u", OWNER, TOOL, make_footprint(), store) is None
-    assert store.get(store.key_for("class", peer_class(TOOL) or "")) == [
+    assert store.get(store.key_for("class", class_id(TOOL) or "")) == [
         [0.1, 50.0, owner_tag(store, OWNER)]
     ]
 
@@ -528,7 +539,7 @@ def test_label_without_room_for_one_peer(caplog: pytest.LogCaptureFixture) -> No
     with caplog.at_level(logging.WARNING):
         assert grader().label("t", OWNER, TOOL, make_footprint(), store) is None
     assert "not stored as a peer" in caplog.text
-    assert store.get(store.key_for("class", peer_class(TOOL) or "")) is None
+    assert store.get(store.key_for("class", class_id(TOOL) or "")) is None
 
 
 def test_label_of_a_task_is_kept_for_a_day() -> None:
@@ -543,3 +554,38 @@ def test_label_of_a_task_is_kept_for_a_day() -> None:
     later = g.label("t", OWNER, TOOL, make_footprint(energy_kwh=100.0), store)
     assert later is not None
     assert later["requested_energy"]["grade"] == "G"
+
+
+def test_class_id_tells_apart_what_names_may_not() -> None:
+    """Identifiers with `@` don't share the class of another tool."""
+    one = {"identifiers": ["docker://x@a"], "version": "b"}
+    two = {"identifiers": ["docker://x"], "version": "a@b"}
+    assert peer_class(one) == peer_class(two)
+    assert class_id(one) != class_id(two)
+    assert class_id({"identifiers": [], "version": None}) is None
+
+
+def test_values_are_ranked_at_kept_precision() -> None:
+    """A value equal to a peer's after rounding ties with it."""
+    store, g = make_store(), grader()
+    seed(store, [1.0, 1.0, 1.0, 1.0, 1.0], g)
+    note = g.label("t", OWNER, TOOL, make_footprint(energy_kwh=2.00002), store)
+    assert note is not None
+    assert note["requested_energy"]["grade"] == "D"  # ties count half
+
+
+def test_window_applies_to_peers_kept_before() -> None:
+    """Peers beyond a lowered `window` don't count."""
+    store, g = make_store(), grader(window=10)
+    seed(store, [1.0] * 5, g)
+    seed(store, [2.0] * 15, g, prefix="more")
+    smaller = grader(min_peers=5, window=5)
+    note = smaller.label("t", OWNER, TOOL, make_footprint(), store)
+    assert note is not None
+    assert note["requested_energy"]["peers"] == 5
+
+
+def test_huge_integers_are_no_values() -> None:
+    """Integers beyond floats are invalid, not an error."""
+    assert task_values(make_footprint(g_co2e=10**400)) == (0.1, None)
+    assert task_values(make_footprint(energy_kwh=10**400)) is None
