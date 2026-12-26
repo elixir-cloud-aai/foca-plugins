@@ -179,8 +179,9 @@ plugin that needs an unreleased feature of FOCA requires
 `foca>=<next patch version>.dev0` (for example,
 `foca>=0.25.1.dev0,<0.26`), so that CI tests it with FOCA's `dev` branch
 only, and reports its coverage from the `dev` entry. As PyPI has no such
-version, the whole workspace then takes FOCA from Git, locked to a commit
-(in the root `pyproject.toml`):
+version, the whole workspace then takes FOCA from Git: add this to the
+root `pyproject.toml` and re-lock (`uv lock`, which records the commit in
+`uv.lock`; `uv lock --upgrade-package foca` moves it to a newer one):
 
 ```toml
 [tool.uv.sources]

@@ -64,6 +64,9 @@ hooks. Update these pinned tools by hand from time to time, as it doesn't:
 - the build backend (`build-constraint-dependencies` in the root
   `pyproject.toml`);
 - cffconvert (`ci.yml`, job `lint`);
+- new minor and major versions of FOCA (see [New FOCA
+  versions](../releasing.md#new-foca-versions); Dependabot bumps only its
+  patch versions);
 - crypt4gh (the `dev` group in the root `pyproject.toml`, and
   `plugins/tes/data/crypt4gh/image/requirements.in`, which says how to
   compile the image's `requirements.txt`); versions without wheels for

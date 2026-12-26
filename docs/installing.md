@@ -15,9 +15,10 @@ dependencies (and scanner findings) out of their images.
     `tes.data.placement` (0.2.0), `generic.routing.carbon` and
     `tes.routing.carbon` (0.1.0 each), are experimental; the latest
     release train is `foca-plugins` 0.6.0, which pins all six.
-    `tes.cache.tasks`, `tes.metrics.usage` and
-    `generic.metrics.energy-label` (all experimental) are not released
-    yet.
+    `wes.workflow.trs`, `wes.workflow.git`,
+    `wes.routing.workflow-type`, `tes.cache.tasks`, `tes.metrics.usage`
+    and `generic.metrics.energy-label` (all experimental) are not
+    released yet.
     Distributions named below that don't exist yet are examples of the
     naming scheme.
 
