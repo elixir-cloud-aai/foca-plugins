@@ -163,6 +163,12 @@ and fails if the hash of a wheel differs from `plugins.txt` or a dependency
 is missing. Create the builder only once; the default builder
 of Docker may not support SBOM and provenance.
 
+If a plugin needs a data file (for example, the GeoIP database of
+`tes.routing.distance`), put the file into the directory, let it into the
+build with a line `!<file>` in `Dockerfile.dockerignore`, and add
+`COPY <file> <path in the image>` at the end of the `Dockerfile`. Record the
+file's SHA-256 hash, and compare it before each build.
+
 ## 5. Scan
 
 Scan the digest that you pushed, and stop if the scan fails:
@@ -172,7 +178,7 @@ trivy image --image-src remote --severity HIGH,CRITICAL --ignore-unfixed \
   --exit-code 1 "$IMAGE@$DIGEST"
 ```
 
-This is the rule of our own release images: no critical or high
+This is the rule for the release images of ELIXIR On-Cloud: no critical or high
 vulnerabilities that have a fix. Expect findings nevertheless: the base image
 was clean when it was released, but new vulnerabilities become known all the
 time. To see where a finding comes from, scan `$BASE_IMAGE` too:
@@ -209,8 +215,8 @@ Without it, cosign records the signature in Sigstore's public transparency
 log, where the record can't be deleted.
 
 If you build in a CI service whose identity Sigstore accepts (for example,
-GitHub Actions), you can sign without a key instead, as our release
-workflows do: `cosign sign --yes "$IMAGE@$DIGEST"`, in a job with the
+GitHub Actions), you can sign without a key instead, as the release
+workflows of proTES and of this repository do: `cosign sign --yes "$IMAGE@$DIGEST"`, in a job with the
 permission `id-token: write`. The signature then names your workflow, and is
 always recorded in the public log.
 
@@ -266,8 +272,10 @@ dependency has a release that you need, at the latest when the scan of the
 running image finds a vulnerability with a fix:
 
 1. Read the release notes of the app and the changelogs of the plugins.
-2. If the app has a new release, set `VERSION`, copy the files of its example
-   again, and repeat step 1 for its image.
+2. Export the variables again, with a new `VERSION`: the next build number,
+   or the version of a new release of the app. For a new release, also copy the
+   files of its example again (keep your own changes), and repeat step 1 for
+   its image.
 3. Update the versions in `plugins.in`, and repeat steps 2 and 3, even if
    you only changed the base image: its packages have changed, and it may
    now contain a plugin that you added before (`plugins.txt` then no longer
@@ -290,4 +298,4 @@ release image without the plugin refused to start. proTES' CI also tests the
 `Dockerfile` and the scripts, with a test plugin.
 
 Not tested: signing your image without a key in a CI service, enforcing
-signatures in a cluster, images for other platforms, and other gateway apps.
+signatures in a cluster, upgrading or rolling back a running deployment, images for other platforms, and other gateway apps.

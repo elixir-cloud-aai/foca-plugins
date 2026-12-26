@@ -286,24 +286,21 @@ terms, which need an account).
 
 Neither this repository nor the package contains a database: download it
 from [DB-IP](https://db-ip.com/db/download/ip-to-city-lite) (MMDB format),
-check it, and add it to your gateway's image or mount it, e.g., in a
-derived image (see "Installing" in the docs):
+check it, and mount it, or add it to your gateway's image. For an image
+built as described in [Gateway
+images](https://foca-plugins.readthedocs.io/en/latest/gateway-images/), put
+it next to the `Dockerfile`:
+
+```bash
+curl -fsSLO https://download.db-ip.com/free/dbip-city-lite-2026-10.mmdb.gz
+gunzip dbip-city-lite-2026-10.mmdb.gz
+sha256sum dbip-city-lite-2026-10.mmdb  # record it, compare it in review
+echo '!dbip-city-lite-2026-10.mmdb' >> Dockerfile.dockerignore
+```
+
+and add this line at the end of the `Dockerfile`:
 
 ```dockerfile
-FROM ghcr.io/astral-sh/uv:<version>@sha256:<digest> AS uv
-
-FROM docker.io/elixircloud/protes:<version>@sha256:<digest>
-USER root
-RUN --mount=from=uv,source=/uv,target=/usr/local/bin/uv \
-    --mount=type=bind,source=plugins.txt,target=/tmp/plugins.txt \
-    UV_NO_CACHE=1 uv pip install --system --require-hashes --only-binary :all: \
-        --no-deps --compile-bytecode -r /tmp/plugins.txt \
-    && uv pip check --system
-USER <user of the app's image>
-# Downloaded and checked before the build, e.g.:
-#   curl -fsSLO https://download.db-ip.com/free/dbip-city-lite-2026-10.mmdb.gz
-#   gunzip dbip-city-lite-2026-10.mmdb.gz
-#   sha256sum dbip-city-lite-2026-10.mmdb  # record it, compare it in review
 COPY dbip-city-lite-2026-10.mmdb /opt/geoip/dbip-city-lite.mmdb
 ```
 
