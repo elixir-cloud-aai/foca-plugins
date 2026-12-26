@@ -6,7 +6,8 @@ long it ran and, where measured, what it used. The planned plugin
 ([#173](https://github.com/elixir-cloud-aai/foca-plugins/issues/173)) turns
 this into advice for the owner of a new task: how many CPU cores and how
 much memory tasks of the same tool needed before. This note explains the
-choices behind it; the plugin isn't built yet.
+choices behind it. The plugin isn't built yet: the layout, the rules and
+all default values below are proposals, open to change in #173.
 
 ## Goal and scope
 
@@ -17,8 +18,8 @@ choices behind it; the plugin isn't built yet.
   disk space a task used (block I/O counts bytes read and written, not
   space).
 - **Advice for owners only:** values that tasks report are not verified;
-  they are fit for advice, never for billing, quotas or comparisons between
-  users (as proTES says of its measured usage).
+  proTES says they are fit for the owner's own advice, never for billing,
+  quotas or comparisons between users.
 
 ## Inputs
 
@@ -32,7 +33,7 @@ the event:
 
 | Field | Use |
 | --- | --- |
-| `task_id` | joins the event to what the plugin noted when the task was created; deduplication |
+| `task_id` | joins the event to what the plugin noted when the task was created |
 | `user_id`, `acting_for` | the scope of the statistics (see [Privacy](#privacy)) |
 | `state` | which tasks count (see [Statistics](#statistics)) |
 | `run_seconds` | run time, for the allocation-only rule and the savings estimate |
@@ -47,23 +48,23 @@ measured usage from proTES.
 In the `request` phase, the plugin computes a **tool key** from the task as
 its owner sent it: per executor, in order, the image reference as given
 (with its tag or digest) and the last path component of `command[0]` (for
-example, `samtools`), never further arguments. In the `response` phase,
-once a backend accepted the task, it stores the key under the gateway's task
-identifier (`client_payload.id`), with the scope and a time to live
-(`pending_ttl`, by default 7 days); the event looks it up there. Tasks that
-finish later, or that the plugin didn't see when they were created, give
-no sample.
+example, `samtools`), never further arguments. It also notes the caller's
+kind (FOCA's `Principal.subject_type`: `user` or `client`). In the
+`response` phase, once a backend accepted the task, it stores both under
+the gateway's task identifier (`client_payload.id` of the response to the
+client), with a time to live (`pending_ttl`, by default 7 days); the event
+looks them up there. Tasks that finish later, or that the plugin didn't
+see when they were created, give no sample.
 
 Why the plugin computes the key, rather than proTES: the key needs the
 executors, which the event deliberately leaves out, and a key of the plugin's
 own can be richer than the tool of execution reports (the image of the
 first executor) without exposing commands.
 
-The plugin has to see the task before plugins that add executors (for
-example, `tes.metrics.usage`, whose collector becomes `command[0]`): it is
-listed before them in the pipeline (the README will say so). Client tags
-such as `biotools_id` are optional and set by clients; they don't go into
-the key.
+The plugin must see the task before plugins that add executors (for
+example, `tes.metrics.usage`, whose collector becomes `command[0]`), so it
+must be listed before them in the pipeline. Client tags such as
+`biotools_id` are optional and set by clients; they don't go into the key.
 
 ### Measured usage
 
@@ -71,15 +72,23 @@ proTES records the usage that tasks report next to its allocation-based
 estimate (`measured`, contract `usage.v1`,
 [elixir-cloud-aai/protes#633](https://github.com/elixir-cloud-aai/protes/issues/633)),
 for tasks wrapped by `tes.metrics.usage` or measured by their backend. The
-task-finished event doesn't carry it yet
+task-finished event doesn't carry it
 ([elixir-cloud-aai/protes#636](https://github.com/elixir-cloud-aai/protes/pull/636)
-left it out until a plugin needs it). This plugin needs a field `measured`
-in the event with, per executor, only values that passed proTES' checks
-(`checked: true`): `executor`, `method`, `exit_code`, `wall_seconds`,
-`cpu_seconds`, `memory_peak_bytes`, `max_rss_bytes`, `oom_kills`; and of
-the record `source` and `complete`. These are numbers, so the event still
-holds nothing of the task's inputs, commands or logs. This is a change of
-proTES (a follow-up issue there).
+left it out until a plugin needs it). Advice from measured usage needs a
+proTES change that adds a field `measured` to the event, with the values
+that proTES kept in its record (it leaves out values that fail its checks)
+and, per executor, `executor`, `checked`, `method`, `exit_code`,
+`wall_seconds`, `cpu_seconds`, `memory_peak_bytes`, `max_rss_bytes` and
+`oom_kills`; and of the record `source` and `complete`. These are numbers,
+so the event still holds nothing of the task's inputs, commands or logs.
+
+What proTES checks: wall time and CPU time against the TES instance's
+logs and the requested cores. `checked: true` means that check was made;
+`checked: false` means it couldn't be (no requested cores, or no known
+start). Memory values, OOM kills and exit codes aren't checked at all.
+So the plugin uses CPU values only from executors with `checked: true`,
+and memory values as the owner reported them (see
+[Integrity](#integrity)).
 
 Alternatives, not taken:
 
@@ -97,47 +106,71 @@ works with which data](#what-works-with-which-data)).
 Each finished task gives one **sample**:
 
 - from the event: requested cores and memory, run time, state;
-- from `measured`, if present: the cores used, per executor
+- from `measured`, if present: the cores used, per checked executor
   `cpu_seconds / wall_seconds`, the largest over the executors; the memory
   peak, the largest `memory_peak_bytes`; whether the memory ran out
-  (`oom_kills` above 0, or exit code 137).
+  (`oom_kills` above 0; exit code 137 alone isn't enough, as any `SIGKILL`
+  gives it, for example a time limit of the backend).
 
 Only `COMPLETE` tasks count towards lower requests. `EXECUTOR_ERROR` tasks
 count only as evidence that memory ran out. `CANCELED`, `PREEMPTED` and
 `SYSTEM_ERROR` tasks are left out: they say nothing about what the tool
 needs.
 
-The plugin store (FOCA's, kept in proTES' database) has `get`, `set` and
-atomic `increment`, but no compare-and-set and no listing of keys. So
-(Claude's proposal for the layout):
+The plugin store (FOCA's, kept in proTES' database) has `get`, `set`,
+`delete` and atomic `increment`, but no compare-and-set and no listing of
+keys. So:
 
-- **Deduplication:** an event is used only if `increment` of a per-task
-  marker returns 1; events may come more than once.
+- **Deduplication:** the hook uses an event only if `delete` of the
+  task's pending entry returns `True`, which happens once; events may come
+  more than once, and the entry's space is freed at the same time.
 - **Samples:** the last `samples` samples (20 by default) per scope and
   key, in slots; `increment` of a per-key counter picks the slot, so
   concurrent events don't overwrite each other.
 - **Summary:** after writing a sample, the hook reads the slots and writes
   one summary per scope and key (count, 95th percentiles of cores used and
-  memory peak, median run time per requested core count, recent OOMs).
-  Creating a task then costs one `get`. Two events of the same key at the
-  same moment may write a summary that misses one sample; the next event
-  corrects it.
-- **Keys** are made with `store.key_for()` (keyed hashes of owner, user and
-  tool key); every entry expires after `retention` (by default 30 days, at
-  most the store's `max_ttl` for the plugin).
+  memory peak, median run time per requested core count, recent OOM
+  kills). Creating a task then costs one `get`. Two events of the same key
+  at the same moment may write a summary that misses one sample; the next
+  event corrects it.
+- **Limits:** each owner may start at most `max_new_keys` new tool keys a
+  day (default 50, counted with `increment` and its `limit`), so that one
+  owner with many distinct images or commands can't fill the plugin's
+  namespace (FOCA's `max_namespace_size`, 16 MiB by default) for everyone.
+  Store errors, including a full namespace, are recorded as annotations,
+  never raised. How to size the namespace for the expected owners and
+  tools belongs in the plugin's README (#173).
+- **Keys** are made with `store.key_for()`, from owner, user and tool key;
+  every entry expires after `retention` (by default 30 days, at most the
+  store's `max_ttl` for the plugin). `key_for()` hashes with the store's
+  key secret only if the operator set one (`key_secret`, optional in
+  FOCA); without it, the keys are plain hashes, and anyone who can read the
+  database can confirm that a given user ran a given public tool. The
+  plugin therefore requires a key secret, and refuses to start where it can
+  tell that none is set.
 
 ## Privacy
 
 ### Scopes
 
-**Owner (default):** statistics are kept per owner (`user_id`) and, if a
-service client created the task for a user, per pair of client and user
-(`acting_for`). Advice for an owner draws only on that owner's own tasks.
-The split by `acting_for` matters: tasks that a service client (for
-example, a WES gateway) creates are owned by the client, so without it,
-advice for one user's task would draw on other users' tasks, and a client
-that passes task provenance on to the user would pass that on. Tasks
-without owner give no samples.
+**Owner (default):** statistics are kept per owner (`user_id`), and advice
+for an owner draws only on that owner's own tasks. Two cases need care:
+
+- **Service clients acting for users:** for tasks of a service client that
+  named the user it acts for (`acting_for`), statistics are kept per pair
+  of client and user, so that advice for one user never draws on another
+  user's tasks of the same client.
+- **Service clients that name no user:** a client (for example, a WES
+  gateway) that creates tasks for many users without naming them owns all
+  of them, with `acting_for` empty. Statistics of that client would mix its
+  users' tasks, and a client that hands task provenance on to the user of
+  a run would pass advice drawn from other users' tasks to that user. So,
+  by default, tasks whose caller was a service client (`subject_type:
+  client`) without `acting_for` give no samples and get no advice. An
+  operator may enable them (`client_scope: client`) for clients that serve
+  a single user or don't pass provenance on.
+
+Tasks without owner give no samples.
 
 **Aggregates (opt-in):** the operator may also enable statistics per tool
 across owners (`aggregate: true`). They are served only as advice for
@@ -145,64 +178,107 @@ tools for which the owner has too few samples of their own, and only if:
 
 - they cover at least `min_aggregate_tasks` tasks (default 5, as proTES'
   minimum for anonymous usage totals) **and** at least
-  `min_aggregate_owners` owners (default 3): the task minimum alone would
-  let one owner's five tasks form an "aggregate";
+  `min_aggregate_owners` owners (default 10): the task minimum alone would
+  let one owner's five tasks form an "aggregate", and a small owner
+  minimum lets a median equal one owner's value;
+- owners are counted by `user_id` only: all tasks of a service client
+  count as one owner, whatever users it names, as `acting_for` is whatever
+  the client says;
 - the tool's images match `aggregate_images`, an allow list of image
   namespaces (default: empty, so no aggregates even when enabled; for
   example, public BioContainers): names of private images can identify a
   person or group, and that such an image ran is itself information.
 
-Each owner contributes one value per statistic (the 95th percentile of
-their own samples); the aggregate is the median over owners, so no owner
-dominates it or can be read from it. Aggregates are recomputed at most once
-per `aggregate_refresh` (default 24 hours), and the advice from them is
-rounded (cores to whole cores, memory up to the next power of two GiB),
-so that single tasks don't show in changes. The count of owners is shown
-in buckets only ("3 or more").
+Aggregates use **CPU values only**, from checked executors: memory values
+aren't checked by proTES, so any owner could steer the memory advice of
+others (see [Integrity](#integrity)).
+
+Each owner contributes one value per tool (the 95th percentile of their
+own checked samples). The aggregate is a trimmed median: the highest and
+lowest fifth of the owners' values are left out before the median is
+taken. Aggregates are recomputed at most once per `aggregate_refresh`
+(default 24 hours, at a fixed time, not triggered by events), and the
+advice from them is rounded to whole cores. The count of owners is never
+shown.
+
+Layout: per tool, a marker per owner (`increment` returns 1 for a new
+owner) assigns the owner a slot; slots hold the owners' values, up to
+`aggregate_slots` (default 1000, far above the minimum). At refresh, the
+plugin counts the owners from the live slot values themselves, not from a
+counter (counters keep the expiry of their first write, while values
+expire one by one).
 
 ### Who can learn what
 
 | Who | Owner scope | With aggregates |
 | --- | --- | --- |
-| Owner of the task | advice from their own tasks | also rounded advice per allow-listed tool, and that at least 3 owners ran it within `retention` |
+| Owner of the task | advice from their own tasks | also advice per allow-listed tool, rounded to whole cores |
 | Other users | nothing | the same rounded advice for allow-listed tools, when they run them |
-| Gateway operator | nothing new: keyed hashes and numbers in the store, while proTES' database holds the tasks themselves; with the store's key secret, hashes can be linked to owners | the same |
+| Gateway operator | keyed hashes and numbers in the store (nothing that proTES' database doesn't already hold about the tasks themselves); with the store's key secret, hashes can be linked to owners | the same |
 | TES backends and their operators | nothing: the plugin adds nothing to forwarded tasks | the same |
 | Service client acting for users | advice per pair of client and user, in the provenance of the tasks it owns | the same |
+| Service client naming no user | nothing by default; with `client_scope: client`, advice from all its tasks | the same |
 
-**Residual risk of aggregates:** a user who knows when someone else ran an
-allow-listed tool could compare the advice before and after a refresh. The
-median over owners, rounding, the refresh interval and the owner minimum
-make this coarse, but don't rule it out. That is why aggregates are off by
-default and limited to allow-listed public tools.
+**Residual risks of aggregates:**
+
+- **Differencing:** a user who knows when someone else ran an allow-listed
+  tool could compare the advice before and after a refresh.
+- **Several accounts:** a person with several accounts in the gateway's
+  user base can add owners of their own with chosen values. The owner
+  minimum, the trimming and the rounding make the advice coarse, but with
+  enough accounts they could narrow down another owner's value, or push
+  real owners out of the slots.
+
+None of these can be ruled out. That is why aggregates are off by default,
+limited to allow-listed public tools and to CPU, and should only be enabled
+where accounts are vetted.
 
 ### Integrity
 
 Measured values reported by tasks aren't verified: anyone can write what
-they like from inside a container. In owner scope, an owner can mislead
-only themselves. In aggregates, one value per owner and the median mean
-that skewing the advice takes about half of the contributing owners, that
-is, several accounts. Values that failed proTES' checks are never used, the
-advice names its basis (own tasks or aggregate), and it never changes tasks.
+they like from inside a container. proTES checks CPU and wall time for
+plausibility, but not memory, OOM kills or exit codes. In owner scope, an
+owner can mislead only themselves. In aggregates, only checked CPU values
+count, one value per owner, trimmed; skewing them takes many accounts. The
+advice names its basis (own tasks or aggregate), and it never changes
+tasks.
+
+proTES' documentation says that measured values are for the owner's
+advice, never for comparisons between users. Aggregated advice compares no
+users, but it does use one user's values in advice for another. Before
+aggregates are built, proTES' wording needs to say whether that is allowed
+(for example, in the same change that adds `measured` to the event).
+
+### The annotation is personal data
+
+Advice drawn from an owner's own tasks is data about that owner. proTES
+says that plugins must not annotate personal data (its operations page,
+"Task provenance"); the provenance is served to the task's owner only and
+deleted with the task. The annotation is therefore kept minimal: the
+advised values and their basis, no sample counts. It is stored with the
+task, so it lasts as long as the task, not only `retention`; the plugin
+lists it in its `data_stored`. Before the plugin is built, proTES' rule
+needs to say whether such owner-only annotations, derived from the owner's
+own tasks, are allowed (in the same proTES change as above).
 
 ## Advice
 
-Rules, with defaults (Claude's proposal; all of them settings):
+Rules, with their defaults (all of them settings):
 
 - **At least `min_samples` samples** (default 5) of the owner, or an
   aggregate that may be served; otherwise no advice.
 - **CPU:** advised cores = the 95th percentile of the cores used, times
   `headroom` (default 1.25), rounded up, at least 1. Advised only if it is
   at least one core below the request.
-- **Memory:** advised memory = the 95th percentile of the memory peak,
-  times `headroom`, rounded up to 0.5 GB. Advised only if the request is
-  at least 1.5 times as much and at least 1 GB more. The cgroup's peak
-  includes the page cache, so it overstates the need: the advice errs on
-  the safe side.
-- **Memory ran out** in a recent sample: the advice is to request more
-  (twice the request, or the peak times `headroom` if larger); advice to
-  request less memory is withheld while such a sample is among the recent
-  ones.
+- **Memory** (own samples only): advised memory = the 95th percentile of
+  the memory peak, times `headroom`, rounded up to 0.5 GB. Advised only if
+  the request is at least 1.5 times as much and at least 1 GB more. The
+  cgroup's peak includes the page cache, so it overstates the need: the
+  advice errs on the safe side.
+- **Memory ran out** (OOM kills) in a recent own sample: the advice is to
+  request more (twice the request, or the peak times `headroom` if larger);
+  advice to request less memory is withheld while such a sample is among
+  the recent ones.
 - **Allocation only:** if the owner ran the tool with different core
   counts (each at least `min_samples` times) and the median run time with
   more cores is less than 20% shorter, the advice is the smaller count.
@@ -215,12 +291,11 @@ Rules, with defaults (Claude's proposal; all of them settings):
 
 **Provenance annotation, always.** The plugin records the advice with
 `ctx.record()` in the `request` phase, as one small annotation `advice`,
-for example `{"cpu_cores": 2, "ram_gb": 4, "basis": "owner", "samples":
-"10+", "core_hours_saved": 1.5}`, or a reason code if there is none (for
-example, `few_samples`). The provenance is served to the task's owner only
-(`GET /tasks/{id}/provenance`), with no personal data in it. A gateway or
-engine that passes task provenance to its run's owner passes the advice on
-with it.
+for example `{"cpu_cores": 2, "ram_gb": 4, "basis": "owner"}`, or a reason
+code if there is none (for example, `few_samples`). The provenance is
+served to the task's owner only (`GET /tasks/{id}/provenance`). A gateway
+or engine that passes task provenance to its run's owner passes the advice
+on with it.
 
 **Response headers: no.** A header reaches only the client that created
 the task, at that moment. The workflow engines and clients that create TES
@@ -243,14 +318,12 @@ visible through the TES API itself: any TES client that shows a task
 (command-line clients, portals) shows it, without the proTES-specific
 provenance endpoint. That reaches the same audience as the provenance,
 more easily, and adds no exposure, which makes it worth the extra work.
-But
-FOCA lets only the app write gateway tags today (its engine refuses
+But FOCA lets only the app write gateway tags today (its engine refuses
 plugin changes under the prefix), so this needs a FOCA feature first (for
 example, gateway tags taken from an allow-listed annotation of a plugin,
 written by the app with the creation tags, within FOCA's size limit),
-then a proTES release. The first version of the plugin records the
-annotation only; the gateway tag follows in separate issues of FOCA and
-proTES.
+then a proTES release that uses it. The first version of the plugin
+records the annotation only.
 
 ## The API-neutral part and the TES plugin
 
@@ -275,31 +348,37 @@ shared modules are copied (and checked by `tests/test_shared_modules.py`).
 | Advice | Allocation data only | With measured usage |
 | --- | --- | --- |
 | Fewer cores | only where the owner's requests varied (run times per core count) | yes |
-| Less memory | no | yes |
-| More memory after it ran out | no (the event has no exit codes) | yes |
+| Less memory | no | yes (own samples) |
+| More memory after it ran out | no (the event has no exit codes) | yes (OOM kills) |
 | Disk | no | no (nothing measures disk space) |
 | Savings estimate | for the core-count rule | yes |
 
 ## Settings
 
-Admin settings (`Config`; Claude's proposal for names and defaults):
-`min_samples` (5), `samples` (20), `headroom` (1.25), `retention` (30
-days), `pending_ttl` (7 days), `aggregate` (`false`), `min_aggregate_tasks`
-(5), `min_aggregate_owners` (3), `aggregate_images` (empty),
-`aggregate_refresh` (24 hours). No client parameters: an owner who wants no
-advice uses a pipeline or preset without the plugin.
+Admin settings (`Config`): `min_samples` (5), `samples` (20), `headroom`
+(1.25), `retention` (30 days), `pending_ttl` (7 days), `max_new_keys` (50
+a day), `client_scope` (`none`), `aggregate` (`false`),
+`min_aggregate_tasks` (5), `min_aggregate_owners` (10), `aggregate_images`
+(empty), `aggregate_slots` (1000), `aggregate_refresh` (24 hours). No
+client parameters: an owner who wants no advice uses a pipeline or preset
+without the plugin.
 
 ## Tests planned
 
 - **Unit tests:** the tool key (tags and digests, `command[0]`, several
   executors, no arguments in the key); samples from events (each state,
-  with and without `measured`, values that failed checks); deduplication
-  (the same event twice gives one sample); slots and summaries; each rule,
+  with and without `measured`, checked and unchecked executors, exit code
+  137 without OOM kills); deduplication (the same event twice gives one
+  sample); slots and summaries; the limit on new keys; each rule,
   including memory that ran out and the core-count rule.
 - **Privacy tests:** one owner's samples never appear in another's advice;
-  pairs of client and user are kept apart; aggregates are withheld below
-  either minimum; an owner with many tasks counts once; tools outside
-  `aggregate_images` are never aggregated; rounding and refresh.
+  pairs of client and user are kept apart; tasks of service clients without
+  `acting_for` give no samples by default; aggregates are withheld below
+  either minimum; owners are counted by `user_id`, so a client naming many
+  users counts once; an owner with many tasks counts once; memory never
+  enters aggregates; tools outside `aggregate_images` are never aggregated;
+  trimming, rounding and refresh; owners counted from live values after
+  some expired.
 - **FOCA's contract checks**, tests through the engine with the plugin
   test kit's harness (create a task, finish it, create the next: the
   advice is in the annotation), and a pipeline test through the installed
