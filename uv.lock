@@ -1331,7 +1331,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "foca", git = "https://github.com/elixir-cloud-aai/foca?branch=dev" },
+    { name = "foca", specifier = ">=0.24.0,<0.26" },
     { name = "pydantic", specifier = ">=2.7,<3" },
 ]
 
