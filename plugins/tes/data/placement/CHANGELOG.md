@@ -7,6 +7,20 @@ Features, Security, Fixes, Documentation, Maintenance; empty ones left
 out), each entry with its issue and pull request numbers (see "Releasing"
 in the docs).
 
+## Unreleased
+
+### Features
+
+- Let engines use the owner's directory as their work dir: with
+  `owner_qualified_urls: true`, input URLs in the logical work dir or at
+  a Node, and output URLs at a Node, that name the caller's own directory
+  (`<prefix><owner>/...`) keep it, rather than being mapped into it again;
+  outputs are recorded under their paths without the directory, and at a
+  Node whose prefix is the logical prefix, input URLs with the directory
+  are read there without index lookup, so that engines read the files
+  they staged; other owners' directories are still mapped into the
+  caller's (#164, #170).
+
 ## 0.2.0
 
 Owner directories (breaking): each owner's objects are kept in a
