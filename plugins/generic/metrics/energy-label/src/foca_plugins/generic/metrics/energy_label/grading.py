@@ -1,0 +1,403 @@
+"""Grades of the energy that tasks requested, against earlier tasks.
+
+Shared by the energy label plugins (`generic.metrics.energy-label` and its
+TES variant): copies of this module must stay identical (cf.
+`tests/test_shared_modules.py` of the repository).
+
+A gateway records, for each finished task, an allocation-based estimate of
+its energy and emissions (its footprint): the requested CPU cores and RAM
+times the run time times the power figures of the backend, times the PUE
+of its data centre, and, for the emissions, times the carbon intensity of
+its grid. From the footprint, each task gets two values:
+
+- **requested energy** (kWh): the energy before PUE and grid
+  (`energy_kwh / pue`), which reflects what the task asked for, not the
+  data centre or the grid that it landed on;
+- **CO2e** (g): the operational emissions (`g_co2e`), i.e., what the
+  requested energy became where the task ran; none without a carbon
+  intensity.
+
+Each value is graded against the same value of earlier tasks of the task's
+class (its tool: first identifier and version): the task's percentile among
+them (mid-rank for ties) is cut into seven equal bands, A (lowest) to G
+(highest). With fewer than `min_peers` earlier tasks, the value isn't
+graded. The earlier tasks are the last `window` tasks of the class, kept in
+the plugin store as their two values only, without owners or task
+identifiers; the note of a task holds aggregates only (percentile, band
+edges, number of peers), never another task's value.
+
+Measured usage isn't graded: it is reported by the task, not verified, and
+must not be compared between users. The basis of the grades is always
+named (:py:data:`BASIS`).
+
+A task delivered again (gateways deliver finished tasks at least once)
+gets the note that it got first, and isn't counted again: the note is kept
+per task for a day, under a key derived from the task identifier. Two tasks of a
+class that finish at the same moment may lose one of their values as a
+peer (the store has no atomic append): peers are approximate.
+"""
+
+from collections.abc import Mapping, Sequence
+import logging
+import math
+from typing import Any
+
+from foca.plugins import Store, StoreError
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+logger = logging.getLogger(__name__)
+
+BASIS = "allocation-based estimate"
+"""Basis of the grades: the footprint's estimate, not measured usage."""
+
+ESTIMATE = "allocation-based"
+"""Kind of footprint estimate that is graded (`estimate` of the footprint)."""
+
+GRADES = "ABCDEFG"
+"""Grades, from the lowest values to the highest."""
+
+SCALE = (
+    "A (lowest) to G (highest): seven equal bands of the percentile among"
+    " earlier tasks of the same class"
+)
+"""Description of the grades, in each note."""
+
+MAX_CLASS_LENGTH = 512
+"""Longest class (identifier and version), in characters."""
+
+SIGNIFICANT_DIGITS = 6
+"""Significant digits of stored and shown values."""
+
+CLASS_KEY = "class"
+"""First part of the store keys of the peers of a class."""
+
+TASK_KEY = "task"
+"""First part of the store keys of the notes of tasks."""
+
+TASK_TTL = 86400.0
+"""Seconds that the note of a task is kept, for deliveries of the task
+again (at most the store's `max_ttl`): a day, as gateways deliver again
+within minutes (e.g., a retried poll), and notes are the largest entries."""
+
+
+class GradingConfig(BaseModel):
+    """Settings of the grades.
+
+    Attributes:
+        min_peers: Fewest earlier tasks of a class that a value is graded
+            against; at least 5, as the minimum of anonymous aggregates of
+            proTES (`min_aggregate_tasks`).
+        window: Earlier tasks of a class that are kept, the most recent
+            ones; at least `min_peers`.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    min_peers: int = Field(default=20, ge=5, le=1000)
+    window: int = Field(default=100, ge=5, le=1000)
+
+    @model_validator(mode="after")
+    def _window_holds_peers(self) -> "GradingConfig":
+        """Check that the window holds the minimum of peers.
+
+        Returns:
+            The settings.
+
+        Raises:
+            ValueError: The window is smaller than `min_peers`.
+        """
+        if self.window < self.min_peers:
+            raise ValueError("window must be at least min_peers")
+        return self
+
+
+def _number(value: Any) -> float | None:
+    """Get a finite, non-negative number.
+
+    Args:
+        value: Value, of any type.
+
+    Returns:
+        The value as float; `None` for other values (booleans too).
+    """
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) and number >= 0 else None
+
+
+def _round(value: float) -> float:
+    """Round a value to `SIGNIFICANT_DIGITS` significant digits.
+
+    Args:
+        value: Finite value.
+
+    Returns:
+        Rounded value.
+    """
+    return float(f"{value:.{SIGNIFICANT_DIGITS}g}")
+
+
+def peer_class(tool: Any) -> str | None:
+    """Get the class of a task from its tool.
+
+    Args:
+        tool: Tool of the task, as gateways record it (e.g., proTES'
+            `tool` of usage records): `identifiers`, a sequence of IRIs
+            (tool registries first, then the image), and `version`.
+
+    Returns:
+        The first identifier, with `@` and the version if there is one;
+        `None` without valid identifier or with an invalid version, or if
+        the class would be longer than `MAX_CLASS_LENGTH`.
+    """
+    if not isinstance(tool, Mapping):
+        return None
+    identifiers = tool.get("identifiers")
+    if isinstance(identifiers, str | bytes) or not isinstance(identifiers, Sequence):
+        return None
+    first = identifiers[0] if identifiers else None
+    version = tool.get("version")
+    if not isinstance(first, str) or not first:
+        return None
+    if version is not None and not isinstance(version, str):
+        return None
+    name = first if not version else f"{first}@{version}"
+    return name if len(name) <= MAX_CLASS_LENGTH else None
+
+
+def task_values(footprint: Any) -> tuple[float, float | None] | None:
+    """Get the requested energy and the CO2e of a task.
+
+    Args:
+        footprint: Footprint of the task, as gateways record it (e.g.,
+            proTES' `footprint` of usage records): `estimate`,
+            `energy_kwh`, `g_co2e` and `parameters.pue`.
+
+    Returns:
+        Requested energy before PUE and grid (kWh), and the operational
+        emissions (g CO2e) or `None` if unknown or invalid; `None` if the
+        footprint is no allocation-based estimate with valid energy and PUE.
+    """
+    if not isinstance(footprint, Mapping) or footprint.get("estimate") != ESTIMATE:
+        return None
+    parameters = footprint.get("parameters")
+    if not isinstance(parameters, Mapping):
+        return None
+    energy = _number(footprint.get("energy_kwh"))
+    pue = _number(parameters.get("pue"))
+    if energy is None or not pue:
+        return None
+    requested = energy / pue
+    if not math.isfinite(requested):
+        return None
+    return requested, _number(footprint.get("g_co2e"))
+
+
+def percentile(value: float, peers: Sequence[float]) -> float:
+    """Get the percentile of a value among peers, with mid-ranks for ties.
+
+    Args:
+        value: Value.
+        peers: Values of the peers; at least one.
+
+    Returns:
+        Share of the peers below the value, plus half the share of those
+        equal to it, from 0 to 1.
+    """
+    below = sum(1 for peer in peers if peer < value)
+    equal = sum(1 for peer in peers if peer == value)
+    return (below + equal / 2) / len(peers)
+
+
+def grade(share: float) -> str:
+    """Get the grade of a percentile.
+
+    Args:
+        share: Percentile, from 0 to 1.
+
+    Returns:
+        One of `GRADES`: seven equal bands, 1 in the last one.
+    """
+    return GRADES[min(int(share * len(GRADES)), len(GRADES) - 1)]
+
+
+def band_edges(peers: Sequence[float]) -> list[float]:
+    """Get the values between the bands, as quantiles of the peers.
+
+    Args:
+        peers: Values of the peers; at least one.
+
+    Returns:
+        The six quantiles at 1/7 to 6/7 (linear interpolation between the
+        sorted values), rounded to `SIGNIFICANT_DIGITS` significant digits.
+    """
+    ordered = sorted(peers)
+    last = len(ordered) - 1
+    edges = []
+    for band in range(1, len(GRADES)):
+        position = last * band / len(GRADES)
+        low = math.floor(position)
+        high = min(low + 1, last)
+        value = ordered[low] + (ordered[high] - ordered[low]) * (position - low)
+        edges.append(_round(value))
+    return edges
+
+
+def _peers(value: Any) -> list[list[float | None]]:
+    """Get the peers of a class, as stored.
+
+    Args:
+        value: Stored value: a list of `[energy, co2e]` pairs.
+
+    Returns:
+        The valid pairs, in order; none if the value has another form.
+    """
+    if not isinstance(value, list):
+        return []
+    peers: list[list[float | None]] = []
+    for item in value:
+        if not isinstance(item, list) or len(item) != 2:
+            continue
+        energy, co2e = _number(item[0]), _number(item[1])
+        if energy is None or (item[1] is not None and co2e is None):
+            continue
+        peers.append([energy, co2e])
+    return peers
+
+
+class EnergyGrader:
+    """Grade tasks and keep them as peers of later tasks.
+
+    Attributes:
+        config: Settings.
+    """
+
+    def __init__(self, config: GradingConfig) -> None:
+        """Keep the settings.
+
+        Args:
+            config: Settings.
+        """
+        self.config = config
+
+    def _graded(
+        self, value: float, peers: list[float], unit: str
+    ) -> dict[str, Any] | None:
+        """Grade a value against peers.
+
+        Args:
+            value: Value of the task.
+            peers: Values of the peers.
+            unit: Suffix of the value's fields (`kwh`, `g`).
+
+        Returns:
+            Grade, percentile, number of peers, band edges and the value;
+            `None` with fewer than `min_peers` peers.
+        """
+        if len(peers) < self.config.min_peers:
+            return None
+        share = percentile(value, peers)
+        return {
+            "grade": grade(share),
+            "percentile": round(share, 3),
+            "peers": len(peers),
+            f"band_edges_{unit}": band_edges(peers),
+            f"value_{unit}": _round(value),
+        }
+
+    def _note(
+        self, name: str, values: tuple[float, float | None], peers: list[list[Any]]
+    ) -> dict[str, Any] | None:
+        """Build the note of a task.
+
+        Args:
+            name: Class of the task.
+            values: Requested energy and CO2e of the task.
+            peers: Peers of the class.
+
+        Returns:
+            The note; `None` if no value is graded.
+        """
+        energy, co2e = values
+        grades: dict[str, Any] = {}
+        graded = self._graded(energy, [peer[0] for peer in peers], "kwh")
+        if graded is not None:
+            grades["requested_energy"] = graded
+        if co2e is not None:
+            emitted = [peer[1] for peer in peers if peer[1] is not None]
+            graded = self._graded(co2e, emitted, "g")
+            if graded is not None:
+                grades["co2e"] = graded
+        if not grades:
+            return None
+        return {"basis": BASIS, "class": name, "scale": SCALE, **grades}
+
+    def _keep_peers(self, store: Store, key: str, peers: list[list[Any]]) -> None:
+        """Store the peers of a class, the newest half if they don't fit.
+
+        Args:
+            store: Plugin store.
+            key: Key of the class.
+            peers: Peers, oldest first.
+
+        Raises:
+            StoreError: The store failed or is full.
+        """
+        while True:
+            try:
+                store.set(key, peers)
+                return
+            except ValueError:
+                # larger than the store's entries may be
+                if len(peers) <= 1:
+                    raise
+                peers = peers[len(peers) // 2 :]
+
+    def label(
+        self, task_id: str, tool: Any, footprint: Any, store: Store
+    ) -> dict[str, Any] | None:
+        """Grade a finished task, and keep it as a peer of later tasks.
+
+        Errors of the store are logged, without data of the task: a store
+        that fails gives no note; one that is full or refuses an entry
+        still gives the note, which is then not kept.
+
+        Args:
+            task_id: Identifier of the task.
+            tool: Tool of the task (cf. :py:func:`peer_class`).
+            footprint: Footprint of the task (cf. :py:func:`task_values`).
+            store: Plugin store.
+
+        Returns:
+            The note, as for the first delivery of the task; `None` without
+            class or values, or if no value has enough peers.
+        """
+        name = peer_class(tool)
+        values = task_values(footprint)
+        if name is None or values is None:
+            return None
+        task_key = store.key_for(TASK_KEY, task_id)
+        class_key = store.key_for(CLASS_KEY, name)
+        try:
+            kept = store.get(task_key)
+            if isinstance(kept, Mapping) and "note" in kept:
+                note = kept["note"]
+                return dict(note) if isinstance(note, Mapping) else None
+            peers = _peers(store.get(class_key))
+        except StoreError as exc:
+            logger.warning("Energy label: plugin store failed: %s", exc)
+            return None
+        note = self._note(name, values, peers)
+        energy, co2e = values
+        peers.append([_round(energy), None if co2e is None else _round(co2e)])
+        # the note first: a task whose note is kept is never counted twice
+        try:
+            store.set(task_key, {"note": note}, ttl=TASK_TTL)
+        except (StoreError, ValueError) as exc:
+            logger.warning("Energy label: note of the task not stored: %s", exc)
+        try:
+            self._keep_peers(store, class_key, peers[-self.config.window :])
+        except (StoreError, ValueError) as exc:
+            logger.warning("Energy label: task not stored as a peer: %s", exc)
+        return note

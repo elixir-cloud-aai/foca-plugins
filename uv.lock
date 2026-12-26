@@ -10,6 +10,7 @@ resolution-markers = [
 [manifest]
 members = [
     "foca-plugin-generic-example-noop",
+    "foca-plugin-generic-metrics-energy-label",
     "foca-plugin-generic-routing-carbon",
     "foca-plugin-generic-routing-random",
     "foca-plugin-tes-cache-tasks",
@@ -1304,6 +1305,21 @@ dependencies = [
 name = "foca-plugin-generic-example-noop"
 version = "0.1.0"
 source = { editable = "plugins/generic/example/noop" }
+dependencies = [
+    { name = "foca" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "foca", git = "https://github.com/elixir-cloud-aai/foca?branch=dev" },
+    { name = "pydantic", specifier = ">=2.7,<3" },
+]
+
+[[package]]
+name = "foca-plugin-generic-metrics-energy-label"
+version = "0.1.0"
+source = { editable = "plugins/generic/metrics/energy-label" }
 dependencies = [
     { name = "foca" },
     { name = "pydantic" },
