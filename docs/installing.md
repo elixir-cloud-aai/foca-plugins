@@ -78,47 +78,19 @@ support it.
 ## A derived image (recommended)
 
 Add plugins to a gateway app by building an image derived from the app's
-image. This is explicit, reviewable and hash-pinned, and works for plugins
-of any repository. proTES documents its image and configuration in its
-repository; the same recipe applies to every gateway app:
+release image, with the plugins and the base image pinned by hash and digest.
+This is explicit and reviewable, and works for plugins of any repository.
+[Gateway images](gateway-images.md) says how: choosing and pinning the
+plugins, verifying them, building, scanning, signing, deploying and
+upgrading the image.
 
-```dockerfile
-# uv, by digest; not copied into the image
-FROM ghcr.io/astral-sh/uv:<version>@sha256:<digest> AS uv
+Then enable the plugins in the app's configuration, for example, in a Helm
+values file of the app's chart, which selects the derived image and renders
+the `plugins` section; the chart never installs code.
 
-# The app's release image, by digest
-FROM docker.io/elixircloud/protes:<version>@sha256:<digest>
-USER root
-RUN --mount=from=uv,source=/uv,target=/usr/local/bin/uv \
-    --mount=type=bind,source=plugins.txt,target=/tmp/plugins.txt \
-    UV_NO_CACHE=1 uv pip install --system --require-hashes --only-binary :all: \
-        --no-deps --compile-bytecode -r /tmp/plugins.txt \
-    && uv pip check --system
-USER <user of the app's image>
-```
-
-Images on FOCA 0.20 or later have no pip, so install with uv, as above.
-Set the last `USER` to the user that the app's image runs as (e.g., 1000
-for proTES).
-
-`plugins.txt` lists the plugins and their dependencies that the app's image
-doesn't have, each pinned with hashes, e.g., generated with `uv pip
-compile --generate-hashes` against the app's own requirements:
-
-```text
-foca-plugin-tes-routing-distance==<version> \
-    --hash=sha256:<hash of the wheel>
-```
-
-Then enable the plugins in the app's configuration, e.g., in a Helm values
-file of the app's chart, which selects the derived image
-(`image.repository`, `image.tag`) and renders the `plugins` section; the
-chart never installs code. Scan and sign the derived image as you do the
-app's image.
-
-Not recommended: installing plugins at container start (e.g., in an init
-container): it is unpinned and unreviewed, and breaks read-only root file
-systems.
+Not recommended: installing plugins at container start (for example, in an
+init container): it is unpinned and unreviewed, and breaks read-only root
+file systems.
 
 ## Verifying distributions
 

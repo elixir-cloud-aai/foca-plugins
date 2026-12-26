@@ -29,8 +29,10 @@
 
 ## Contents
 
-- [Installing](installing.md): extras of the meta distribution, single
-  distributions, and an image derived from the app's image.
+- [Installing](installing.md): extras of the meta distribution, and single
+  distributions.
+- [Gateway images](gateway-images.md): build, scan, sign, verify and upgrade
+  an image of a gateway app with the plugins that you choose.
 - [Writing a plugin](writing-plugins.md): the conventions of this
   repository and the template.
 - [Plugin catalogue](catalogue.md): the plugins of this repository.

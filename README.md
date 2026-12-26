@@ -74,8 +74,9 @@ distribution `foca-plugins` (e.g., `foca-plugins[tes]==0.6.0`), or single
 plugin distributions (`foca-plugin-<group>-<subgroup>-<name>`).
 <!-- --8<-- [end:install] -->
 
-See [Installing][docs-installing] for the extras, single distributions and
-the derived-image recipe.
+See [Installing][docs-installing] for the extras and single distributions,
+and [Gateway images][docs-gateway-images] for building a pinned, scanned and
+signed image with the plugins that you choose.
 
 ## Layout
 
@@ -140,5 +141,6 @@ plugin][docs-writing]).
 [badge-url-pypi]: <https://pypi.org/project/foca-plugins/>
 [docs]: <https://foca-plugins.readthedocs.io/en/latest/>
 [docs-contributing]: <https://foca-plugins.readthedocs.io/en/latest/contributing/>
+[docs-gateway-images]: <https://foca-plugins.readthedocs.io/en/latest/gateway-images/>
 [docs-installing]: <https://foca-plugins.readthedocs.io/en/latest/installing/>
 [docs-writing]: <https://foca-plugins.readthedocs.io/en/latest/writing-plugins/>

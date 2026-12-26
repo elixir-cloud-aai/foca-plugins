@@ -78,6 +78,7 @@ validation:
 nav:
   - Home: index.md
   - Installing: installing.md
+  - Gateway images: gateway-images.md
   - Writing a plugin: writing-plugins.md
   - Plugin catalogue: catalogue.md
   - Contributing: contributing/index.md
