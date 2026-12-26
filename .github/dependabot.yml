@@ -11,6 +11,11 @@ updates:
     schedule:
       interval: monthly
     versioning-strategy: increase-if-necessary
+    # `crypt4gh` is updated by hand, together with the version of the
+    # decryption image: Dependabot would lift the limit for Python 3.15, for
+    # which 1.8 has no wheels (see the `dev` group in `pyproject.toml`)
+    ignore:
+      - dependency-name: crypt4gh
     groups:
       # Dependencies of the documentation (the `docs` group), in pull
       # requests of their own
