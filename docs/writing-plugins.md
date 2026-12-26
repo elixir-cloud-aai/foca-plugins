@@ -150,10 +150,8 @@ the first releases of the lowest and the newest of them, 0.24.0 and
 0.25.0, and with FOCA's `dev` branch, from Git, so that changes of the
 plugin API show before FOCA releases them. [New FOCA
 versions](releasing.md#new-foca-versions) says when the bounds change;
-older FOCA versions are served by older plugin releases. The development environment
-has the newest FOCA release (`uv.lock`), or FOCA's `dev` branch while a
-plugin needs features that FOCA hasn't released yet (`[tool.uv.sources]`
-in the root `pyproject.toml`, locked to a commit).
+older FOCA versions are served by older plugin releases. The development
+environment has the newest FOCA release, from PyPI (`uv.lock`).
 
 CI skips the checks of a FOCA release if a plugin's `foca` requirement
 excludes it (`python -m scripts.packages foca`, steps "Check FOCA
@@ -161,11 +159,21 @@ version" and "Install newest FOCA release"); every plugin is tested with
 FOCA's `dev` branch. So a plugin that needs FOCA 0.25 requires
 `foca>=0.25.0,<0.26` and is tested with that release and with `dev`. A
 plugin that needs an unreleased feature of FOCA requires
-`foca>=<next patch version>.dev0` (for example, `foca>=0.25.1.dev0,<0.26`), so
-that CI tests it with FOCA's `dev` branch only, and reports its coverage
-from the `dev` entry. Such a plugin can't be released before FOCA
-releases the feature: then raise its lower bound to that release, and
-remove the Git source.
+`foca>=<next patch version>.dev0` (for example,
+`foca>=0.25.1.dev0,<0.26`), so that CI tests it with FOCA's `dev` branch
+only, and reports its coverage from the `dev` entry. As PyPI has no such
+version, the whole workspace then takes FOCA from Git, locked to a commit
+(in the root `pyproject.toml`):
+
+```toml
+[tool.uv.sources]
+foca = { git = "https://github.com/elixir-cloud-aai/foca", branch = "dev" }
+```
+
+Meanwhile, the dependency audit (pip-audit) skips FOCA, as it can't audit
+Git sources, and the plugin can't be released. Once FOCA has released the
+feature, raise the plugin's lower bound to that release, remove the Git
+source and re-lock (`uv lock`).
 
 ## Changes and releases
 

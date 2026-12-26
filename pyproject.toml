@@ -19,19 +19,6 @@ default-groups = ["dev"]
 # update by hand
 build-constraint-dependencies = ["setuptools==84.2.1"]
 
-# FOCA from the head of its `dev` branch (locked to a commit in `uv.lock`),
-# as the `wes` plugins (`wes.workflow.trs`, `wes.workflow.git`,
-# `wes.routing.workflow-type`) needed the WES run requests of the plugin API
-# before FOCA released them (in 0.23.0). Applies to all packages of the
-# workspace (they share one resolution); CI still tests each plugin with
-# the lowest and the newest supported FOCA release (`FOCA_LOWEST` and
-# `FOCA_NEWEST` in `ci.yml`) and FOCA's `dev` branch.
-# Remove it, and re-lock, before the first release of the `wes` plugins.
-# Meanwhile, the dependency audit (pip-audit, `ci.yml`) skips FOCA,
-# as it can't audit Git sources
-[tool.uv.sources]
-foca = { git = "https://github.com/elixir-cloud-aai/foca", branch = "dev" }
-
 [dependency-groups]
 # Local hooks of `.pre-commit-config.yaml` and CI use these too
 dev = [
