@@ -175,11 +175,7 @@ The plugin works on WES run requests as FOCA's plugin API defines them
 (`foca.plugins.wes`), which FOCA releases from 0.23.0 on. Like all
 plugins of the repository, it supports FOCA 0.24 and 0.25
 (`foca>=0.24.0,<0.26`); CI tests it with FOCA 0.24.0, FOCA 0.25.0 and
-FOCA's `dev` branch. The repository's development environment still installs
-FOCA from `dev` (the Git source in the root `pyproject.toml`,
-`[tool.uv.sources]`, locked to a commit in `uv.lock`), and the
-dependency audit (pip-audit) skips FOCA, as it can't audit Git sources;
-the Git source goes before the plugin's first release.
+FOCA's `dev` branch.
 
 ## Installation
 

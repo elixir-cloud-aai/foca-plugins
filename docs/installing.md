@@ -15,9 +15,10 @@ dependencies (and scanner findings) out of their images.
     `tes.data.placement` (0.2.0), `generic.routing.carbon` and
     `tes.routing.carbon` (0.1.0 each), are experimental; the latest
     release train is `foca-plugins` 0.6.0, which pins all six.
-    `tes.cache.tasks`, `tes.metrics.usage` and
-    `generic.metrics.energy-label` (all experimental) are not released
-    yet.
+    `wes.workflow.trs`, `wes.workflow.git`,
+    `wes.routing.workflow-type`, `tes.cache.tasks`, `tes.metrics.usage`
+    and `generic.metrics.energy-label` (all experimental) are not
+    released yet.
     Distributions named below that don't exist yet are examples of the
     naming scheme.
 
@@ -43,13 +44,13 @@ releases.
 
 The column "Now" shows the extras on `dev`, for the next release train;
 those of `foca-plugins` 0.6.0 are the same, in releases for FOCA 0.24 only.
-`wes.workflow.trs`, `wes.workflow.git` and `wes.routing.workflow-type` are
-in no extra yet: they are not released yet, although FOCA 0.23.0 released
-the WES run requests of its plugin API that they need; they join a later
-train (see their READMEs).
+`wes.workflow.trs`, `wes.workflow.git`, `wes.routing.workflow-type`,
 `tes.cache.tasks`, `tes.metrics.usage` and `generic.metrics.energy-label`
-are in no extra yet either: each joins its group's and subgroup's extras
-and `[experimental]` with its first release (none waits for FOCA).
+are in no extra yet, as they are not released yet. With its first release,
+each joins the extras of its group and subgroup and `[experimental]`: for
+example, `wes.workflow.trs` and `wes.workflow.git` join `[wes]`,
+`[wes-workflow]` and `[experimental]`, and `wes.routing.workflow-type` joins
+`[wes]`, `[wes-routing]` and `[experimental]`.
 
 For example:
 

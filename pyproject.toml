@@ -19,39 +19,28 @@ default-groups = ["dev"]
 # update by hand
 build-constraint-dependencies = ["setuptools==84.2.1"]
 
-# FOCA from the head of its `dev` branch (locked to a commit in `uv.lock`),
-# as the `wes` plugins (`wes.workflow.trs`, `wes.workflow.git`,
-# `wes.routing.workflow-type`) needed the WES run requests of the plugin API
-# before FOCA released them (in 0.23.0). Applies to all packages of the
-# workspace (they share one resolution); CI still tests each plugin with
-# the lowest and the newest supported FOCA release (`FOCA_LOWEST` and
-# `FOCA_NEWEST` in `ci.yml`) and FOCA's `dev` branch.
-# Remove it, and re-lock, before the first release of the `wes` plugins.
-# Meanwhile, the dependency audit (pip-audit, `ci.yml`) skips FOCA,
-# as it can't audit Git sources
-[tool.uv.sources]
-foca = { git = "https://github.com/elixir-cloud-aai/foca", branch = "dev" }
-
 [dependency-groups]
 # Local hooks of `.pre-commit-config.yaml` and CI use these too
 dev = [
-    "ast-grep-cli>=0.51.2",
-    "coverage>=7.17.2",
+    "ast-grep-cli>=0.51.4",
+    "coverage>=7.18.0",
     # The decryption script of `tes.data.crypt4gh` (run in its image, so no
     # dependency of the plugin) and its tests' keys and Crypt4GH files; the
     # image pins its own version. 1.8 has no wheels for Python 3.15 yet (its
-    # sdist needs libsodium), so 3.15 gets 1.7, pure Python, with the same API
+    # sdist needs libsodium), so 3.15 gets 1.7, pure Python, with the same API.
+    # Not bumped by Dependabot (it would lift the limit for 3.15); update by
+    # hand, with the image
     "crypt4gh>=1.8.6; python_version < '3.15'",
     "crypt4gh>=1.7,<1.8; python_version >= '3.15'",
     # Writes the GeoIP database fixtures of `tes.routing.distance`'s tests
     "mmdb-writer>=0.2.7",
     # Networks of those fixtures (also a dependency of mmdb-writer)
     "netaddr>=1.3",
-    "mypy>=2.4.1",
+    "mypy>=2.5.0",
     "pip-audit>=2.10",
     "pre-commit>=4.6",
     "pytest>=9.2.0",
-    "ruff>=0.17.4",
+    "ruff>=0.17.8",
 ]
 # Documentation (`mkdocs.yml`), built by Read the Docs (`.readthedocs.yaml`)
 # and in CI. The packages that add warnings, which fail the strict build,
@@ -59,7 +48,7 @@ dev = [
 # releases still fail it)
 docs = [
     "mkdocs>=1.6.1,<2",
-    "mkdocs-material>=9.8.2,<10",
+    "mkdocs-material>=9.8.3,<10",
     "pymdown-extensions>=12.3,<13",
 ]
 # Tools of the release workflow (`.github/workflows/release.yml`), exact

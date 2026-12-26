@@ -11,6 +11,17 @@ updates:
     schedule:
       interval: monthly
     versioning-strategy: increase-if-necessary
+    # `crypt4gh` is updated by hand, together with the version of the
+    # decryption image: Dependabot would lift the limit for Python 3.15, for
+    # which 1.8 has no wheels (see the `dev` group in `pyproject.toml`).
+    # New minor and major versions of FOCA are added by hand, with the
+    # versions that CI tests, the docs and the changelogs ("New FOCA
+    # versions" in `docs/releasing.md`); patch versions by Dependabot.
+    # Both also apply to security updates
+    ignore:
+      - dependency-name: crypt4gh
+      - dependency-name: foca
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
       # Dependencies of the documentation (the `docs` group), in pull
       # requests of their own
