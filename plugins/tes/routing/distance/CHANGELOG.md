@@ -15,6 +15,13 @@ in the docs).
   Node's prefix at the URL that the client gave, not in the owner
   directory that `tes.data.placement` 0.2.0 maps them into: don't combine
   it with either version of placement (#161, #165).
+- Show in the README only how to add the GeoIP database to a gateway
+  image; the docs page "Gateway images" describes the rest (#105).
+
+### Maintenance
+
+- Support FOCA 0.25 (`foca>=0.24.0,<0.26`), tested against FOCA 0.24.0,
+  FOCA 0.25.0 and FOCA's `dev` branch (#180, #181).
 
 ## 0.3.0
 

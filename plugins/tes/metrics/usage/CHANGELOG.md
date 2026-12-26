@@ -16,3 +16,9 @@ and pull request numbers (see "Releasing" in the docs).
   processes) and reports them as marker lines at the end of the executor's
   standard error, with its collector `tes-usage` (a static Go binary) and the
   collector image `foca-plugin-tes-metrics-usage-collector` (#162, #166).
+
+### Maintenance
+
+- Require FOCA 0.24 or 0.25 (`foca>=0.24.0,<0.26`), as all plugins do;
+  tested against FOCA 0.24.0, FOCA 0.25.0 and FOCA's `dev` branch (#180,
+  #181).

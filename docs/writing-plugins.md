@@ -144,22 +144,24 @@ page](https://foca.readthedocs.io/en/latest/plugins/#testing-plugins).
 
 CI tests each plugin with the lowest and highest Python versions that FOCA
 supports and the default one (3.11, 3.13, 3.15). All plugins, the
-template and the meta distribution support one FOCA minor version at a
-time, the current one: `foca>=0.24.0,<0.25`. CI tests each plugin with
-that minor's first release, 0.24.0, and with FOCA's `dev` branch, from
-Git, so that changes of the plugin API show before FOCA releases them. A
-new FOCA minor version raises both bounds of all of them in one release
-(see [New FOCA versions](releasing.md#new-foca-versions)); older FOCA
-versions are served by older plugin releases. The development environment
+template and the meta distribution support the same FOCA minor versions,
+now 0.24 and 0.25: `foca>=0.24.0,<0.26`. CI tests each plugin with
+the first releases of the lowest and the newest of them, 0.24.0 and
+0.25.0, and with FOCA's `dev` branch, from Git, so that changes of the
+plugin API show before FOCA releases them. [New FOCA
+versions](releasing.md#new-foca-versions) says when the bounds change;
+older FOCA versions are served by older plugin releases. The development environment
 has the newest FOCA release (`uv.lock`), or FOCA's `dev` branch while a
 plugin needs features that FOCA hasn't released yet (`[tool.uv.sources]`
 in the root `pyproject.toml`, locked to a commit).
 
-CI skips the checks of the FOCA release if a plugin's `foca` requirement
-excludes it (`python -m scripts.packages foca`, step "Check FOCA
-version"); every plugin is tested with FOCA's `dev` branch. A plugin that
-needs an unreleased feature of FOCA requires
-`foca>=<next patch version>.dev0` (e.g., `foca>=0.24.1.dev0,<0.25`), so
+CI skips the checks of a FOCA release if a plugin's `foca` requirement
+excludes it (`python -m scripts.packages foca`, steps "Check FOCA
+version" and "Install newest FOCA release"); every plugin is tested with
+FOCA's `dev` branch. So a plugin that needs FOCA 0.25 requires
+`foca>=0.25.0,<0.26` and is tested with that release and with `dev`. A
+plugin that needs an unreleased feature of FOCA requires
+`foca>=<next patch version>.dev0` (for example, `foca>=0.25.1.dev0,<0.26`), so
 that CI tests it with FOCA's `dev` branch only, and reports its coverage
 from the `dev` entry. Such a plugin can't be released before FOCA
 releases the feature: then raise its lower bound to that release, and
