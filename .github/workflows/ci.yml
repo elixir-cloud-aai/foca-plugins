@@ -205,6 +205,7 @@ jobs:
       # (if not, the `dev` entry reports coverage)
       - name: Check FOCA version
         id: foca
+        shell: bash # with `pipefail`, so that a failing check fails the job
         env:
           DEV: ${{ matrix.foca == 'dev' && '--dev' || '' }}
         run: |
@@ -260,6 +261,7 @@ jobs:
       - name: Install newest FOCA release
         id: newest
         if: ${{ matrix.foca == 'releases' && env.FOCA_NEWEST != env.FOCA_LOWEST }}
+        shell: bash # with `pipefail`, as above
         run: |
           uv pip install --reinstall-package foca "foca==${FOCA_NEWEST}"
           python -m scripts.packages foca "${PACKAGE}" "${FOCA_LOWEST}" | tee -a "$GITHUB_OUTPUT"

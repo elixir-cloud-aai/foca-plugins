@@ -161,7 +161,7 @@ version" and "Install newest FOCA release"); every plugin is tested with
 FOCA's `dev` branch. So a plugin that needs FOCA 0.25 requires
 `foca>=0.25.0,<0.26` and is tested with that release and with `dev`. A
 plugin that needs an unreleased feature of FOCA requires
-`foca>=<next patch version>.dev0` (e.g., `foca>=0.25.1.dev0,<0.26`), so
+`foca>=<next patch version>.dev0` (for example, `foca>=0.25.1.dev0,<0.26`), so
 that CI tests it with FOCA's `dev` branch only, and reports its coverage
 from the `dev` entry. Such a plugin can't be released before FOCA
 releases the feature: then raise its lower bound to that release, and

@@ -24,7 +24,8 @@ build-constraint-dependencies = ["setuptools==84.2.1"]
 # `wes.routing.workflow-type`) needed the WES run requests of the plugin API
 # before FOCA released them (in 0.23.0). Applies to all packages of the
 # workspace (they share one resolution); CI still tests each plugin with
-# the FOCA release of its supported minor (0.24.0) and FOCA's `dev` branch.
+# the lowest and the newest supported FOCA release (`FOCA_LOWEST` and
+# `FOCA_NEWEST` in `ci.yml`) and FOCA's `dev` branch.
 # Remove it, and re-lock, before the first release of the `wes` plugins.
 # Meanwhile, the dependency audit (pip-audit, `ci.yml`) skips FOCA,
 # as it can't audit Git sources

@@ -252,12 +252,12 @@ def test_main_foca(
 
 
 def test_foca_range_tested_by_ci() -> None:
-    """All packages allow the newest FOCA minor version that CI tests.
+    """The packages allow the FOCA minor versions that CI tests, and no others.
 
     CI skips the FOCA releases that a plugin's requirement excludes, so a
-    forgotten upper bound wouldn't fail there. Plugins may have a higher
-    lower bound (up to a later patch release of the newest minor version);
-    the template and the meta distribution allow both releases.
+    forgotten bound wouldn't fail there. Plugins may have a higher lower
+    bound (up to a later patch release of the newest minor version); the
+    template and the meta distribution allow both releases.
     """
     workflow = (packages.ROOT / ".github/workflows/ci.yml").read_text()
     versions = [
@@ -266,9 +266,12 @@ def test_foca_range_tested_by_ci() -> None:
     ]
     assert [len(found) for found in versions] == [1, 1]
     lowest, newest = (found[0] for found in versions)
-    last_patch = f"{newest.rpartition('.')[0]}.999"
+    first, last = (int(release.split(".")[1]) for release in (lowest, newest))
+    # The last patch releases before the range and in it, the first one after
+    edges = [f"0.{first - 1}.999", f"0.{last}.999", f"0.{last + 1}.0"]
     for package in packages.discover():
-        assert packages.supports_foca(package.path, [last_patch]) == [True], package
+        allowed = packages.supports_foca(package.path, edges)
+        assert allowed == [False, True, False], package
     for package in (META, NOOP):
         both = packages.supports_foca(package.path, [lowest, newest])
         assert both == [True, True], package

@@ -260,7 +260,10 @@ When FOCA releases a new minor version, in one pull request:
 2. Raise the upper bound of every plugin, of the template and of the meta
    distribution (for example `foca>=0.24.0,<0.27`), and re-lock
    (`uv lock --upgrade-package foca`).
-3. Release every released plugin (unreleased ones and the template only
+3. Update the FOCA versions in the READMEs, the docs and the comments
+   (`git grep -nF -e '<0.26' -e 0.25.0`, with the versions until then), and
+   add the new version to the changelogs.
+4. Release every released plugin (unreleased ones and the template only
    get the new bounds): a patch bump, if nothing else changed. Then
    release a train that pins them, versioned as in [Versions](#versions)
    (adding FOCA versions counts as minor).
