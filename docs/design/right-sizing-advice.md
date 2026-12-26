@@ -48,13 +48,18 @@ measured usage from proTES.
 In the `request` phase, the plugin computes a **tool key** from the task as
 its owner sent it: per executor, in order, the image reference as given
 (with its tag or digest) and the last path component of `command[0]` (for
-example, `samtools`), never further arguments. It also notes the caller's
-kind (FOCA's `Principal.subject_type`: `user` or `client`). In the
-`response` phase, once a backend accepted the task, it stores both under
-the gateway's task identifier (`client_payload.id` of the response to the
-client), with a time to live (`pending_ttl`, by default 7 days); the event
-looks them up there. Tasks that finish later, or that the plugin didn't
-see when they were created, give no sample.
+example, `samtools`), never further arguments. It also derives the
+task's **scope** from the caller (FOCA's `Principal`: `subject`,
+`subject_type` and `acting_for`; see [Scopes](#scopes)). In the `response`
+phase, once a backend accepted the task, it stores the scope and a keyed
+hash of the tool key (`store.key_for()`, so that the entry stays small
+whatever the number of executors) under the gateway's task identifier
+(`client_payload.id` of the response to the client), with a time to live
+(`pending_ttl`, by default 7 days). The event hook takes the scope from
+this pending entry, not from the event's `user_id` (which names service
+clients as `client:<id>`, unlike `Principal.subject`). Tasks that finish
+later, or that the plugin didn't see when they were created, give no
+sample.
 
 Why the plugin computes the key, rather than proTES: the key needs the
 executors, which the event deliberately leaves out, and a key of the plugin's
@@ -83,9 +88,9 @@ and, per executor, `executor`, `checked`, `method`, `exit_code`,
 so the event still holds nothing of the task's inputs, commands or logs.
 
 What proTES checks: wall time and CPU time against the TES instance's
-logs and the requested cores. `checked: true` means that check was made;
-`checked: false` means it couldn't be (no requested cores, or no known
-start). Memory values, OOM kills and exit codes aren't checked at all.
+logs and the requested cores, and drops values that fail. `checked: true`
+means both checks could be made; `checked: false` means not both could
+(no requested cores, or no known start). Memory values, OOM kills and exit codes aren't checked at all.
 So the plugin uses CPU values only from executors with `checked: true`,
 and memory values as the owner reported them (see
 [Integrity](#integrity)).
@@ -107,7 +112,10 @@ Each finished task gives one **sample**:
 
 - from the event: requested cores and memory, run time, state;
 - from `measured`, if present: the cores used, per checked executor
-  `cpu_seconds / wall_seconds`, the largest over the executors; the memory
+  `cpu_seconds / wall_seconds`, the largest over the executors, capped at
+  the requested cores times 1.1 (proTES bounds CPU time by the span in the
+  TES instance's logs, not by the reported wall time), and skipping
+  executors that report less than one second of wall time; the memory
   peak, the largest `memory_peak_bytes`; whether the memory ran out
   (`oom_kills` above 0; exit code 137 alone isn't enough, as any `SIGKILL`
   gives it, for example a time limit of the backend).
@@ -133,21 +141,30 @@ keys. So:
   kills). Creating a task then costs one `get`. Two events of the same key
   at the same moment may write a summary that misses one sample; the next
   event corrects it.
-- **Limits:** each owner may start at most `max_new_keys` new tool keys a
-  day (default 50, counted with `increment` and its `limit`), so that one
-  owner with many distinct images or commands can't fill the plugin's
-  namespace (FOCA's `max_namespace_size`, 16 MiB by default) for everyone.
-  Store errors, including a full namespace, are recorded as annotations,
-  never raised. How to size the namespace for the expected owners and
-  tools belongs in the plugin's README (#173).
+- **Limits per owner,** so that one owner can't fill the plugin's
+  namespace (FOCA's `max_namespace_size`, 16 MiB by default) for everyone:
+  at most `max_new_keys` tool keys per `retention` window (default 50; a
+  counter with `increment`, its `limit` and a time to live of `retention`;
+  `command[0]` is free text, so a daily limit wouldn't do), and at most
+  `max_pending` pending entries per `pending_ttl` window (default 1000;
+  tasks beyond it get no sample). At FOCA's accounting (key, value and 64
+  bytes per entry), a tool key with full slots takes about 6 KB and a
+  pending entry about 0.3 KB, so one owner at the limits holds about
+  0.6 MB: the default namespace serves about 25 such owners, and operators
+  size it for the owners they expect.
+- **Errors:** store errors in the `request` phase, including a full
+  namespace, are recorded as annotations, never raised; in the event hook,
+  which gets no context, they are logged (proTES logs them without the
+  event) and the task gives no sample.
 - **Keys** are made with `store.key_for()`, from owner, user and tool key;
   every entry expires after `retention` (by default 30 days, at most the
   store's `max_ttl` for the plugin). `key_for()` hashes with the store's
   key secret only if the operator set one (`key_secret`, optional in
   FOCA); without it, the keys are plain hashes, and anyone who can read the
   database can confirm that a given user ran a given public tool. The
-  plugin therefore requires a key secret, and refuses to start where it can
-  tell that none is set.
+  plugin therefore requires a key secret, and refuses to start without one
+  (`key_for()` marks keyed hashes with the prefix `hk:`, plain ones with
+  `h:`).
 
 ## Privacy
 
@@ -196,17 +213,30 @@ others (see [Integrity](#integrity)).
 Each owner contributes one value per tool (the 95th percentile of their
 own checked samples). The aggregate is a trimmed median: the highest and
 lowest fifth of the owners' values are left out before the median is
-taken. Aggregates are recomputed at most once per `aggregate_refresh`
-(default 24 hours, at a fixed time, not triggered by events), and the
-advice from them is rounded to whole cores. The count of owners is never
-shown.
+taken. The advice from aggregates is rounded to whole cores, and the
+count of owners is never shown.
 
-Layout: per tool, a marker per owner (`increment` returns 1 for a new
-owner) assigns the owner a slot; slots hold the owners' values, up to
-`aggregate_slots` (default 1000, far above the minimum). At refresh, the
-plugin counts the owners from the live slot values themselves, not from a
-counter (counters keep the expiry of their first write, while values
-expire one by one).
+Layout (no expiring counters, which keep the expiry of their first write):
+
+- **Slots:** per tool, `aggregate_slots` slots (default 100, well above the
+  minimum). An owner's slot is found from the keyed hash of the owner,
+  modulo the number of slots, probing the following slots while a slot
+  holds another owner's live value (at most `aggregate_slots` probes; an
+  owner who finds none isn't counted).
+- **Values:** each slot value holds the owner's keyed hash and their value;
+  writing it with `set` renews its expiry (`retention`). An owner's slot
+  number is kept in a per-owner entry written with `set` too, renewed with
+  the value.
+- **Counting:** at refresh, owners are counted from the live slot values,
+  deduplicated by the owner hash they hold, never by counting slots.
+- **Refresh:** FOCA has no periodic hook and the store can't list keys, so
+  aggregates are refreshed lazily, in the event hook (off the request
+  path), by the first event of the tool after `aggregate_refresh` (default
+  24 hours): an `increment` with `limit=1` and a time to live of
+  `aggregate_refresh` on a per-tool key lets one caller win, also across
+  replicas. It reads at most `aggregate_slots` entries within the hook's
+  timeout; a refresh that runs out of time keeps the previous aggregate.
+  Creating a task reads only the stored aggregate.
 
 ### Who can learn what
 
@@ -243,11 +273,16 @@ count, one value per owner, trimmed; skewing them takes many accounts. The
 advice names its basis (own tasks or aggregate), and it never changes
 tasks.
 
-proTES' documentation says that measured values are for the owner's
-advice, never for comparisons between users. Aggregated advice compares no
-users, but it does use one user's values in advice for another. Before
-aggregates are built, proTES' wording needs to say whether that is allowed
-(for example, in the same change that adds `measured` to the event).
+Aggregates go against three rules of proTES today: plugins "must not
+serve what they learn from events to anyone else" (plugins page,
+"Finished tasks"); measured values are task details, for the owner only
+(configuration page, "Measured usage"); and measured values are advice for
+the owner, never for comparisons between users (API page, "Usage of a
+task"). Aggregated advice compares no users and serves only rounded,
+trimmed values over at least 10 owners, but it does use one user's values
+in advice for another. So aggregates need proTES to change these rules for
+anonymous aggregates with such minimums before they are built; until
+then, only the owner scope can be built.
 
 ### The annotation is personal data
 
@@ -357,9 +392,9 @@ shared modules are copied (and checked by `tests/test_shared_modules.py`).
 
 Admin settings (`Config`): `min_samples` (5), `samples` (20), `headroom`
 (1.25), `retention` (30 days), `pending_ttl` (7 days), `max_new_keys` (50
-a day), `client_scope` (`none`), `aggregate` (`false`),
+per `retention`), `max_pending` (1000), `client_scope` (`none`), `aggregate` (`false`),
 `min_aggregate_tasks` (5), `min_aggregate_owners` (10), `aggregate_images`
-(empty), `aggregate_slots` (1000), `aggregate_refresh` (24 hours). No
+(empty), `aggregate_slots` (100), `aggregate_refresh` (24 hours). No
 client parameters: an owner who wants no advice uses a pipeline or preset
 without the plugin.
 
@@ -369,7 +404,8 @@ without the plugin.
   executors, no arguments in the key); samples from events (each state,
   with and without `measured`, checked and unchecked executors, exit code
   137 without OOM kills); deduplication (the same event twice gives one
-  sample); slots and summaries; the limit on new keys; each rule,
+  sample); slots and summaries; the limits on new keys and pending
+  entries; cores used capped and tiny wall times skipped; each rule,
   including memory that ran out and the core-count rule.
 - **Privacy tests:** one owner's samples never appear in another's advice;
   pairs of client and user are kept apart; tasks of service clients without
@@ -377,8 +413,8 @@ without the plugin.
   either minimum; owners are counted by `user_id`, so a client naming many
   users counts once; an owner with many tasks counts once; memory never
   enters aggregates; tools outside `aggregate_images` are never aggregated;
-  trimming, rounding and refresh; owners counted from live values after
-  some expired.
+  trimming, rounding and the refresh lock; owners counted from live values
+  after some expired, and an owner who keeps writing counted once.
 - **FOCA's contract checks**, tests through the engine with the plugin
   test kit's harness (create a task, finish it, create the next: the
   advice is in the annotation), and a pipeline test through the installed
