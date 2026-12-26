@@ -20,7 +20,7 @@ are kept or dropped, as the admin configures.
 | Maturity | experimental |
 | Data transfers | none (service infos come from the candidate backends, requested without request data; see [Requests](#requests)) |
 | Data stored | none (the cache is in the memory of each process) |
-| FOCA | 0.24 (`>=0.24.0,<0.25`; see [FOCA versions](#foca-versions)) |
+| FOCA | 0.24 and 0.25 (`>=0.24.0,<0.26`; see [FOCA versions](#foca-versions)) |
 
 ## What it does
 
@@ -173,9 +173,9 @@ The plugin has no parameters (`params`).
 
 The plugin works on WES run requests as FOCA's plugin API defines them
 (`foca.plugins.wes`), which FOCA releases from 0.23.0 on. Like all
-plugins of the repository, it supports the current FOCA minor version
-only (`foca>=0.24.0,<0.25`); CI tests it with FOCA 0.24.0 and FOCA's
-`dev` branch. The repository's development environment still installs
+plugins of the repository, it supports FOCA 0.24 and 0.25
+(`foca>=0.24.0,<0.26`); CI tests it with FOCA 0.24.0, FOCA 0.25.0 and
+FOCA's `dev` branch. The repository's development environment still installs
 FOCA from `dev` (the Git source in the root `pyproject.toml`,
 `[tool.uv.sources]`, locked to a commit in `uv.lock`), and the
 dependency audit (pip-audit) skips FOCA, as it can't audit Git sources;

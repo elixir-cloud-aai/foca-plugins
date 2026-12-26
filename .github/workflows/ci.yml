@@ -30,6 +30,11 @@ env:
   # this version; update it by hand, with `uv.lock` re-locked by the same
   # version, as in `release.yml`)
   UV_VERSION: "0.12.13"
+  # The first releases of the lowest and the newest FOCA minor version that
+  # the plugins support (`foca>=0.24.0,<0.26`), tested by the job `test`; see
+  # "New FOCA versions" in `docs/releasing.md`
+  FOCA_LOWEST: "0.24.0"
+  FOCA_NEWEST: "0.25.0"
 
 # Cancel superseded runs of a pull request (the newest run decides, see the
 # gate `passed`); runs for pushes get their own group, so that queued runs
@@ -143,14 +148,13 @@ jobs:
   # One entry per affected plugin, Python version and FOCA version. Python:
   # the lowest and highest versions that FOCA declares and tests (3.11 and
   # 3.15, its `requires-python` and classifiers), and the default (3.13, the
-  # newest in its security phase), which reports coverage with the entry
-  # marked `coverage`; all gate, as in FOCA. FOCA: the plugins support one
-  # FOCA minor at a time (`foca>=0.24.0,<0.25`), so its first release,
-  # 0.24.0, and FOCA's `dev` branch, so that changes of the plugin API show
-  # before FOCA releases them (for the next minor, replace the release here
-  # and in the step `Check FOCA version` when the plugins' bounds are
-  # raised, see "New FOCA versions" in `docs/releasing.md`). Entries with a
-  # FOCA version that a plugin's `foca` requirement excludes skip the checks
+  # newest in its security phase), which reports coverage (from the lowest
+  # FOCA release); all gate, as in FOCA. FOCA: the lowest and the newest
+  # release that the plugins support (`FOCA_LOWEST` and `FOCA_NEWEST`), in
+  # one entry (`releases`), one after the other, as the setup of an entry
+  # takes longer than its tests; and FOCA's `dev` branch, so that changes of
+  # the plugin API show before FOCA releases them. The checks are skipped for
+  # a release that a plugin's `foca` requirement excludes
   test:
     name: Test (${{ matrix.package.name }}, Python ${{ matrix.python-version }}, FOCA ${{ matrix.foca }})
     needs: changes
@@ -162,14 +166,7 @@ jobs:
       matrix:
         package: ${{ fromJSON(needs.changes.outputs.packages) }}
         python-version: ["3.11", "3.13", "3.15"]
-        foca: ["0.24.0", dev]
-        include:
-          - foca: "0.24.0"
-            foca-spec: "foca==0.24.0"
-            # The entry that reports coverage (with the default Python)
-            coverage: true
-          - foca: dev
-            foca-spec: "foca @ git+https://github.com/elixir-cloud-aai/foca@dev"
+        foca: [releases, dev]
     env:
       PACKAGE: ${{ matrix.package.path }}
       NAME: ${{ matrix.package.name }}
@@ -184,8 +181,8 @@ jobs:
           python-version: ${{ matrix.python-version }}
       # Only this plugin and its dependencies (from `uv.lock`), so that it
       # can't rely on those of other plugins, then the FOCA version of the
-      # entry, which replaces the locked one (for `dev`, its current head,
-      # from Git)
+      # entry, which replaces the locked one (the lowest release, or the
+      # current head of `dev`, from Git)
       # The uv version's checksum is verified by the action
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -193,7 +190,10 @@ jobs:
           version: ${{ env.UV_VERSION }}
       - name: Install dependencies
         env:
-          FOCA_SPEC: ${{ matrix.foca-spec }}
+          FOCA_SPEC: >-
+            ${{ matrix.foca == 'dev'
+              && 'foca @ git+https://github.com/elixir-cloud-aai/foca@dev'
+              || format('foca=={0}', env.FOCA_LOWEST) }}
         run: |
           uv sync --locked --package "${NAME}" --group dev --python "$(which python)"
           uv pip install --reinstall-package foca "${FOCA_SPEC}"
@@ -201,14 +201,14 @@ jobs:
       # Whether the plugin's `foca` requirement allows the installed FOCA
       # release (the further steps run only then, so that, e.g., a plugin
       # that needs FOCA's `dev` branch skips the releases; the `dev` entry
-      # always runs, so that no plugin skips all), and the oldest version
-      # of the matrix (if not, the `dev` entry reports coverage)
+      # always runs, so that no plugin skips all), and the lowest release
+      # (if not, the `dev` entry reports coverage)
       - name: Check FOCA version
         id: foca
         env:
           DEV: ${{ matrix.foca == 'dev' && '--dev' || '' }}
         run: |
-          python -m scripts.packages foca "${PACKAGE}" 0.24.0 ${DEV:+"${DEV}"} | tee -a "$GITHUB_OUTPUT"
+          python -m scripts.packages foca "${PACKAGE}" "${FOCA_LOWEST}" ${DEV:+"${DEV}"} | tee -a "$GITHUB_OUTPUT"
       - name: Lint
         if: ${{ steps.foca.outputs.supported == 'true' }}
         run: |
@@ -232,13 +232,13 @@ jobs:
       # only on pushes to this repository: pull requests from forks and
       # Dependabot get no access to the Codecov token, and forks have none
       # (their CI passes on the tests and the coverage threshold alone).
-      # Plugins that don't support the oldest FOCA version report from the
+      # Plugins that don't support the lowest FOCA release report from the
       # entry of FOCA's `dev` branch
       - name: Submit report to Codecov
         if: >-
           ${{ matrix.python-version == '3.13' &&
             steps.foca.outputs.supported == 'true' && (
-              matrix.coverage && steps.foca.outputs.oldest == 'true' ||
+              matrix.foca == 'releases' && steps.foca.outputs.oldest == 'true' ||
               matrix.foca == 'dev' && steps.foca.outputs.oldest != 'true') }}
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
@@ -255,6 +255,22 @@ jobs:
             --no-hashes --format requirements-txt -o "${RUNNER_TEMP}/requirements.txt"
           pip-audit --requirement "${RUNNER_TEMP}/requirements.txt" --no-deps \
             --disable-pip --progress-spinner off
+      # The newest FOCA release, in the environment of the lowest one; only
+      # the checks that depend on FOCA
+      - name: Install newest FOCA release
+        id: newest
+        if: ${{ matrix.foca == 'releases' && env.FOCA_NEWEST != env.FOCA_LOWEST }}
+        run: |
+          uv pip install --reinstall-package foca "foca==${FOCA_NEWEST}"
+          python -m scripts.packages foca "${PACKAGE}" "${FOCA_LOWEST}" | tee -a "$GITHUB_OUTPUT"
+      - name: Check types (newest FOCA release)
+        if: ${{ steps.newest.outputs.supported == 'true' }}
+        run: python -m scripts.packages mypy "${PACKAGE}"
+      - name: Run tests (newest FOCA release)
+        if: ${{ steps.newest.outputs.supported == 'true' }}
+        run: |
+          coverage run --source "${PACKAGE}/src" -m pytest "${PACKAGE}"
+          coverage report
   # The tests of the repository's own scripts (`scripts/`) and docs hooks
   # (`docs/hooks.py`), at 100% coverage
   scripts:

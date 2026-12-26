@@ -37,10 +37,10 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    # The current FOCA minor only (the plugin store's `max_ttl`,
-    # `Store.max_ttl`, foca#870, is new in FOCA 0.24.0): raise both bounds
-    # to the next minor in the release that supports it
-    "foca>=0.24.0,<0.25",
+    # The FOCA minors that CI tests (the plugin store's `max_ttl`,
+    # `Store.max_ttl`, foca#870, is new in FOCA 0.24.0), the same for all
+    # plugins; see "New FOCA versions" in the docs ("Releasing")
+    "foca>=0.24.0,<0.26",
     "pydantic>=2.7,<3",
 ]
 
