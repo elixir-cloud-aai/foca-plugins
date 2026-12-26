@@ -21,6 +21,11 @@ in the docs).
   they staged; other owners' directories are still mapped into the
   caller's (#164, #170).
 
+### Maintenance
+
+- Support FOCA 0.25 (`foca>=0.24.0,<0.26`), tested against FOCA 0.24.0,
+  FOCA 0.25.0 and FOCA's `dev` branch (#180, #181).
+
 ## 0.2.0
 
 Owner directories (breaking): each owner's objects are kept in a
