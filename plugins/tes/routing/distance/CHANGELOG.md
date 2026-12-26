@@ -18,6 +18,11 @@ in the docs).
 - Show in the README only how to add the GeoIP database to a gateway
   image; the docs page "Gateway images" describes the rest (#105).
 
+### Maintenance
+
+- Support FOCA 0.25 (`foca>=0.24.0,<0.26`), tested against FOCA 0.24.0,
+  FOCA 0.25.0 and FOCA's `dev` branch (#180, #181).
+
 ## 0.3.0
 
 The plugin can now record the bytes of each routed task's inputs per

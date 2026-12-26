@@ -26,10 +26,10 @@ The meta distribution `foca-plugins` has no code, only extras that pin
 plugins of this repository to exact versions. Each release of it is a
 **release train** (a semantic version, set by the changes of its pins; see
 [Releasing](releasing.md#versions)): plugins tested together against the
-FOCA minor version that it declares. From 0.5.0 on, the plugins and the
-release trains support one FOCA minor version at a time, the current one
-(0.5.0 and 0.6.0: FOCA 0.24, `foca>=0.24.0,<0.25`); a new FOCA minor
-version comes with new plugin releases and a new train. For an older FOCA,
+FOCA minor versions that it declares: 0.5.0 and 0.6.0 support FOCA 0.24
+only (`foca>=0.24.0,<0.25`), the next train FOCA 0.24 and 0.25
+(`foca>=0.24.0,<0.26`). Support for a new FOCA minor version comes with
+new plugin releases and a new train. For an older FOCA,
 install an older train (0.4.0: FOCA 0.19 to 0.23) or older plugin
 releases.
 
@@ -41,7 +41,7 @@ releases.
 | `foca-plugins[experimental]` | all experimental plugins | all six plugins |
 
 The column "Now" shows the extras on `dev`, for the next release train;
-those of `foca-plugins` 0.6.0 are the same; all need FOCA 0.24.
+those of `foca-plugins` 0.6.0 are the same, in releases for FOCA 0.24 only.
 `wes.workflow.trs`, `wes.workflow.git` and `wes.routing.workflow-type` are
 in no extra yet: they are not released yet, although FOCA 0.23.0 released
 the WES run requests of its plugin API that they need; they join a later
@@ -69,8 +69,8 @@ example):
 pip install "foca-plugin-tes-routing-distance==0.3.0" "org-example-cost-routing==<version>"
 ```
 
-Each plugin declares the FOCA minor version that it supports
-(`foca>=X,<Y`, for example `foca>=0.24.0,<0.25`) and its plugin API
+Each plugin declares the FOCA minor versions that it supports
+(`foca>=X,<Y`, for example `foca>=0.24.0,<0.26`) and its plugin API
 version; FOCA refuses plugins of another API version at startup.
 Installers that resolve an older FOCA pick older plugin releases, if any
 support it.

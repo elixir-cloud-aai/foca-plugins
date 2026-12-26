@@ -7,6 +7,13 @@ Features, Security, Fixes, Documentation, Maintenance; empty ones left
 out), each entry with its issue and pull request numbers (see "Releasing"
 in the docs).
 
+## Unreleased
+
+### Maintenance
+
+- Support FOCA 0.25 (`foca>=0.24.0,<0.26`), tested against FOCA 0.24.0,
+  FOCA 0.25.0 and FOCA's `dev` branch (#180, #181).
+
 ## 0.1.0
 
 The first release of the plugin (experimental): it orders the backends of

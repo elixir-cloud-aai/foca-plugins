@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import re
 import subprocess
 from typing import Any
 
@@ -248,3 +249,29 @@ def test_main_foca(
     monkeypatch.setattr(packages, "version", lambda _: "0.24.1.dev2")
     assert packages.main(["foca", NOOP.path, "0.19.0", "--dev"], repo) == 0
     assert capsys.readouterr().out == "supported=true\noldest=false\n"
+
+
+def test_foca_range_tested_by_ci() -> None:
+    """The packages allow the FOCA minor versions that CI tests, and no others.
+
+    CI skips the FOCA releases that a plugin's requirement excludes, so a
+    forgotten bound wouldn't fail there. Plugins may have a higher lower
+    bound (up to a later patch release of the newest minor version); the
+    template and the meta distribution allow both releases.
+    """
+    workflow = (packages.ROOT / ".github/workflows/ci.yml").read_text()
+    versions = [
+        re.findall(rf'^  FOCA_{end}: "(.+)"$', workflow, re.MULTILINE)
+        for end in ("LOWEST", "NEWEST")
+    ]
+    assert [len(found) for found in versions] == [1, 1]
+    lowest, newest = (found[0] for found in versions)
+    first, last = (int(release.split(".")[1]) for release in (lowest, newest))
+    # The last patch releases before the range and in it, the first one after
+    edges = [f"0.{first - 1}.999", f"0.{last}.999", f"0.{last + 1}.0"]
+    for package in packages.discover():
+        allowed = packages.supports_foca(package.path, edges)
+        assert allowed == [False, True, False], package
+    for package in (META, NOOP):
+        both = packages.supports_foca(package.path, [lowest, newest])
+        assert both == [True, True], package

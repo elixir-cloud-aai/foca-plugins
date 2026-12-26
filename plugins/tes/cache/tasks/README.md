@@ -20,7 +20,7 @@ outputs still hold what they wrote.
 | Maturity | experimental |
 | Data transfers | none by default; with `probe_etags`, `HEAD` requests to the hosts of task inputs (see [Data transfers](#data-transfers)) |
 | Data stored | task and backend identifiers per owner and cache key, and the last writers of output URLs, by hashes (see [Data stored](#data-stored)) |
-| FOCA | 0.24 (`>=0.24.0,<0.25`) |
+| FOCA | 0.24 and 0.25 (`>=0.24.0,<0.26`) |
 
 The design, its limits and how to show the savings are in
 [`DESIGN.md`](DESIGN.md).
