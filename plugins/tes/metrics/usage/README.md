@@ -24,7 +24,7 @@ preset; values are reported by the task, not verified.
 | Maturity | experimental |
 | Data transfers | none |
 | Data stored | none (no plugin store) |
-| FOCA | 0.24 (`>=0.24.0,<0.25`) |
+| FOCA | 0.24 and 0.25 (`>=0.24.0,<0.26`) |
 
 TES 1.1 has no fields for measured usage, so the plugin is a workaround: the
 task measures itself and reports through its own output. The contract that
