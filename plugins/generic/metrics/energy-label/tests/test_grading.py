@@ -17,10 +17,11 @@ from foca_plugins.generic.metrics.energy_label.grading import (
     BASIS,
     GRADES,
     MAX_CLASS_LENGTH,
+    OWNER_TAG_LENGTH,
     EnergyGrader,
     GradingConfig,
-    band_edges,
     grade,
+    owner_tag,
     peer_class,
     percentile,
     task_values,
@@ -78,6 +79,8 @@ def make_footprint(
     }
 
 
+OWNER = "alice"
+
 TOOL = {
     "name": "samtools",
     "repository": "quay.io/biocontainers/samtools",
@@ -108,6 +111,7 @@ def seed(
     g: EnergyGrader,
     co2e: bool = True,
     prefix: str = "seed",
+    owner: str | None = None,
 ) -> None:
     """Grade tasks of the class of `TOOL`, so that they become peers.
 
@@ -118,10 +122,13 @@ def seed(
         g: Grader.
         co2e: Whether the tasks have emissions.
         prefix: Start of the tasks' identifiers.
+        owner: Owner of all tasks; each task has an owner of its own if
+            not given.
     """
     for index, value in enumerate(values):
         g.label(
             f"{prefix}-{index}",
+            f"{prefix}-owner-{index}" if owner is None else owner,
             TOOL,
             make_footprint(
                 energy_kwh=value * 2.0, g_co2e=value * 100.0 if co2e else None
@@ -249,23 +256,13 @@ def test_grade_cuts_seven_bands(value: float, expected: str) -> None:
     assert GRADES == "ABCDEFG"
 
 
-def test_band_edges_are_quantiles() -> None:
-    """Six edges between the seven bands, increasing."""
-    edges = band_edges([float(v) for v in range(1, 8)])
-    assert edges == pytest.approx(
-        [1.857143, 2.714286, 3.571429, 4.428571, 5.285714, 6.142857], rel=1e-5
-    )
-    assert edges == sorted(edges)
-    assert band_edges([4.0] * 3) == [4.0] * 6
-
-
 # settings
 
 
 def test_settings_have_defaults() -> None:
-    """At least 20 peers, out of the last 100 tasks of a class."""
+    """At least 20 peers of 5 other owners, out of the last 100 tasks."""
     config = GradingConfig()
-    assert (config.min_peers, config.window) == (20, 100)
+    assert (config.min_peers, config.min_owners, config.window) == (20, 5, 100)
 
 
 @pytest.mark.parametrize(
@@ -274,11 +271,16 @@ def test_settings_have_defaults() -> None:
         {"min_peers": 4},
         {"window": 1001},
         {"min_peers": 50, "window": 40},
+        {"min_owners": 0},
+        {"min_peers": 5, "min_owners": 6},
         {"other": 1},
     ],
 )
 def test_settings_are_validated(data: dict[str, Any]) -> None:
-    """At least 5 peers (as proTES' aggregates), a window that holds them.
+    """Settings outside their ranges are refused.
+
+    At least 5 peers (as proTES' aggregates), a window that holds them, at
+    least one other owner, and no more owners than peers.
 
     Args:
         data: Invalid settings.
@@ -294,9 +296,11 @@ def test_label_needs_min_peers() -> None:
     """The first tasks of a class get no label; later ones do."""
     store, g = make_store(), grader()
     seed(store, [1.0, 2.0, 3.0, 4.0], g)
-    assert g.label("t", TOOL, make_footprint(), store) is None
+    assert g.label("t", OWNER, TOOL, make_footprint(), store) is None
     seed(store, [5.0], g, prefix="more")  # with the task above: 6 peers
-    note = g.label("u", TOOL, make_footprint(energy_kwh=2.0, g_co2e=100.0), store)
+    note = g.label(
+        "u", OWNER, TOOL, make_footprint(energy_kwh=2.0, g_co2e=100.0), store
+    )
     assert note is not None
     assert note["basis"] == BASIS
     assert note["class"] == "https://bio.tools/samtools@1.17"
@@ -306,37 +310,91 @@ def test_label_grades_both_values() -> None:
     """Requested energy and CO2e are graded against the peers' values."""
     store, g = make_store(), grader()
     seed(store, [float(v) for v in range(1, 15)], g)
-    note = g.label("t", TOOL, make_footprint(energy_kwh=2.0, g_co2e=1500.0), store)
+    note = g.label(
+        "t", OWNER, TOOL, make_footprint(energy_kwh=2.0, g_co2e=1500.0), store
+    )
     assert note is not None
     energy, co2e = note["requested_energy"], note["co2e"]
     assert energy["grade"] == "A"  # 1 kWh before PUE, lowest but one
     assert energy["peers"] == 14
     assert energy["value_kwh"] == pytest.approx(1.0)
-    assert len(energy["band_edges_kwh"]) == 6
     assert co2e["grade"] == "G"  # 1500 g, above all peers
     assert co2e["percentile"] == 1.0
     assert co2e["peers"] == 14
     assert co2e["value_g"] == 1500.0
-    assert len(co2e["band_edges_g"]) == 6
     assert note["scale"].startswith("A (lowest) to G (highest)")
 
 
-def test_label_has_no_peer_values_or_owners() -> None:
-    """The note holds aggregates only: no other task's value or identifier."""
+@pytest.mark.parametrize("count", [5, 6, 8, 15, 22])
+def test_label_has_no_peer_values_or_owners(count: int) -> None:
+    """The note holds the task's own values and aggregates only.
+
+    No band edges or other values that may equal a peer's (e.g., quantiles
+    of 8 or 22 peers), no identifiers or owners.
+
+    Args:
+        count: Number of peers.
+    """
     store, g = make_store(), grader()
-    values = [1.111, 2.222, 3.333, 4.444, 5.555, 6.666]
+    values = [1.111 * (index + 1) for index in range(count)]
     seed(store, values, g)
-    note = g.label("t", TOOL, make_footprint(), store)
+    note = g.label("t", OWNER, TOOL, make_footprint(energy_kwh=0.5), store)
+    assert note is not None
+    assert set(note) == {"basis", "class", "scale", "requested_energy", "co2e"}
+    assert set(note["requested_energy"]) == {
+        "grade",
+        "percentile",
+        "peers",
+        "value_kwh",
+    }
+    assert set(note["co2e"]) == {"grade", "percentile", "peers", "value_g"}
     text = json.dumps(note)
     assert "seed-" not in text
-    assert not any(str(v) in text for v in values)
+    assert OWNER not in text
+
+
+def test_own_tasks_dont_count_as_other_owners() -> None:
+    """A user's own earlier tasks don't make up the owners of a grade.
+
+    Otherwise, a user could grade tasks of their own against one other
+    user's task and learn its value.
+    """
+    store, g = make_store(), grader(min_owners=1)
+    seed(store, [0.0, 0.0, 100.0, 100.0], g, owner=OWNER)
+    assert g.label("t", OWNER, TOOL, make_footprint(), store) is None
+    seed(store, [0.4242], g, prefix="victim")
+    note = g.label("u", OWNER, TOOL, make_footprint(), store)
+    assert note is not None  # one other owner, as min_owners allows
+    strict = grader()
+    assert strict.label("v", OWNER, TOOL, make_footprint(), store) is None
+
+
+def test_label_needs_min_owners() -> None:
+    """Peers of too few other owners give no grade."""
+    store, g = make_store(), grader(min_peers=6, min_owners=3)
+    seed(store, [1.0, 2.0, 3.0], g, owner="bob")
+    seed(store, [1.0, 2.0, 3.0], g, owner="carol", prefix="c")
+    assert g.label("t", OWNER, TOOL, make_footprint(), store) is None
+    seed(store, [1.0], g, owner="dave", prefix="d")
+    assert g.label("u", OWNER, TOOL, make_footprint(), store) is not None
+
+
+def test_tasks_without_owner_count_for_no_owner() -> None:
+    """Peers without owner count as peers, not as owners."""
+    store, g = make_store(), grader()
+    for index in range(5):
+        g.label(f"x{index}", None, TOOL, make_footprint(), store)
+    assert g.label("t", OWNER, TOOL, make_footprint(), store) is None
+    assert owner_tag(store, None) is None
+    assert owner_tag(store, "") is None
+    assert len(owner_tag(store, OWNER) or "") == OWNER_TAG_LENGTH
 
 
 def test_label_without_co2e_grades_energy_only() -> None:
     """Tasks without emissions get only the energy grade."""
     store, g = make_store(), grader()
     seed(store, [1.0, 2.0, 3.0, 4.0, 5.0], g)
-    note = g.label("t", TOOL, make_footprint(g_co2e=None), store)
+    note = g.label("t", OWNER, TOOL, make_footprint(g_co2e=None), store)
     assert note is not None
     assert "co2e" not in note
     assert note["requested_energy"]["peers"] == 5
@@ -346,7 +404,7 @@ def test_label_counts_co2e_peers_apart() -> None:
     """Peers without emissions don't count for the CO2e grade."""
     store, g = make_store(), grader()
     seed(store, [1.0, 2.0, 3.0, 4.0, 5.0], g, co2e=False)
-    note = g.label("t", TOOL, make_footprint(), store)
+    note = g.label("t", OWNER, TOOL, make_footprint(), store)
     assert note is not None
     assert "co2e" not in note
 
@@ -355,11 +413,11 @@ def test_label_is_kept_for_a_task_delivered_again() -> None:
     """A task delivered again gets its first label and isn't a peer twice."""
     store, g = make_store(), grader()
     seed(store, [1.0, 2.0, 3.0, 4.0, 5.0], g)
-    first = g.label("t", TOOL, make_footprint(), store)
+    first = g.label("t", OWNER, TOOL, make_footprint(), store)
     seed(store, [9.0, 9.0, 9.0], g)  # seed-0 to seed-2 again: no new peers
-    again = g.label("t", TOOL, make_footprint(energy_kwh=100.0), store)
+    again = g.label("t", OWNER, TOOL, make_footprint(energy_kwh=100.0), store)
     assert again == first
-    later = g.label("u", TOOL, make_footprint(), store)
+    later = g.label("u", OWNER, TOOL, make_footprint(), store)
     assert later is not None
     assert later["requested_energy"]["peers"] == 6
 
@@ -367,9 +425,9 @@ def test_label_is_kept_for_a_task_delivered_again() -> None:
 def test_label_none_is_kept_for_a_task_delivered_again() -> None:
     """A task without label keeps none when delivered again."""
     store, g = make_store(), grader()
-    assert g.label("t", TOOL, make_footprint(), store) is None
+    assert g.label("t", OWNER, TOOL, make_footprint(), store) is None
     seed(store, [1.0, 2.0, 3.0, 4.0, 5.0], g)
-    assert g.label("t", TOOL, make_footprint(), store) is None
+    assert g.label("t", OWNER, TOOL, make_footprint(), store) is None
 
 
 @pytest.mark.parametrize(
@@ -385,7 +443,7 @@ def test_label_needs_class_and_values(tool: Any, footprint: Any) -> None:
     """
     backend = MemoryStoreBackend()
     store, g = make_store(backend), grader()
-    assert g.label("t", tool, footprint, store) is None
+    assert g.label("t", OWNER, tool, footprint, store) is None
     assert not backend.get(
         store.namespace, store.key_for("task", "t"), datetime.now(UTC), 1.0
     )
@@ -395,7 +453,7 @@ def test_label_keeps_window() -> None:
     """Only the last `window` tasks of a class are peers."""
     store, g = make_store(), grader(window=6)
     seed(store, [100.0] * 6 + [1.0] * 6, g)
-    note = g.label("t", TOOL, make_footprint(energy_kwh=2.0), store)
+    note = g.label("t", OWNER, TOOL, make_footprint(energy_kwh=2.0), store)
     assert note is not None
     assert note["requested_energy"]["peers"] == 6
     assert note["requested_energy"]["grade"] == "D"  # ties with all peers
@@ -421,7 +479,7 @@ def test_label_without_room_still_answers(caplog: pytest.LogCaptureFixture) -> N
     full = MagicMock(wraps=store)
     full.set.side_effect = StoreFullError("full")
     with caplog.at_level(logging.WARNING):
-        note = g.label("t", TOOL, make_footprint(), full)
+        note = g.label("t", OWNER, TOOL, make_footprint(), full)
     assert note is not None
     assert "not stored" in caplog.text
 
@@ -436,7 +494,10 @@ def test_label_with_failing_store_answers_nothing(
     """
     backend = MagicMock(**{"get.side_effect": StoreError("down")})
     with caplog.at_level(logging.WARNING):
-        assert grader().label("t", TOOL, make_footprint(), make_store(backend)) is None
+        assert (
+            grader().label("t", OWNER, TOOL, make_footprint(), make_store(backend))
+            is None
+        )
     assert "store failed" in caplog.text
     assert "samtools" not in caplog.text
 
@@ -446,12 +507,17 @@ def test_label_ignores_invalid_stored_entries() -> None:
     store, g = make_store(), grader()
     store.set(store.key_for("class", peer_class(TOOL) or ""), {"not": "a list"})
     store.set(store.key_for("task", "t"), "not a mapping")
-    assert g.label("t", TOOL, make_footprint(), store) is None
+    assert g.label("t", OWNER, TOOL, make_footprint(), store) is None
     peers = store.get(store.key_for("class", peer_class(TOOL) or ""))
-    assert peers == [[0.1, 50.0]]
-    store.set(store.key_for("class", peer_class(TOOL) or ""), [[1.0], "x", [-1, 2]])
-    assert g.label("u", TOOL, make_footprint(), store) is None
-    assert store.get(store.key_for("class", peer_class(TOOL) or "")) == [[0.1, 50.0]]
+    assert peers == [[0.1, 50.0, owner_tag(store, OWNER)]]
+    store.set(
+        store.key_for("class", peer_class(TOOL) or ""),
+        [[1.0, 2.0], "x", [-1, 2, None], [1.0, None, "ABCDEFGH"], [1.0, "1", None]],
+    )
+    assert g.label("u", OWNER, TOOL, make_footprint(), store) is None
+    assert store.get(store.key_for("class", peer_class(TOOL) or "")) == [
+        [0.1, 50.0, owner_tag(store, OWNER)]
+    ]
 
 
 def test_label_without_room_for_one_peer(caplog: pytest.LogCaptureFixture) -> None:
@@ -462,7 +528,7 @@ def test_label_without_room_for_one_peer(caplog: pytest.LogCaptureFixture) -> No
     """
     store = make_store(max_entry_size=10)
     with caplog.at_level(logging.WARNING):
-        assert grader().label("t", TOOL, make_footprint(), store) is None
+        assert grader().label("t", OWNER, TOOL, make_footprint(), store) is None
     assert "not stored as a peer" in caplog.text
     assert store.get(store.key_for("class", peer_class(TOOL) or "")) is None
 
@@ -472,10 +538,10 @@ def test_label_of_a_task_is_kept_for_a_day() -> None:
     now = [datetime(2027, 1, 4, tzinfo=UTC)]
     store, g = make_store(clock=lambda: now[0]), grader()
     seed(store, [1.0, 2.0, 3.0, 4.0, 5.0], g)
-    first = g.label("t", TOOL, make_footprint(), store)
+    first = g.label("t", OWNER, TOOL, make_footprint(), store)
     now[0] += timedelta(hours=23)
-    assert g.label("t", TOOL, make_footprint(energy_kwh=100.0), store) == first
+    assert g.label("t", OWNER, TOOL, make_footprint(energy_kwh=100.0), store) == first
     now[0] += timedelta(hours=2)
-    later = g.label("t", TOOL, make_footprint(energy_kwh=100.0), store)
+    later = g.label("t", OWNER, TOOL, make_footprint(energy_kwh=100.0), store)
     assert later is not None
     assert later["requested_energy"]["grade"] == "G"

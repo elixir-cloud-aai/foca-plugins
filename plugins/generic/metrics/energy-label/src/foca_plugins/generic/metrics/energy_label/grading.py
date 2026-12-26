@@ -1,8 +1,8 @@
 """Grades of the energy that tasks requested, against earlier tasks.
 
-Shared by the energy label plugins (`generic.metrics.energy-label` and its
-TES variant): copies of this module must stay identical (cf.
-`tests/test_shared_modules.py` of the repository).
+Meant to be shared by the energy label plugins: `generic.metrics.energy-label`
+and its planned TES variant get identical copies, which the TES variant adds
+to `tests/test_shared_modules.py` of the repository.
 
 A gateway records, for each finished task, an allocation-based estimate of
 its energy and emissions (its footprint): the requested CPU cores and RAM
@@ -20,11 +20,15 @@ its grid. From the footprint, each task gets two values:
 Each value is graded against the same value of earlier tasks of the task's
 class (its tool: first identifier and version): the task's percentile among
 them (mid-rank for ties) is cut into seven equal bands, A (lowest) to G
-(highest). With fewer than `min_peers` earlier tasks, the value isn't
-graded. The earlier tasks are the last `window` tasks of the class, kept in
-the plugin store as their two values only, without owners or task
-identifiers; the note of a task holds aggregates only (percentile, band
-edges, number of peers), never another task's value.
+(highest). A value is graded only against at least `min_peers` earlier
+tasks of at least `min_owners` owners other than the task's own owner, so
+that nobody learns about another user's tasks by grading tasks of their own
+against them. The earlier tasks are the last `window` tasks of the class,
+kept in the plugin store as their two values and a short tag of their
+owner (part of a keyed hash, cf. :py:meth:`foca.plugins.Store.key_for`),
+without task identifiers. The note of a task holds its own values, its
+grades, its percentiles (two decimals) and the number of peers: no band
+edges or other values derived from single peers.
 
 Measured usage isn't graded: it is reported by the task, not verified, and
 must not be compared between users. The basis of the grades is always
@@ -32,14 +36,15 @@ named (:py:data:`BASIS`).
 
 A task delivered again (gateways deliver finished tasks at least once)
 gets the note that it got first, and isn't counted again: the note is kept
-per task for a day, under a key derived from the task identifier. Two tasks of a
-class that finish at the same moment may lose one of their values as a
-peer (the store has no atomic append): peers are approximate.
+per task for a day, under a key derived from the task identifier. Two
+tasks of a class that finish at the same moment may lose one of their
+values as a peer (the store has no atomic append): peers are approximate.
 """
 
 from collections.abc import Mapping, Sequence
 import logging
 import math
+import re
 from typing import Any
 
 from foca.plugins import Store, StoreError
@@ -65,11 +70,21 @@ SCALE = (
 MAX_CLASS_LENGTH = 512
 """Longest class (identifier and version), in characters."""
 
-SIGNIFICANT_DIGITS = 6
+SIGNIFICANT_DIGITS = 4
 """Significant digits of stored and shown values."""
+
+OWNER_TAG_LENGTH = 8
+"""Hexadecimal digits of the keyed hash of an owner kept with each peer: enough
+to tell owners apart, too few to look one up."""
+
+OWNER_TAG = re.compile(rf"[0-9a-f]{{{OWNER_TAG_LENGTH}}}")
+"""Form of the owner tags of peers."""
 
 CLASS_KEY = "class"
 """First part of the store keys of the peers of a class."""
+
+OWNER_KEY = "owner"
+"""First part of the keyed hashes of owners."""
 
 TASK_KEY = "task"
 """First part of the store keys of the notes of tasks."""
@@ -87,6 +102,9 @@ class GradingConfig(BaseModel):
         min_peers: Fewest earlier tasks of a class that a value is graded
             against; at least 5, as the minimum of anonymous aggregates of
             proTES (`min_aggregate_tasks`).
+        min_owners: Fewest owners of those earlier tasks, other than the
+            task's own owner; lower values let users learn more about the
+            tasks of others (1: one other user's tasks may decide a grade).
         window: Earlier tasks of a class that are kept, the most recent
             ones; at least `min_peers`.
     """
@@ -94,20 +112,24 @@ class GradingConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     min_peers: int = Field(default=20, ge=5, le=1000)
+    min_owners: int = Field(default=5, ge=1, le=1000)
     window: int = Field(default=100, ge=5, le=1000)
 
     @model_validator(mode="after")
     def _window_holds_peers(self) -> "GradingConfig":
-        """Check that the window holds the minimum of peers.
+        """Check that the window holds the minimum of peers and owners.
 
         Returns:
             The settings.
 
         Raises:
-            ValueError: The window is smaller than `min_peers`.
+            ValueError: The window is smaller than `min_peers`, or
+                `min_owners` is larger than `min_peers`.
         """
         if self.window < self.min_peers:
             raise ValueError("window must be at least min_peers")
+        if self.min_owners > self.min_peers:
+            raise ValueError("min_owners must be at most min_peers")
         return self
 
 
@@ -222,47 +244,45 @@ def grade(share: float) -> str:
     return GRADES[min(int(share * len(GRADES)), len(GRADES) - 1)]
 
 
-def band_edges(peers: Sequence[float]) -> list[float]:
-    """Get the values between the bands, as quantiles of the peers.
+def owner_tag(store: Store, owner: Any) -> str | None:
+    """Get the tag of an owner that is kept with its tasks as peers.
 
     Args:
-        peers: Values of the peers; at least one.
+        store: Plugin store, whose keyed hash (`key_for`) gives the tag.
+        owner: Owner of a task (e.g., its subject identifier), if known.
 
     Returns:
-        The six quantiles at 1/7 to 6/7 (linear interpolation between the
-        sorted values), rounded to `SIGNIFICANT_DIGITS` significant digits.
+        The last `OWNER_TAG_LENGTH` hexadecimal digits of the owner's keyed
+        hash; `None` without owner.
     """
-    ordered = sorted(peers)
-    last = len(ordered) - 1
-    edges = []
-    for band in range(1, len(GRADES)):
-        position = last * band / len(GRADES)
-        low = math.floor(position)
-        high = min(low + 1, last)
-        value = ordered[low] + (ordered[high] - ordered[low]) * (position - low)
-        edges.append(_round(value))
-    return edges
+    if not isinstance(owner, str) or not owner:
+        return None
+    return store.key_for(OWNER_KEY, owner)[-OWNER_TAG_LENGTH:]
 
 
-def _peers(value: Any) -> list[list[float | None]]:
+def _peers(value: Any) -> list[list[Any]]:
     """Get the peers of a class, as stored.
 
     Args:
-        value: Stored value: a list of `[energy, co2e]` pairs.
+        value: Stored value: a list of `[energy, co2e, owner tag]` items.
 
     Returns:
-        The valid pairs, in order; none if the value has another form.
+        The valid items, in order; none if the value has another form.
     """
     if not isinstance(value, list):
         return []
-    peers: list[list[float | None]] = []
+    peers: list[list[Any]] = []
     for item in value:
-        if not isinstance(item, list) or len(item) != 2:
+        if not isinstance(item, list) or len(item) != 3:
             continue
-        energy, co2e = _number(item[0]), _number(item[1])
+        energy, co2e, owner = _number(item[0]), _number(item[1]), item[2]
         if energy is None or (item[1] is not None and co2e is None):
             continue
-        peers.append([energy, co2e])
+        if owner is not None and not (
+            isinstance(owner, str) and OWNER_TAG.fullmatch(owner)
+        ):
+            continue
+        peers.append([energy, co2e, owner])
     return peers
 
 
@@ -282,32 +302,37 @@ class EnergyGrader:
         self.config = config
 
     def _graded(
-        self, value: float, peers: list[float], unit: str
+        self, value: float, peers: list[tuple[float, str | None]], unit: str
     ) -> dict[str, Any] | None:
         """Grade a value against peers.
 
         Args:
             value: Value of the task.
-            peers: Values of the peers.
-            unit: Suffix of the value's fields (`kwh`, `g`).
+            peers: Values of the peers, with their owner tags; the task's own
+                owner's tasks are left out of the owners already.
+            unit: Suffix of the value's field (`kwh`, `g`).
 
         Returns:
-            Grade, percentile, number of peers, band edges and the value;
-            `None` with fewer than `min_peers` peers.
+            Grade, percentile, number of peers and the value; `None` with
+            fewer than `min_peers` peers or `min_owners` other owners.
         """
-        if len(peers) < self.config.min_peers:
+        owners = {owner for _, owner in peers if owner is not None}
+        if len(peers) < self.config.min_peers or len(owners) < self.config.min_owners:
             return None
-        share = percentile(value, peers)
+        share = percentile(value, [peer for peer, _ in peers])
         return {
             "grade": grade(share),
-            "percentile": round(share, 3),
+            "percentile": round(share, 2),
             "peers": len(peers),
-            f"band_edges_{unit}": band_edges(peers),
             f"value_{unit}": _round(value),
         }
 
     def _note(
-        self, name: str, values: tuple[float, float | None], peers: list[list[Any]]
+        self,
+        name: str,
+        values: tuple[float, float | None],
+        peers: list[list[Any]],
+        own: str | None,
     ) -> dict[str, Any] | None:
         """Build the note of a task.
 
@@ -315,17 +340,23 @@ class EnergyGrader:
             name: Class of the task.
             values: Requested energy and CO2e of the task.
             peers: Peers of the class.
+            own: Tag of the task's owner, if known.
 
         Returns:
             The note; `None` if no value is graded.
         """
         energy, co2e = values
+        others = [(peer, None if owner == own else owner) for peer, _, owner in peers]
         grades: dict[str, Any] = {}
-        graded = self._graded(energy, [peer[0] for peer in peers], "kwh")
+        graded = self._graded(energy, others, "kwh")
         if graded is not None:
             grades["requested_energy"] = graded
         if co2e is not None:
-            emitted = [peer[1] for peer in peers if peer[1] is not None]
+            emitted = [
+                (peer[1], None if peer[2] == own else peer[2])
+                for peer in peers
+                if peer[1] is not None
+            ]
             graded = self._graded(co2e, emitted, "g")
             if graded is not None:
                 grades["co2e"] = graded
@@ -339,23 +370,24 @@ class EnergyGrader:
         Args:
             store: Plugin store.
             key: Key of the class.
-            peers: Peers, oldest first.
+            peers: Peers, oldest first; at least one.
 
         Raises:
             StoreError: The store failed or is full.
+            ValueError: Not even the newest peer fits into an entry.
         """
-        while True:
+        while len(peers) > 1:
             try:
                 store.set(key, peers)
                 return
             except ValueError:
                 # larger than the store's entries may be
-                if len(peers) <= 1:
-                    raise
                 peers = peers[len(peers) // 2 :]
+                logger.warning("Energy label: peers cut to the newest %d", len(peers))
+        store.set(key, peers)
 
     def label(
-        self, task_id: str, tool: Any, footprint: Any, store: Store
+        self, task_id: str, owner: Any, tool: Any, footprint: Any, store: Store
     ) -> dict[str, Any] | None:
         """Grade a finished task, and keep it as a peer of later tasks.
 
@@ -365,13 +397,15 @@ class EnergyGrader:
 
         Args:
             task_id: Identifier of the task.
+            owner: Owner of the task (e.g., its subject identifier), if
+                known; tasks without owner count for no owner.
             tool: Tool of the task (cf. :py:func:`peer_class`).
             footprint: Footprint of the task (cf. :py:func:`task_values`).
             store: Plugin store.
 
         Returns:
             The note, as for the first delivery of the task; `None` without
-            class or values, or if no value has enough peers.
+            class or values, or if no value has enough peers and owners.
         """
         name = peer_class(tool)
         values = task_values(footprint)
@@ -379,6 +413,7 @@ class EnergyGrader:
             return None
         task_key = store.key_for(TASK_KEY, task_id)
         class_key = store.key_for(CLASS_KEY, name)
+        own = owner_tag(store, owner)
         try:
             kept = store.get(task_key)
             if isinstance(kept, Mapping) and "note" in kept:
@@ -388,9 +423,9 @@ class EnergyGrader:
         except StoreError as exc:
             logger.warning("Energy label: plugin store failed: %s", exc)
             return None
-        note = self._note(name, values, peers)
+        note = self._note(name, values, peers, own)
         energy, co2e = values
-        peers.append([_round(energy), None if co2e is None else _round(co2e)])
+        peers.append([_round(energy), None if co2e is None else _round(co2e), own])
         # the note first: a task whose note is kept is never counted twice
         try:
             store.set(task_key, {"note": note}, ttl=TASK_TTL)

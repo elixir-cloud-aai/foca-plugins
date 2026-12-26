@@ -12,9 +12,11 @@ tool; a TES variant with the class rules of TES tasks is planned.
 The plugin works on the gateway hook `on_task_finished(event, store)`, which
 proTES calls once the usage record of a finished task is written, and
 answers with a note for the task's usage record. It needs these attributes
-of the event: `task_id`, `tool` (`identifiers`, `version`) and `footprint`
-(`estimate`, `energy_kwh`, `g_co2e`, `parameters.pue`). In request
-pipelines, it does nothing.
+of the event: `task_id`, `user_id`, `tool` (`identifiers`, `version`) and
+`footprint` (`estimate`, `energy_kwh`, `g_co2e`, `parameters.pue`). proTES
+passes `tool` and keeps the answer from the release with
+elixir-cloud-aai/proTES#639 on (not released yet); before, the plugin gives
+no notes. In request pipelines, it does nothing.
 
 The plugin API is documented in FOCA's `docs/plugins.md`
 (https://foca.readthedocs.io/en/latest/plugins/).
@@ -39,6 +41,8 @@ class EnergyLabelConfig(GradingConfig):
     Attributes:
         min_peers: Fewest earlier tasks of a class that a value is graded
             against (at least 5).
+        min_owners: Fewest owners of those tasks other than the task's own
+            owner (at least 1, at most `min_peers`).
         window: Earlier tasks of a class that are kept, the most recent
             ones (at least `min_peers`).
     """
@@ -67,6 +71,14 @@ class EnergyLabel(Plugin[EnergyLabelConfig, EnergyLabelParams]):
         " its CO2e, from the gateway's allocation-based footprint, A (lowest)"
         " to G (highest); on the gateway's hook for finished tasks, not in"
         " request pipelines."
+    )
+    data_stored = (
+        "Per class (tool and version): the requested energy and CO2e of its"
+        " last 'window' finished tasks, each with a short tag of a keyed hash"
+        " of its owner, without task identifiers; for up to the store's"
+        " 'max_ttl' after the class's last task",
+        "Per finished task, by a hash of its identifier: its note (grades,"
+        " percentiles, number of peers, its own values), for a day",
     )
 
     # Set by `setup()`, from the admin settings
@@ -98,7 +110,8 @@ class EnergyLabel(Plugin[EnergyLabelConfig, EnergyLabelParams]):
 
         Args:
             event: Finished task, as the gateway passes it (e.g., proTES'
-                `TaskFinished`), with `task_id`, `tool` and `footprint`.
+                `TaskFinished`), with `task_id`, `user_id`, `tool` and
+                `footprint`.
             store: The plugin's store; `None` if the gateway passes none.
 
         Returns:
@@ -111,6 +124,7 @@ class EnergyLabel(Plugin[EnergyLabelConfig, EnergyLabelParams]):
             return None
         return self.grader.label(
             task_id,
+            getattr(event, "user_id", None),
             getattr(event, "tool", None),
             getattr(event, "footprint", None),
             store,

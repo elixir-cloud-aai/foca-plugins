@@ -53,6 +53,7 @@ class Finished:
 
     Attributes:
         task_id: Identifier of the task.
+        user_id: Owner of the task.
         energy_kwh: Energy of the footprint (after PUE 2).
         g_co2e: Emissions of the footprint.
         tool: Tool of the task.
@@ -60,6 +61,7 @@ class Finished:
     """
 
     task_id: Any
+    user_id: str | None = "alice"
     energy_kwh: float = 0.2
     g_co2e: float | None = 50.0
     tool: Any = field(
@@ -146,12 +148,37 @@ def test_plugin_meets_contract() -> None:
     check_plugin_contract(EnergyLabel, config=CONFIG, plugin_id=PLUGIN_ID)
 
 
+def test_plugin_lists_stored_data() -> None:
+    """Clients and FOCA's store warnings learn what the plugin keeps."""
+    assert len(EnergyLabel.data_stored) == 2
+    assert "owner" in EnergyLabel.data_stored[0]
+
+
+def test_pipeline_step_keeps_requests() -> None:
+    """Listed as a pipeline step, the plugin leaves requests as they are."""
+    conf = PluginsConfig.model_validate(
+        {
+            "available": {PLUGIN_ID: {"config": CONFIG}},
+            "pipeline": [{"id": "label", "alternatives": [{"plugin": PLUGIN_ID}]}],
+        }
+    )
+    host = PluginHost(conf, api="tes")
+    try:
+        run = host.start(
+            make_inbound({"name": "task"}), Principal(subject="alice"), request_id="r1"
+        )
+        assert run.request().payload == {"name": "task"}
+        assert [(e.phase, e.outcome) for e in run.executions] == [("request", "ok")]
+    finally:
+        host.close()
+
+
 def test_settings_have_defaults() -> None:
     """Admin settings and parameters are optional."""
     config = make_plugin().grader.config
-    assert (config.min_peers, config.window) == (5, 50)
+    assert (config.min_peers, config.min_owners, config.window) == (5, 5, 50)
     defaults = EnergyLabel(PLUGIN_ID, EnergyLabelConfig()).grader.config
-    assert (defaults.min_peers, defaults.window) == (20, 100)
+    assert (defaults.min_peers, defaults.min_owners, defaults.window) == (20, 5, 100)
     assert EnergyLabelParams().model_dump() == {}
 
 
@@ -228,7 +255,7 @@ def test_loaded_plugin_grades_finished_tasks(host: PluginHost) -> None:
     assert isinstance(plugin, EnergyLabel)
     deadline = time.monotonic() + 10
     for index in range(5):
-        event = Finished(f"t{index}", energy_kwh=0.1 * (index + 1))
+        event = Finished(f"t{index}", f"user{index}", 0.1 * (index + 1))
         assert plugin.on_task_finished(event, host.store(PLUGIN_ID, deadline)) is None
     note = plugin.on_task_finished(
         Finished("big", energy_kwh=10.0, g_co2e=None),
@@ -243,7 +270,6 @@ def test_loaded_plugin_grades_finished_tasks(host: PluginHost) -> None:
             "grade": "G",
             "percentile": 1.0,
             "peers": 5,
-            "band_edges_kwh": note["requested_energy"]["band_edges_kwh"],
             "value_kwh": 5.0,
         },
     }
