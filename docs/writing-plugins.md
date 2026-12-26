@@ -106,6 +106,23 @@ instance serves all requests from several threads; idempotent `setup()`):
 - **Settings models** forbid unknown fields (`extra="forbid"`), so that
   typos in configurations fail at startup.
 
+### Gateway hooks
+
+Besides FOCA's pipeline hooks, a gateway app may call hooks of its own on
+the plugins that it loads. proTES calls `on_task_finished(event, store)`
+once a task finished and `on_stage_finished(event, store)` once a stage of
+a task finished (see "Finished tasks" and "Finished stages" in [proTES'
+plugin docs](https://github.com/elixir-cloud-aai/proTES/blob/dev/docs/plugins.md)).
+FOCA doesn't check these hooks, so:
+
+- read the event's attributes defensively (`getattr`, type checks), as it
+  is the app's plain data, and say in the README which attributes and
+  which app version the plugin needs;
+- a plugin that only uses such hooks still needs a pipeline hook (FOCA
+  refuses plugins without one): define an `on_request` that does nothing,
+  as `generic.metrics.energy-label` does;
+- list the hooks in the README's "Phases" row next to the pipeline phases.
+
 ## Tests and checks
 
 Every package keeps 100% coverage of its `src/`. Run the checks of one
