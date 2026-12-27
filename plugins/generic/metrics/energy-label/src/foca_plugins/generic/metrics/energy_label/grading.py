@@ -1,8 +1,8 @@
 """Grades of the energy that tasks requested, against earlier tasks.
 
-Meant to be shared by the energy label plugins: `generic.metrics.energy-label`
-and its planned TES variant get identical copies, which the TES variant adds
-to `tests/test_shared_modules.py` of the repository.
+Shared by the energy label plugins (`generic.metrics.energy-label`,
+`tes.metrics.energy-label`); the copies are identical
+(`tests/test_shared_modules.py` of the repository), so change both together.
 
 A gateway records, for each finished task, an allocation-based estimate of
 its energy and emissions (its footprint): the requested CPU cores and RAM
@@ -47,9 +47,16 @@ named (:py:data:`BASIS`).
 
 A task delivered again (gateways deliver finished tasks at least once)
 gets the note that it got first, and isn't counted again: the note is kept
-per task for a day, under a key derived from the task identifier. Two
-tasks of a class that finish at the same moment may lose one of their
-values as a peer (the store has no atomic append): peers are approximate.
+per task for a day, under a key derived from the task identifier.
+
+Peers are approximate, as the store has neither an atomic append nor
+transactions. Two tasks of a class that finish at the same moment may lose
+one of their values as a peer. A task may rarely count twice, if it is
+delivered twice at the same moment, or again after its note couldn't be
+stored; or not at all, if its peer couldn't be stored after its note. The
+note is stored first, so that an interruption in between loses a peer
+rather than counting it twice. The last and newest tasks are those graded
+last: gateways may deliver tasks out of the order in which they finished.
 """
 
 from collections.abc import Mapping, Sequence
@@ -79,8 +86,10 @@ SCALE = (
 )
 """Description of the grades, in each note."""
 
-MAX_CLASS_LENGTH = 512
-"""Longest class (identifier and version), in characters."""
+MAX_CLASS_SIZE = 512
+"""Largest class (identifier and version), in bytes as JSON (UTF-8, with
+quotes and escapes), as gateways measure notes: a note stays below 1024
+bytes, whatever the characters of its class."""
 
 SIGNIFICANT_DIGITS = 4
 """Significant digits of stored and shown values."""
@@ -193,6 +202,19 @@ def _round(value: float) -> float:
     return float(f"{value:.{SIGNIFICANT_DIGITS}g}")
 
 
+def _class_name(identifier: str, version: str | None) -> str:
+    """Get the name of a class, as notes show it.
+
+    Args:
+        identifier: Identifier of the tool.
+        version: Version of the tool, if any.
+
+    Returns:
+        The identifier, with `@` and the version if there is one.
+    """
+    return f"{identifier}@{version}" if version else identifier
+
+
 def _class_parts(tool: Any) -> tuple[str, str | None] | None:
     """Get the first identifier and the version of a tool.
 
@@ -201,8 +223,8 @@ def _class_parts(tool: Any) -> tuple[str, str | None] | None:
 
     Returns:
         Identifier and version (`None` if empty); `None` without valid
-        identifier, with an invalid version, or if the class would be longer
-        than `MAX_CLASS_LENGTH`.
+        identifier, with an invalid version, or if the class would be larger
+        than `MAX_CLASS_SIZE` or is no valid Unicode.
     """
     if not isinstance(tool, Mapping):
         return None
@@ -215,9 +237,11 @@ def _class_parts(tool: Any) -> tuple[str, str | None] | None:
         return None
     if version is not None and not isinstance(version, str):
         return None
-    if len(first) + len(version or "") + 1 > MAX_CLASS_LENGTH:
+    try:
+        size = len(json.dumps(_class_name(first, version), ensure_ascii=False).encode())
+    except UnicodeEncodeError:  # lone surrogates
         return None
-    return first, version or None
+    return (first, version or None) if size <= MAX_CLASS_SIZE else None
 
 
 def class_id(tool: Any) -> str | None:
@@ -249,13 +273,10 @@ def peer_class(tool: Any) -> str | None:
     Returns:
         The first identifier, with `@` and the version if there is one;
         `None` without valid identifier or with an invalid version, or if
-        the class would be longer than `MAX_CLASS_LENGTH`.
+        the class would be larger than `MAX_CLASS_SIZE`.
     """
     parts = _class_parts(tool)
-    if parts is None:
-        return None
-    first, version = parts
-    return first if version is None else f"{first}@{version}"
+    return None if parts is None else _class_name(*parts)
 
 
 def task_values(footprint: Any) -> tuple[float, float | None] | None:
@@ -532,8 +553,9 @@ class EnergyGrader:
             logger.warning("Energy label: plugin store failed: %s", exc)
             return None
         note = self._note(name, values, peers, own)
-        # the note first: a task whose note is kept is never counted twice
-
+        # the note first: a task whose note is kept isn't counted again when it
+        # is delivered later; if the note can't be kept (e.g., a full store),
+        # the task still counts, or the peers of all classes would go stale
         try:
             store.set(task_key, {"note": note}, ttl=TASK_TTL)
         except (StoreError, ValueError) as exc:

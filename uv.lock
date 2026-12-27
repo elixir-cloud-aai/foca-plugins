@@ -16,6 +16,7 @@ members = [
     "foca-plugin-tes-cache-tasks",
     "foca-plugin-tes-data-crypt4gh",
     "foca-plugin-tes-data-placement",
+    "foca-plugin-tes-metrics-energy-label",
     "foca-plugin-tes-metrics-usage",
     "foca-plugin-tes-routing-carbon",
     "foca-plugin-tes-routing-distance",
@@ -1399,6 +1400,21 @@ requires-dist = [
 name = "foca-plugin-tes-data-placement"
 version = "0.2.0"
 source = { editable = "plugins/tes/data/placement" }
+dependencies = [
+    { name = "foca" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "foca", specifier = ">=0.24.0,<0.26" },
+    { name = "pydantic", specifier = ">=2.7,<3" },
+]
+
+[[package]]
+name = "foca-plugin-tes-metrics-energy-label"
+version = "0.1.0"
+source = { editable = "plugins/tes/metrics/energy-label" }
 dependencies = [
     { name = "foca" },
     { name = "pydantic" },

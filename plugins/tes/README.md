@@ -14,6 +14,10 @@ Subgroups, with their plugins as `<subgroup>/<name>/`:
   inputs in an extra executor; [`placement`](data/placement/), a logical
   work dir mapped to each Node's storage, with a location index of
   outputs;
+- `metrics/`: [`energy-label`](metrics/energy-label/), grades of the
+  energy that completed tasks requested, against earlier tasks of the same
+  tool or image; [`usage`](metrics/usage/), the CPU time, peak memory and
+  block I/O of a task's executors, measured inside their containers;
 - `routing/`: [`distance`](routing/distance/), routing by the distance of
   a task's inputs to the backends; [`carbon`](routing/carbon/), routing
   by the estimated carbon emissions of the task's requested resources.

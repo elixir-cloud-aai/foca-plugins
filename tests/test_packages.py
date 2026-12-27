@@ -141,6 +141,34 @@ def test_mypy(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert calls[0][1]["MYPYPATH"] == str(repo / NOOP.path / "src")
 
 
+def test_mypy_runs_hyphenated_plugins_alone(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Plugins with hyphens may have test modules of the same names.
+
+    Args:
+        repo: Repository root.
+        monkeypatch: Patches.
+    """
+    hyphenated = ["plugins/generic/policy/a-b", "plugins/tes/policy/a-b"]
+    for group in ("generic", "tes"):
+        new_plugin.create(group, "policy", "a-b", repo)
+    calls: list[list[str]] = []
+
+    def run(args: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(args[3:])
+        # killed by a signal: a negative status
+        return subprocess.CompletedProcess(args, -9 if NOOP.path in args else 0)
+
+    monkeypatch.setattr(packages.subprocess, "run", run)
+    # fails if any of the runs does, after all of them
+    assert packages.mypy([], repo) == -9
+    assert calls == [[NOOP.path], [hyphenated[0]], [hyphenated[1]]]
+    calls.clear()
+    assert packages.mypy(hyphenated, repo) == 0
+    assert calls == [[hyphenated[0]], [hyphenated[1]]]
+
+
 def test_main(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """Without a known base, all plugins are affected, as a CI matrix.
 
