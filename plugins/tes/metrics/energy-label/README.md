@@ -220,7 +220,8 @@ so what one owner can add is limited:
   class takes up to `max_entry_size` bytes.
 - **Notes:** each task keeps its note for a day. Of one owner's tasks, at
   most 1000 per day do, counted from the first one (tasks without owner count
-  as those of one). Further tasks are graded and count as peers all the same,
+  as those of one). If the store's `max_ttl` is shorter than a day, it
+  replaces the day in both. Further tasks are graded and count as peers all the same,
   but if they are delivered again, they are graded again, and count twice as
   peers, within `max_peers_per_owner`. This isn't a setting, as it changes no
   other grades.
@@ -252,8 +253,9 @@ around the times when their counting starts again. So:
 
 If the store is full, the plugin logs messages that contain `Plugin store
 namespace full`. Counting is approximate: two tasks that add the same class
-at the same moment may both count, an entry may count although it wasn't
-stored, if the store failed, and an owner may get single entries more if the
+at the same moment may both count, as may two deliveries of one task at the
+same moment; an entry may count although it wasn't stored, if the store failed
+or the plugin was interrupted; and an owner may get single entries more if the
 store is full just when the counting starts again.
 
 ## Configuration

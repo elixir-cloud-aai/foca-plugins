@@ -201,8 +201,9 @@ class EnergyLabel(Plugin[EnergyLabelConfig, EnergyLabelParams]):
         Returns:
             The note for the task's usage record (cf.
             :py:meth:`EnergyGrader.label`); `None` without store, for tasks
-            that didn't complete, without class or footprint, or with too
-            few earlier tasks.
+            that didn't complete, without class or footprint, with too few
+            earlier tasks, or if the class is new to the store and the task's
+            owner may add no more (`max_classes_per_owner`).
         """
         task_id = getattr(event, "task_id", None)
         if store is None or not isinstance(task_id, str) or not task_id:

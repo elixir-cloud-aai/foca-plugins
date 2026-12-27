@@ -70,10 +70,10 @@ entries under hashes of the owner, incremented atomically by the store):
   work as before. Two tasks that add the same class at the same moment may
   both count.
 - **Notes:** each task keeps a note, so at most `MAX_NOTES_PER_OWNER` of an
-  owner's tasks per day (`TASK_TTL`, counted from the first one) do. Further
-  ones are graded and counted as peers all the same, but not remembered:
-  delivered again, they are graded again, and count twice within
-  `max_peers_per_owner`.
+  owner's tasks per day (`TASK_TTL`, or the store's `max_ttl` if shorter,
+  counted from the first one) do. Further ones are graded and counted as
+  peers all the same, but not remembered: delivered again, they are graded
+  again, and count twice within `max_peers_per_owner`.
 
 Entries count before they are stored, and no longer if the store refuses
 them, so that a full store uses up no limits. The counters start again at
