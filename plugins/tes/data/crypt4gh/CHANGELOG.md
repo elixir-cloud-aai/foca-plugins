@@ -10,6 +10,8 @@ entry with its issue and pull request numbers (see "Releasing" in the docs).
 
 ### Maintenance
 
+- Update the base image of the decryption image
+  (`python:3.13-slim-trixie`, new digest) (#190, #191).
 - Support FOCA 0.25 (`foca>=0.24.0,<0.26`), tested against FOCA 0.24.0,
   FOCA 0.25.0 and FOCA's `dev` branch (#180, #181).
 
