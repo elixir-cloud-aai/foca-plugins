@@ -37,6 +37,8 @@ docs).
 
 ### Maintenance
 
+- Update the base image of the hash step image
+  (`python:3.13-slim-trixie`, new digest) (#190, #191).
 - Require FOCA 0.24 or 0.25 (`foca>=0.24.0,<0.26`), as all plugins do;
   tested against FOCA 0.24.0, FOCA 0.25.0 and FOCA's `dev` branch (#136,
   #137, #148, #149, #180, #181).
