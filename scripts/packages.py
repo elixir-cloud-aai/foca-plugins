@@ -278,29 +278,36 @@ def mypy(paths: Sequence[str], root: Path = ROOT) -> int:
 
     Args:
         paths: Directories of packages; if empty, all packages, the scripts,
-            their tests and the docs hooks.
+            their tests and the docs hooks. Then, plugins with a hyphen in
+            their name get a run each: mypy names their test modules without
+            the directories, whose names are no identifiers, and refuses two
+            modules of the same name in one run.
         root: Repository root.
 
     Returns:
-        Exit status of mypy.
+        Exit status of mypy: the highest one of its runs.
     """
     packages = plugins(discover(root))
     if paths:
-        targets = [str(Path(path).as_posix()).rstrip("/") for path in paths]
+        runs = [[str(Path(path).as_posix()).rstrip("/") for path in paths]]
     else:
-        targets = [p.path for p in packages]
+        targets = [p.path for p in packages if "-" not in p.path]
         targets += [
             p for p in ("scripts", "tests", "docs/hooks.py") if (root / p).exists()
         ]
+        runs = [targets, *([p.path] for p in packages if "-" in p.path)]
     env = {
         **os.environ,
         "MYPYPATH": os.pathsep.join(str(root / p.path / "src") for p in packages),
     }
     # Arguments are a list from repository data; no shell is involved.
-    # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit
-    return subprocess.run(
-        [sys.executable, "-m", "mypy", *targets], cwd=root, env=env, check=False
-    ).returncode
+    return max(
+        # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit
+        subprocess.run(
+            [sys.executable, "-m", "mypy", *run], cwd=root, env=env, check=False
+        ).returncode
+        for run in runs
+    )
 
 
 def supports_foca(path: str, versions: Sequence[str], root: Path = ROOT) -> list[bool]:
