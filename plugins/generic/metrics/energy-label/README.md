@@ -23,7 +23,7 @@ with one class per image, however tasks spell its name. Opt-in, experimental.
 | Phases | `request` (does nothing), plus the gateway hook `on_task_finished` |
 | Maturity | experimental |
 | Data transfers | none |
-| Data stored | plugin store: per class (tool), the requested energy and CO2e of its last `window` tasks, at most `max_peers_per_owner` per owner, each with a short tag of a hash of its owner (keyed only with the store's `key_secret`), without task identifiers; per task, its note for a day, under a key derived from the task identifier |
+| Data stored | plugin store: per class (tool), the requested energy and CO2e of its last `window` tasks, at most `max_peers_per_owner` per owner, each with a short tag of a hash of its owner (keyed only with the store's `key_secret`), without task identifiers; per task, its note for a day, under a key derived from the task identifier; per owner, under a key derived from the owner, the number of classes added (for up to `max_ttl`) and of notes kept (for a day) |
 | FOCA | 0.24 and 0.25 (`>=0.24.0,<0.26`) |
 
 Gateways know what tasks request, not what they use, so the grades compare
@@ -160,14 +160,50 @@ at the same moment, or again after its note couldn't be stored, or not at
 all, if its peer couldn't be stored after its note.
 
 Store size: each graded task keeps a note of about 400 bytes for a day,
-and each class up to `max_entry_size` bytes. Users who run many tasks of
-distinct tools can fill the plugin's namespace (`max_namespace_size`,
-16 MiB by default); notes and new peers are then not kept, and grades go
-stale until entries expire. Size the namespace for the expected tasks per
+and each class up to `max_entry_size` bytes. If the plugin's namespace
+(`max_namespace_size`, 16 MiB by default) is full, notes and new classes are
+not kept, and grades go stale until entries expire; what one owner can add
+is limited (see [Limits per owner](#limits-per-owner)). Size the namespace for the expected tasks per
 day and classes, for example, with
 `plugins.available."generic.metrics.energy-label".store.max_namespace_size`.
 
-Limits of the classes: tasks of one tool may need very different resources
+### Limits per owner
+
+All users share the plugin's part of the store, and gateways may take tools
+from free text (for proTES, tags of the tasks), so what one owner can add is
+limited:
+
+- **Classes:** an owner may add at most `max_classes_per_owner` classes
+  (default 200) within the store's `max_ttl` (30 days by default), counted
+  from the first one. Only the task that brings a class into the store
+  counts, not further tasks of it, nor classes that others added. A task
+  over the limit whose class isn't in the store gets no label and stores
+  nothing; classes in the store work as before. 200 classes of one owner
+  take about 50 KB, 0.3% of the default 16 MiB.
+- **Notes:** each task keeps its note for a day. Of one owner's tasks, at
+  most 2000 per day do, less than 2 MiB (tasks without owner count as those
+  of one). Further tasks are graded and count as peers all the same, but if
+  they are delivered again, they are graded again, and count twice as peers,
+  within `max_peers_per_owner`. This isn't a setting, as it changes no other
+  grades.
+
+**Service clients** count as one owner, so all users of a WES that submits
+their tasks share its limits. If they use more than 200 tools and versions
+that are new to the store within 30 days, new ones get no labels until the
+30 days are over or another owner runs them. The plugin then logs `owner of a
+task over max_classes_per_owner` (level `INFO`, without the owner). Raise
+`max_classes_per_owner` for such a gateway: 10000 classes of one owner take
+about 2.4 MB. The setting applies to all owners.
+
+The limits are per owner: many owners together can still fill the store, and
+an owner whose tasks keep all their classes in use can add as many again
+once `max_ttl` has passed. Counting is approximate: two tasks that add the
+same class at the same moment may both count, and a class may count although
+it wasn't stored, if the store failed.
+
+### Limits of the classes
+
+Tasks of one tool may need very different resources
 for different inputs, and the grades don't know the inputs. Engines that
 run all steps in one image (for example, Snakemake through a WES that uses
 one image for all tasks) put all their tasks into one class.
@@ -184,6 +220,7 @@ plugins:
         min_owners: 5
         window: 100
         max_peers_per_owner: 4
+        max_classes_per_owner: 200
 ```
 
 The plugin needs no pipeline step: gateways call the hook of every plugin
@@ -195,6 +232,7 @@ of `plugins.available` that defines it.
 | `min_owners` | integer, 1 to `min_peers` | `5` | Fewest owners of those tasks other than the task's own owner; a grade needs at least `ceil(min_peers / max_peers_per_owner)` other owners anyway, so lowering it matters only if that number is below it (with a higher `max_peers_per_owner` or a lower `min_peers`); then lower values let users learn more about other users' tasks |
 | `window` | integer, 5 to 1000, at least `min_peers` | `100` | Earlier tasks of a class that are kept as peers, the most recent ones; with the store's default `max_entry_size` (4096 bytes), at most about 120 fit, more are cut to the newest half |
 | `max_peers_per_owner` | integer, 1 to `window` | `4` | Most earlier tasks of one owner that a class keeps and that count for a grade and for `min_peers`, their newest; a task of an owner at the cap replaces their oldest peer. Keep it at most `min_peers / min_owners` (the default makes 20 peers come from at least 5 owners); higher values let one owner weigh more in other users' grades |
+| `max_classes_per_owner` | integer, 1 to 100000 | `200` | Most classes that one owner may add to the store within the store's `max_ttl` (30 days by default), see [Limits per owner](#limits-per-owner); raise it if a service client submits the tasks of many users |
 
 The plugin has no parameters. The peers of a class expire after the
 store's `max_ttl` (30 days by default) without new tasks of the class.

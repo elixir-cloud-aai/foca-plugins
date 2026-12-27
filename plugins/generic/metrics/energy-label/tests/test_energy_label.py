@@ -150,8 +150,9 @@ def test_plugin_meets_contract() -> None:
 
 def test_plugin_lists_stored_data() -> None:
     """Clients and FOCA's store warnings learn what the plugin keeps."""
-    assert len(EnergyLabel.data_stored) == 2
+    assert len(EnergyLabel.data_stored) == 3
     assert "owner" in EnergyLabel.data_stored[0]
+    assert EnergyLabel.data_stored[2].startswith("Per owner, by a hash")
 
 
 def test_pipeline_step_keeps_requests() -> None:

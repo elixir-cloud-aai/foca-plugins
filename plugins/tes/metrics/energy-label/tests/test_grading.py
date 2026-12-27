@@ -17,6 +17,7 @@ from foca_plugins.tes.metrics.energy_label.grading import (
     BASIS,
     GRADES,
     MAX_CLASS_SIZE,
+    MAX_NOTES_PER_OWNER,
     OWNER_TAG_LENGTH,
     EnergyGrader,
     GradingConfig,
@@ -33,6 +34,7 @@ def make_store(
     backend: Any = None,
     max_entry_size: int = 4096,
     clock: Callable[[], datetime] | None = None,
+    max_namespace_size: int = 16 * 1024 * 1024,
 ) -> Store:
     """Create a plugin store, as the gateway passes it to the hook.
 
@@ -40,6 +42,7 @@ def make_store(
         backend: Backend; one in memory if not given.
         max_entry_size: Maximum size of values, in bytes.
         clock: Clock of the store; the real one if not given.
+        max_namespace_size: Maximum size of all entries, in bytes.
 
     Returns:
         Store, without deadline.
@@ -50,6 +53,7 @@ def make_store(
         backend=MemoryStoreBackend() if backend is None else backend,
         max_entry_size=max_entry_size,
         max_ttl=2_592_000,
+        max_namespace_size=max_namespace_size,
     )
     return Store(settings) if clock is None else Store(settings, clock=clock)
 
@@ -297,7 +301,8 @@ def test_settings_have_defaults() -> None:
         config.min_owners,
         config.window,
         config.max_peers_per_owner,
-    ) == (20, 5, 100, 4)
+        config.max_classes_per_owner,
+    ) == (20, 5, 100, 4, 200)
 
 
 @pytest.mark.parametrize(
@@ -309,6 +314,7 @@ def test_settings_have_defaults() -> None:
         {"min_owners": 0},
         {"min_peers": 5, "min_owners": 6},
         {"max_peers_per_owner": 0},
+        {"max_classes_per_owner": 0},
         {"min_peers": 5, "window": 5, "max_peers_per_owner": 6},
         {"other": 1},
     ],
@@ -731,3 +737,205 @@ def test_peer_count_is_rounded_down(count: int, shown: int) -> None:
     assert note is not None
     assert note["requested_energy"]["peers"] == shown
     assert note["co2e"]["peers"] == shown
+
+
+# limits per owner
+
+
+def tool_of(name: str) -> dict[str, Any]:
+    """Build a tool with a class of its own.
+
+    Args:
+        name: Name of the tool.
+
+    Returns:
+        Tool.
+    """
+    return {"identifiers": [f"https://bio.tools/{name}"], "version": "1"}
+
+
+def grade_new_tool(store: Store, g: EnergyGrader) -> dict[str, Any] | None:
+    """Let five users and then a sixth one run a tool that is new to the store.
+
+    Args:
+        store: Store.
+        g: Grader.
+
+    Returns:
+        Note of the sixth user's task.
+    """
+    for index in range(5):
+        g.label(f"n{index}", f"user{index}", tool_of("new"), make_footprint(), store)
+    return g.label("n5", "user5", tool_of("new"), make_footprint(), store)
+
+
+def is_kept(store: Store, tool: dict[str, Any]) -> bool:
+    """Tell whether the store has peers of a class.
+
+    Args:
+        store: Store.
+        tool: Tool of the class.
+
+    Returns:
+        Whether the class exists.
+    """
+    return store.get(store.key_for("class", class_id(tool) or "")) is not None
+
+
+def test_owner_with_ever_new_tools_cant_fill_the_store() -> None:
+    """With the default limit, other owners still get grades for new tools."""
+    store, g = make_store(max_namespace_size=256 * 1024), grader()
+    for index in range(3000):
+        tool = tool_of(f"made-up-{index}")
+        assert g.label(f"t{index}", OWNER, tool, make_footprint(), store) is None
+    assert is_kept(store, tool_of("made-up-199"))
+    assert not is_kept(store, tool_of("made-up-200"))
+    assert grade_new_tool(store, g) is not None
+
+
+def test_owner_with_many_tasks_cant_fill_the_store() -> None:
+    """Notes of one owner's tasks don't use up the store, nor stop grades."""
+    store, g = make_store(max_namespace_size=2 * 1024 * 1024), grader()
+    seed(store, [1.0, 2.0, 3.0, 4.0, 5.0], g)
+    for index in range(MAX_NOTES_PER_OWNER * 3):
+        assert g.label(f"t{index}", OWNER, TOOL, make_footprint(), store) is not None
+    assert store.get(store.key_for("task", f"t{MAX_NOTES_PER_OWNER - 1}")) is not None
+    assert store.get(store.key_for("task", f"t{MAX_NOTES_PER_OWNER}")) is None
+    assert grade_new_tool(store, g) is not None
+
+
+def test_tasks_without_owner_share_a_limit_of_notes() -> None:
+    """Tasks without owner count as those of one owner for the notes."""
+    store, g = make_store(), grader()
+    seed(store, [1.0, 2.0, 3.0, 4.0, 5.0], g)
+    store.increment(store.key_for("notes", ""), MAX_NOTES_PER_OWNER)
+    assert g.label("t", None, TOOL, make_footprint(), store) is not None
+    assert store.get(store.key_for("task", "t")) is None
+
+
+def test_task_over_the_class_limit_stores_nothing() -> None:
+    """Over the limit, a new class gets no label, no peers and no note."""
+    backend = MemoryStoreBackend()
+    store, g = make_store(backend), grader(max_classes_per_owner=2)
+    for name in ("a", "b"):
+        g.label(name, OWNER, tool_of(name), make_footprint(), store)
+    before = len(backend._entries)
+    assert g.label("c", OWNER, tool_of("c"), make_footprint(), store) is None
+    assert len(backend._entries) == before
+
+
+def test_existing_classes_work_over_the_class_limit() -> None:
+    """An owner over the limit is graded in, and a peer of, existing classes."""
+    store, g = make_store(), grader(max_classes_per_owner=1)
+    g.label("a", OWNER, tool_of("a"), make_footprint(), store)
+    assert g.label("b", OWNER, TOOL, make_footprint(), store) is None
+    seed(store, [1.0, 2.0, 3.0, 4.0, 5.0], g)
+    assert g.label("c", OWNER, TOOL, make_footprint(), store) is not None
+    # also a task that was refused before, delivered again
+    assert g.label("b", OWNER, TOOL, make_footprint(), store) is not None
+    assert len(store.get(store.key_for("class", class_id(TOOL) or ""))) == 7
+
+
+def test_only_the_first_task_of_a_class_counts() -> None:
+    """More tasks of a class, of whichever owner, use up no limit."""
+    store, g = make_store(), grader(max_classes_per_owner=2)
+    seed(store, [1.0], g)
+    for index in range(5):
+        g.label(f"x{index}", OWNER, TOOL, make_footprint(), store)
+        g.label(f"a{index}", OWNER, tool_of("a"), make_footprint(), store)
+    assert store.get(store.key_for("classes", OWNER)) == 1
+
+
+def test_class_limit_ends_with_the_store_ttl() -> None:
+    """The limit counts the classes that an owner added within `max_ttl`."""
+    now = [datetime(2026, 12, 1, tzinfo=UTC)]
+    store, g = make_store(clock=lambda: now[0]), grader(max_classes_per_owner=1)
+    g.label("a", OWNER, tool_of("a"), make_footprint(), store)
+    now[0] += timedelta(days=29)
+    g.label("b", OWNER, tool_of("b"), make_footprint(), store)
+    assert not is_kept(store, tool_of("b"))
+    now[0] += timedelta(days=1)
+    g.label("c", OWNER, tool_of("c"), make_footprint(), store)
+    assert is_kept(store, tool_of("c"))
+
+
+def test_refused_class_doesnt_count() -> None:
+    """A full store doesn't use up the limits of the owners."""
+    store, g = make_store(), grader(max_classes_per_owner=1)
+    full = MagicMock(wraps=store)
+    full.set.side_effect = StoreFullError("full")
+    for index in range(3):
+        g.label(f"t{index}", OWNER, tool_of("a"), make_footprint(), full)
+    g.label("u", OWNER, tool_of("a"), make_footprint(), store)
+    assert is_kept(store, tool_of("a"))
+
+
+def test_class_counts_if_the_store_may_have_kept_it() -> None:
+    """After an unclear failure, the class counts, rather than being free."""
+    store, g = make_store(), grader()
+    failing = MagicMock(wraps=store)
+    failing.set.side_effect = StoreError("timeout")
+    g.label("t", OWNER, tool_of("a"), make_footprint(), failing)
+    assert store.get(store.key_for("classes", OWNER)) == 1
+
+
+def test_failure_to_give_back_a_class_is_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """If the count can't be corrected, the plugin goes on.
+
+    Args:
+        caplog: Captured logs.
+    """
+    store, g = make_store(), grader()
+
+    def increment(key: str, by: int = 1, **options: Any) -> int | None:
+        """Fail to decrement.
+
+        Args:
+            key: Key.
+            by: Increment.
+            options: Other arguments.
+
+        Returns:
+            New value.
+        """
+        if by < 0:
+            raise StoreError("down")
+        return store.increment(key, by, **options)
+
+    failing = MagicMock(wraps=store)
+    failing.set.side_effect = StoreFullError("full")
+    failing.increment.side_effect = increment
+    with caplog.at_level(logging.WARNING):
+        assert g.label("t", OWNER, TOOL, make_footprint(), failing) is None
+    assert "not corrected" in caplog.text
+
+
+def test_failing_counters_store_nothing(caplog: pytest.LogCaptureFixture) -> None:
+    """Without counting, no class is added and no note kept.
+
+    Args:
+        caplog: Captured logs.
+    """
+    store, g = make_store(), grader()
+    failing = MagicMock(wraps=store)
+    failing.increment.side_effect = StoreError("down")
+    with caplog.at_level(logging.WARNING):
+        assert g.label("a", OWNER, tool_of("a"), make_footprint(), failing) is None
+        assert not is_kept(store, tool_of("a"))
+        seed(store, [1.0, 2.0, 3.0, 4.0, 5.0], g)
+        assert g.label("t", OWNER, TOOL, make_footprint(), failing) is not None
+    assert store.get(store.key_for("task", "t")) is None
+    assert "failed" in caplog.text
+    assert OWNER not in caplog.text
+
+
+def test_owners_are_counted_under_hashes() -> None:
+    """The store holds counters per owner, but no identifiers of owners."""
+    backend = MemoryStoreBackend()
+    store, g = make_store(backend), grader()
+    g.label("t", OWNER, TOOL, make_footprint(), store)
+    counters = [entry for entry in backend._entries.values() if entry.count is not None]
+    assert len(counters) == 2
+    assert OWNER not in repr(backend._entries)

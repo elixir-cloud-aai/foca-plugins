@@ -70,6 +70,8 @@ class EnergyLabelConfig(GradingConfig):
         max_peers_per_owner: Most earlier tasks of one owner that a class
             keeps and a value is graded against, their newest (at least 1,
             at most `window`).
+        max_classes_per_owner: Most classes that one owner may add within
+            the store's `max_ttl` (at least 1).
     """
 
 
@@ -159,6 +161,9 @@ class EnergyLabel(Plugin[EnergyLabelConfig, EnergyLabelParams]):
         " the store's 'max_ttl' after the class's last task",
         "Per completed task, by a hash of its identifier: its note (grades,"
         " number of peers, its own values), for a day",
+        "Per owner, by a hash of the owner (keyed only with the store's key"
+        " secret): the number of classes that its tasks added, for up to the"
+        " store's 'max_ttl', and of notes kept, for a day",
     )
 
     # Set by `setup()`, from the admin settings

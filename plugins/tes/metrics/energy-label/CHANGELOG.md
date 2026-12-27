@@ -16,3 +16,10 @@ docs).
   tool (bio.tools or RRID identifier from the task's tags, else the
   executor image), A (lowest) to G (highest), for its owner; the TES
   variant of `generic.metrics.energy-label` (#177, #186).
+
+### Security
+
+- Limit what one owner can add to the plugin's store, which all users share:
+  at most `max_classes_per_owner` classes (default 200) within the store's
+  `max_ttl`, and 2000 notes per day, so that one user with ever new tool
+  tags can't keep other users from getting grades (#187, #188).
