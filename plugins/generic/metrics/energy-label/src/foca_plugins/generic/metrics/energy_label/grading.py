@@ -181,8 +181,9 @@ class GradingConfig(BaseModel):
             owners, each at most a fifth of them.
         max_classes_per_owner: Most classes that one owner may add to the
             store within the store's `max_ttl` (30 days by default). The
-            default, 200, is about 50 KB, 0.3% of the default size of a
-            plugin's store.
+            default, 200, is about 50 KB (with the default
+            `max_peers_per_owner`), 0.3% of the default size of a plugin's
+            store.
     """
 
     model_config = ConfigDict(extra="forbid")

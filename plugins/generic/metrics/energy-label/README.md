@@ -183,7 +183,9 @@ limited:
   counts, not further tasks of it, nor classes that others added. A task
   over the limit whose class isn't in the store gets no label and stores
   nothing; classes in the store work as before. 200 classes of one owner
-  take about 50 KB, 0.3% of the default 16 MiB.
+  take about 50 KB, 0.3% of the default 16 MiB. This and the sizes of classes
+  below hold for the default `max_peers_per_owner`; with higher values, a
+  class takes up to `max_entry_size` bytes.
 - **Notes:** each task keeps its note for a day. Of one owner's tasks, at
   most 1000 per day do, counted from the first one (tasks without owner count
   as those of one). Further tasks are graded and count as peers all the same,
@@ -218,8 +220,9 @@ around the times when their counting starts again. So:
 
 If the store is full, the plugin logs messages that contain `Plugin store
 namespace full`. Counting is approximate: two tasks that add the same class
-at the same moment may both count, and an entry may count although it wasn't
-stored, if the store failed.
+at the same moment may both count, an entry may count although it wasn't
+stored, if the store failed, and an owner may get single entries more if the
+store is full just when the counting starts again.
 
 ### Limits of the classes
 
