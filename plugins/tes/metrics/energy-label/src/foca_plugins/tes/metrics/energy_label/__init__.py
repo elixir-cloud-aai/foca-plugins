@@ -38,14 +38,23 @@ COMPLETE = "COMPLETE"
 """TES state of the tasks that are graded: others may have ended early, so
 that their energy says nothing about the tool."""
 
+IMAGE_PREFIX = "docker://"
+"""Start of the identifiers of image repositories."""
+
 IDENTIFIER_PREFIXES = (
     "https://bio.tools/",
     "https://identifiers.org/RRID/",
-    "docker://",
+    IMAGE_PREFIX,
 )
 """Starts of the identifiers of tools that make classes, the preferred ones
 first: from the task tags `biotools_id` and `rrid`, then the repository of
 the executor image."""
+
+DOCKER_HUB = "docker.io"
+"""Registry of images named without one."""
+
+DOCKER_HUB_ALIASES = frozenset({DOCKER_HUB, "index.docker.io", "registry-1.docker.io"})
+"""Names of Docker Hub as registry of images."""
 
 
 class EnergyLabelConfig(GradingConfig):
@@ -70,6 +79,31 @@ class EnergyLabelParams(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+def canonical_image(repository: str) -> str:
+    """Get the canonical name of an image repository.
+
+    As container runtimes (and proTES, for its trusted namespaces) read
+    names, so that all spellings of an image make one class.
+
+    Args:
+        repository: Image repository, without tag and digest.
+
+    Returns:
+        The name with its registry, lowercase (`docker.io` for Docker Hub
+        and its aliases), and `library` for Docker Hub's official images,
+        e.g., `docker.io/library/ubuntu` for `ubuntu`.
+    """
+    first, _, rest = repository.partition("/")
+    registry = first.lower()
+    if rest and registry in DOCKER_HUB_ALIASES:
+        repository = rest
+    elif rest and ("." in first or ":" in first or first == "localhost"):
+        return f"{registry}/{rest}"
+    if "/" not in repository:
+        repository = f"library/{repository}"
+    return f"{DOCKER_HUB}/{repository}"
+
+
 def class_tool(tool: Any) -> dict[str, Any] | None:
     """Get the identifier and version that make the class of a TES task.
 
@@ -80,8 +114,8 @@ def class_tool(tool: Any) -> dict[str, Any] | None:
 
     Returns:
         A tool with the version and, as only identifier, the bio.tools one,
-        else the RRID, else the image repository; `None` without any of
-        them.
+        else the RRID, else the image repository (cf.
+        :py:func:`canonical_image`); `None` without any of them.
     """
     identifiers = tool.get("identifiers") if isinstance(tool, Mapping) else None
     if isinstance(identifiers, str) or not isinstance(identifiers, Sequence):
@@ -89,7 +123,13 @@ def class_tool(tool: Any) -> dict[str, Any] | None:
     for prefix in IDENTIFIER_PREFIXES:
         for identifier in identifiers:
             if isinstance(identifier, str) and identifier.startswith(prefix):
-                return {"identifiers": (identifier,), "version": tool.get("version")}
+                name = identifier.removeprefix(prefix)
+                if prefix == IMAGE_PREFIX:
+                    name = canonical_image(name)
+                return {
+                    "identifiers": (f"{prefix}{name}",),
+                    "version": tool.get("version"),
+                }
     return None
 
 

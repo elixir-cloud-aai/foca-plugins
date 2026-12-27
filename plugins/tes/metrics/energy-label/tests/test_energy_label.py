@@ -318,6 +318,34 @@ def test_class_prefers_tool_tags(identifiers: list[Any], expected: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("repository", "expected"),
+    [
+        ("ubuntu", "docker.io/library/ubuntu"),
+        ("library/ubuntu", "docker.io/library/ubuntu"),
+        ("docker.io/ubuntu", "docker.io/library/ubuntu"),
+        ("index.docker.io/library/ubuntu", "docker.io/library/ubuntu"),
+        ("registry-1.docker.io/library/ubuntu", "docker.io/library/ubuntu"),
+        ("biocontainers/bwa", "docker.io/biocontainers/bwa"),
+        ("Docker.io/biocontainers/bwa", "docker.io/biocontainers/bwa"),
+        ("Quay.io/biocontainers/bwa", "quay.io/biocontainers/bwa"),
+        ("localhost/bwa", "localhost/bwa"),
+        ("registry:5000/bwa", "registry:5000/bwa"),
+        # a path at Docker Hub, although it looks like a host
+        ("docker.io/quay.io/bwa", "docker.io/quay.io/bwa"),
+    ],
+)
+def test_image_spellings_share_a_class(repository: str, expected: str) -> None:
+    """The class of an image doesn't depend on how the task names it.
+
+    Args:
+        repository: Image repository, as in the task.
+        expected: Repository of the class.
+    """
+    tool = class_tool(make_tool(repository=repository))
+    assert tool == {"identifiers": (f"docker://{expected}",), "version": "0.7.17"}
+
+
+@pytest.mark.parametrize(
     "tool",
     [
         None,
@@ -339,7 +367,7 @@ def test_class_needs_known_identifier(tool: Any) -> None:
 
 
 def test_task_is_graded_within_tool(plugin: EnergyLabel, store: Store) -> None:
-    """A task is graded against tasks of its tool, whatever their images.
+    """A task is graded against tasks of its tool, also of other images.
 
     Args:
         plugin: Plugin.

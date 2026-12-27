@@ -32,8 +32,12 @@ a worse grade, whether or not it used them.
 
 Use either this plugin or
 [`generic.metrics.energy-label`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/generic/metrics/energy-label/README.md)
-on a TES gateway, not both: they grade the same tasks in the same way, each
-with peers of its own.
+on a TES gateway, not both: they grade tasks in the same way, each with
+peers of its own. With proTES, they differ in the classes of images only:
+this plugin puts all spellings of an image name into one class (see [Classes
+of tasks](#classes-of-tasks)), the generic one makes a class of each. It
+also checks itself, rather than relying on the gateway, that a task
+completed and which kind of identifier comes first.
 
 ## What it does
 
@@ -101,6 +105,10 @@ BioContainers (`0.7.17` for `0.7.17--h5bf99c6_8`). Images with a digest, with
 the tag `latest` or without tag have no version: all such tasks of a tool or
 image share one class.
 
+Image names are compared in their canonical form, with registry: `ubuntu`,
+`library/ubuntu` and `docker.io/library/ubuntu` are all
+`docker://docker.io/library/ubuntu`.
+
 **Tasks without a label:** proTES passes a `tool` only for tasks that
 completed and whose image is in a namespace that the operator trusts
 (`custom.accounting.reports.images`: by default Docker Hub's official images
@@ -108,8 +116,8 @@ and BioContainers), as other image names may name users. All other tasks get
 no note and are no peers, also if they have a tool tag: list the namespaces
 of your own published tool images there, but none that anyone can push to.
 Tags count only if listed in `custom.accounting.reports.tags` (by default,
-both are). Tasks without estimate (e.g., without requested cores or known
-run time) get no note either.
+both are). Tasks without estimate (for example, without requested
+cores or known run time) get no note either.
 
 Limits of the classes:
 
@@ -121,8 +129,18 @@ Limits of the classes:
   proTES checks only their form. A task with the tag of another tool is
   graded against, and counts as a peer of, that tool's tasks (at most
   `max_peers_per_owner` tasks per owner).
-- **Several executors:** the class is that of the first executor's image
-  (or the task's tags), but the values are those of the whole task.
+- **Spelling:** tool tags are compared as they are, so `bwa` and `BWA` are
+  two classes; so are the versions of image tags, for example, `0.7.17` of
+  one image and `v0.7.17_cv1` of another image of the same tool.
+- **Several executors:** without tool tags, the class is that of the
+  executor image that proTES takes as the task's tool: the first one, or,
+  for tasks wrapped by `tes.metrics.usage`, the first wrapped one. The
+  values are those of the whole task.
+- **Executors added by plugins:** `tes.data.crypt4gh` puts its decryption
+  executor first in tasks with Crypt4GH inputs, so proTES takes its image as
+  their tool. Such tasks get no label, also with a tool tag, unless that
+  image is in a trusted namespace; if it is, all of them without tool tags
+  are in the class of that image.
 - **Inputs:** tasks of one tool may need very different resources for
   different inputs, which the grades don't know.
 
@@ -167,6 +185,15 @@ If the store fails, tasks get no note; if it is full, they get their note,
 but the note and the peer aren't kept. Errors are logged without data of the
 task.
 
+**One user can fill the store:** each new tool tag, image or version opens a
+class, and the number of classes per owner isn't limited. A user who runs
+very many tasks (tens of thousands with the default size) with ever new tool
+tags can fill the plugin's namespace: until entries expire, new tasks of all
+users are then no peers, and new tools get no grades. Watch the log for
+`Energy label: task not stored as a peer`. To ignore tool tags, set
+`custom.accounting.reports.tags: []` (which also leaves them out of
+execution reports).
+
 Each graded task keeps a note of at most about 1 KB for a day, and each
 class up to `max_entry_size` bytes (4096 by default, about 120 peers; more
 are cut to the newest half, so keep `min_peers` well below that). Size the
@@ -176,7 +203,11 @@ expected tasks per day and classes, with
 
 ## Configuration
 
-For proTES, with accounting and its footprints, which the grades need:
+For proTES, with accounting and its footprints, which the grades need. Grades
+of the CO2e also need the carbon intensity of the TES instances, here by
+their label `carbon.zone` (see "Energy and emissions" in [proTES'
+configuration docs](https://github.com/elixir-cloud-aai/proTES/blob/dev/docs/configuration.md#energy-and-emissions));
+without it, notes grade the requested energy only:
 
 ```yaml
 custom:
@@ -184,6 +215,10 @@ custom:
     enabled: true
     footprint:
       enabled: true
+      # gCO2e/kWh per grid zone: examples, set current values
+      intensities:
+        SE: 25
+        DE: 340
     reports:
       # trusted namespaces: only tasks of these images get labels
       images:
@@ -192,6 +227,16 @@ custom:
         - quay.io/biocontainers
       # tags whose identifiers make classes
       tags: [biotools_id, rrid]
+  tes:
+    backends:
+      - type: ga4gh-tes
+        url: https://tes.example.org
+        auth: none
+        labels: {carbon.zone: SE}
+      - type: ga4gh-tes
+        url: https://tes.example.com
+        auth: none
+        labels: {carbon.zone: DE}
 
 plugins:
   available:

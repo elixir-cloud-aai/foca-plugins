@@ -278,36 +278,40 @@ def mypy(paths: Sequence[str], root: Path = ROOT) -> int:
 
     Args:
         paths: Directories of packages; if empty, all packages, the scripts,
-            their tests and the docs hooks. Then, plugins with a hyphen in
-            their name get a run each: mypy names their test modules without
-            the directories, whose names are no identifiers, and refuses two
+            their tests and the docs hooks. Plugins with a hyphen in their
+            path get a run each: mypy names their test modules without the
+            directories, whose names are no identifiers, and refuses two
             modules of the same name in one run.
         root: Repository root.
 
     Returns:
-        Exit status of mypy: the highest one of its runs.
+        Exit status of mypy: that of its first run that failed (negative if
+        a signal ended it), 0 if none did.
     """
     packages = plugins(discover(root))
     if paths:
-        runs = [[str(Path(path).as_posix()).rstrip("/") for path in paths]]
+        targets = [str(Path(path).as_posix()).rstrip("/") for path in paths]
     else:
-        targets = [p.path for p in packages if "-" not in p.path]
+        targets = [p.path for p in packages]
         targets += [
             p for p in ("scripts", "tests", "docs/hooks.py") if (root / p).exists()
         ]
-        runs = [targets, *([p.path] for p in packages if "-" in p.path)]
+    together = [target for target in targets if "-" not in target]
+    runs = [together] if together else []
+    runs += [[target] for target in targets if "-" in target]
     env = {
         **os.environ,
         "MYPYPATH": os.pathsep.join(str(root / p.path / "src") for p in packages),
     }
     # Arguments are a list from repository data; no shell is involved.
-    return max(
+    codes = [
         # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit
         subprocess.run(
             [sys.executable, "-m", "mypy", *run], cwd=root, env=env, check=False
         ).returncode
         for run in runs
-    )
+    ]
+    return next((code for code in codes if code), 0)
 
 
 def supports_foca(path: str, versions: Sequence[str], root: Path = ROOT) -> list[bool]:

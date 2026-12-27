@@ -11,7 +11,7 @@ usage record and pass the task's tool from the release with
 [proTES#639](https://github.com/elixir-cloud-aai/proTES/issues/639) on
 (not released yet): with earlier proTES versions, the plugin gives no
 notes. For TES gateways, `tes.metrics.energy-label` grades in the same way,
-with the classes of TES tasks. Opt-in, experimental.
+with one class per image, however tasks spell its name. Opt-in, experimental.
 <!-- --8<-- [end:summary] -->
 
 | | |
