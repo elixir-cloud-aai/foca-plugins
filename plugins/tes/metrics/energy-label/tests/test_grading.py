@@ -804,6 +804,60 @@ def test_owner_with_many_tasks_cant_fill_the_store() -> None:
     assert grade_new_tool(store, g) is not None
 
 
+def test_notes_around_the_end_of_the_day_cant_fill_the_store() -> None:
+    """Notes of two days in a row, of the largest class, fit into 2 MiB."""
+    now = [datetime(2026, 12, 1, tzinfo=UTC)]
+    store = make_store(clock=lambda: now[0], max_namespace_size=2 * 1024 * 1024)
+    g, tool = grader(), {"identifiers": ["x" * (MAX_CLASS_SIZE - 2)]}
+    for index in range(5):
+        g.label(f"p{index}", f"other{index}", tool, make_footprint(), store)
+
+    def run(day: str, tasks: range) -> None:
+        """Grade tasks of one owner.
+
+        Args:
+            day: Start of the tasks' identifiers.
+            tasks: Numbers of the tasks.
+        """
+        for index in tasks:
+            assert g.label(f"{day}{index}", OWNER, tool, make_footprint(), store)
+
+    run("a", range(1))
+    now[0] += timedelta(hours=23, minutes=59)
+    run("a", range(1, MAX_NOTES_PER_OWNER + 1))
+    assert store.get(store.key_for("task", f"a{MAX_NOTES_PER_OWNER}")) is None
+    now[0] += timedelta(minutes=2)
+    run("b", range(MAX_NOTES_PER_OWNER))
+    # the limit starts again after a day; both days' notes are in the store
+    for task in ("a1", f"b{MAX_NOTES_PER_OWNER - 1}"):
+        assert store.get(store.key_for("task", task)) is not None
+    assert grade_new_tool(store, g) is not None
+
+
+@pytest.mark.parametrize("error", [StoreFullError("full"), ValueError("large")])
+def test_refused_note_doesnt_count(error: Exception) -> None:
+    """Notes that the store refuses don't use up the owner's limit.
+
+    Args:
+        error: Error of the store.
+    """
+    store, g = make_store(), grader()
+    seed(store, [1.0, 2.0, 3.0, 4.0, 5.0], g)
+    refusing = MagicMock(wraps=store)
+    refusing.set.side_effect = error
+    for index in range(3):
+        g.label(f"t{index}", OWNER, TOOL, make_footprint(), refusing)
+    assert store.get(store.key_for("notes", OWNER)) == 0
+
+
+def test_task_without_owner_adds_no_class() -> None:
+    """A task without owner, of a class that isn't stored, stores nothing."""
+    backend = MemoryStoreBackend()
+    store = make_store(backend)
+    assert grader().label("t", None, TOOL, make_footprint(), store) is None
+    assert not backend._entries
+
+
 def test_tasks_without_owner_share_a_limit_of_notes() -> None:
     """Tasks without owner count as those of one owner for the notes."""
     store, g = make_store(), grader()
@@ -859,11 +913,16 @@ def test_class_limit_ends_with_the_store_ttl() -> None:
     assert is_kept(store, tool_of("c"))
 
 
-def test_refused_class_doesnt_count() -> None:
-    """A full store doesn't use up the limits of the owners."""
+@pytest.mark.parametrize("error", [StoreFullError("full"), ValueError("large")])
+def test_refused_class_doesnt_count(error: Exception) -> None:
+    """Classes that the store refuses don't use up the owner's limit.
+
+    Args:
+        error: Error of the store.
+    """
     store, g = make_store(), grader(max_classes_per_owner=1)
     full = MagicMock(wraps=store)
-    full.set.side_effect = StoreFullError("full")
+    full.set.side_effect = error
     for index in range(3):
         g.label(f"t{index}", OWNER, tool_of("a"), make_footprint(), full)
     g.label("u", OWNER, tool_of("a"), make_footprint(), store)

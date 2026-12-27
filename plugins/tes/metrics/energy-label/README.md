@@ -64,10 +64,11 @@ For tasks with the final state `COMPLETE`, the plugin:
    against at least `min_peers` such tasks of at least `min_owners` other
    owners.
 4. Keeps the task's values as a peer of later tasks (only if it has an
-   owner), and its note for a day, so that a task delivered again (proTES
-   delivers at least once) gets the same note and isn't counted again. The
-   last and newest tasks are those graded last, not those that finished
-   last: proTES may deliver tasks out of order.
+   owner), and its note for a day (for at most 1000 tasks per owner and day,
+   see [Limits per owner](#limits-per-owner)), so that a task delivered again
+   (proTES delivers at least once) gets the same note and isn't counted
+   again. The last and newest tasks are those graded last, not those that
+   finished last: proTES may deliver tasks out of order.
 5. Answers with the **note**, or `None` if no value was graded:
 
 ```json
@@ -176,7 +177,8 @@ proTES refuses to start without the **key secret** of the plugin store
 (`plugins.defaults.store.key_secret`, or the environment variable
 `FOCA_PLUGINS_STORE_KEY_SECRET`; see "Data of several users" in [proTES'
 plugin docs](https://github.com/elixir-cloud-aai/proTES/blob/dev/docs/plugins.md#data-of-several-users)).
-With it, the owner tags in the store are keyed hashes that can't be matched
+With it, the owner tags in the store, and the keys of the two counters per
+owner (classes added, notes kept), are keyed hashes that can't be matched
 against guessed users. It doesn't hide the values themselves: the store, its
 database and backups need the access control of the usage records.
 
@@ -185,19 +187,22 @@ database and backups need the access control of the usage records.
 The store has no transactions, so peers are approximate: two tasks of a
 class that finish at the same moment may lose one of their values as a peer.
 A task may rarely count twice, if it is delivered twice at the same moment,
-or again after its note couldn't be stored, or not at all, if its peer
-couldn't be stored after its note.
+or again after its note wasn't kept (an error, or its owner's
+[limit](#limits-per-owner)), or not at all, if its peer couldn't be stored
+after its note.
 If the store fails, tasks get no note; if it is full, they get their note,
 but the note and the peer aren't kept. Errors are logged without data of the
 task.
 
-Each graded task keeps a note of at most about 1 KB for a day, and each
-class up to `max_entry_size` bytes (4096 by default, about 120 peers; more
-are cut to the newest half, so keep `min_peers` well below that). Size the
-plugin's namespace (`max_namespace_size`, 16 MiB by default) for the
-expected tasks per day and classes, with
+Each graded task keeps a note of at most about 1 KB for a day (up to 1000
+per owner and day), and each class up to `max_entry_size` bytes (4096 by
+default, about 120 peers; more are cut to the newest half, so keep
+`min_peers` well below that). Size the plugin's namespace
+(`max_namespace_size`, 16 MiB by default) for the expected tasks per day and
+classes, with
 `plugins.available."tes.metrics.energy-label".store.max_namespace_size`. If
-it is full, the plugin logs `Energy label: task not stored as a peer`.
+it is full, the plugin logs messages that contain `Plugin store namespace
+full`.
 
 ### Limits per owner
 
@@ -212,11 +217,16 @@ so what one owner can add is limited:
   nothing; classes in the store work as before. 200 classes of one owner
   take about 50 KB, 0.3% of the default 16 MiB.
 - **Notes:** each task keeps its note for a day. Of one owner's tasks, at
-  most 2000 per day do, less than 2 MiB (tasks without owner count as those
-  of one). Further tasks are graded and count as peers all the same, but if
-  they are delivered again, they are graded again, and count twice as peers,
-  within `max_peers_per_owner`. This isn't a setting, as it changes no other
-  grades.
+  most 1000 per day do, counted from the first one (tasks without owner count
+  as those of one). Further tasks are graded and count as peers all the same,
+  but if they are delivered again, they are graded again, and count twice as
+  peers, within `max_peers_per_owner`. This isn't a setting, as it changes no
+  other grades.
+
+An owner may have entries of two periods in the store around the time when
+the counting starts again, so up to twice the limit: about 100 KB of classes,
+and less than 2 MiB of notes. An owner whose tasks keep all their classes in
+use can add as many again in each period.
 
 **Service clients** count as one owner, so all users of a WES that submits
 their tasks share its limits. If they use more than 200 tools and versions
@@ -226,11 +236,22 @@ task over max_classes_per_owner` (level `INFO`, without the owner). Raise
 `max_classes_per_owner` for such a gateway: 10000 classes of one owner take
 about 2.4 MB. The setting applies to all owners.
 
-The limits are per owner: many owners together can still fill the store, and
-an owner whose tasks keep all their classes in use can add as many again
-once `max_ttl` has passed. Counting is approximate: two tasks that add the
-same class at the same moment may both count, and a class may count although
-it wasn't stored, if the store failed.
+**The limits don't cover many owners together,** and don't grow or shrink
+with the store. Notes take most of it: about 0.45 KB each, 0.9 KB with the
+longest tool names. About 35 owners (18 with the longest names) who each run
+1000 or more graded tasks a day fill the default 16 MiB, or half as many
+around the times when their counting starts again. So:
+
+- Keep `max_namespace_size` well above 2 MiB, or one owner can fill it.
+- For more busy owners, set it to at least 1 MiB for each owner with 1000 or
+  more graded tasks a day (2 MiB to be safe), plus the classes.
+- Raise it along with `max_classes_per_owner`: the maximum of 100000 classes
+  takes about 24 MB, more than the default.
+
+If the store is full, the plugin logs messages that contain `Plugin store
+namespace full`. Counting is approximate: two tasks that add the same class
+at the same moment may both count, and an entry may count although it wasn't
+stored, if the store failed.
 
 ## Configuration
 

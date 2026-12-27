@@ -46,8 +46,9 @@ must not be compared between users. The basis of the grades is always
 named (:py:data:`BASIS`).
 
 A task delivered again (gateways deliver finished tasks at least once)
-gets the note that it got first, and isn't counted again: the note is kept
-per task for a day, under a key derived from the task identifier.
+gets the note that it got first, and isn't counted again, as long as its
+note is kept: for a day, under a key derived from the task identifier, and
+only for a limited number of tasks per owner (see below).
 
 Peers are approximate, as the store has neither an atomic append nor
 transactions. Two tasks of a class that finish at the same moment may lose
@@ -66,13 +67,18 @@ entries under hashes of the owner, incremented atomically by the store):
   an owner may add at most `max_classes_per_owner` classes within the
   store's `max_ttl`, counted from the first one. Tasks over the limit whose
   class nobody added yet get no note and store nothing; existing classes
-  work as before. A class counts before it is stored, and no longer if the
-  store refuses it, so that a full store uses up no limits; two tasks that
-  add the same class at the same moment may both count.
+  work as before. Two tasks that add the same class at the same moment may
+  both count.
 - **Notes:** each task keeps a note, so at most `MAX_NOTES_PER_OWNER` of an
-  owner's tasks per day (`TASK_TTL`) do. Further ones are graded and counted
-  as peers all the same, but not remembered: delivered again, they are
-  graded again, and count twice within `max_peers_per_owner`.
+  owner's tasks per day (`TASK_TTL`, counted from the first one) do. Further
+  ones are graded and counted as peers all the same, but not remembered:
+  delivered again, they are graded again, and count twice within
+  `max_peers_per_owner`.
+
+Entries count before they are stored, and no longer if the store refuses
+them, so that a full store uses up no limits. The counters start again at
+fixed times, whereas each entry lives from when it was written: around those
+times, an owner may have entries of two periods, twice the limit.
 
 Neither limits what several owners add together.
 """
@@ -146,10 +152,11 @@ CLASSES_KEY = "classes"
 NOTES_KEY = "notes"
 """First part of the store keys of the counters of notes per owner."""
 
-MAX_NOTES_PER_OWNER = 2000
+MAX_NOTES_PER_OWNER = 1000
 """Most notes kept per owner and day (tasks without owner count as those of
-one): below 2 MiB, also with the largest classes, an eighth of the default
-size of a plugin's store. No setting, as grades don't depend on it."""
+one). Those of two days in a row, which may be in the store together, take
+less than 2 MiB, also with the largest classes: an eighth of the default size
+of a plugin's store. No setting, as grades don't depend on it."""
 
 
 class GradingConfig(BaseModel):
@@ -546,17 +553,19 @@ class EnergyGrader:
             logger.info("Energy label: owner of a task over max_classes_per_owner")
         return count is not None
 
-    def _uncount_class(self, store: Store, owner: str) -> None:
-        """Take back the count of a class that the store refused.
+    @staticmethod
+    def _uncount(store: Store, counter: str, ttl: float | None = None) -> None:
+        """Take back the count of an entry that the store refused.
 
         Args:
             store: Plugin store.
-            owner: Owner whose counter to correct.
+            counter: Key of the owner's counter.
+            ttl: Time to live of the counter, should it have expired since.
         """
         try:
-            store.increment(store.key_for(CLASSES_KEY, owner), -1)
+            store.increment(counter, -1, ttl=ttl)
         except StoreError as exc:
-            logger.warning("Energy label: count of classes not corrected: %s", exc)
+            logger.warning("Energy label: count of an owner not corrected: %s", exc)
 
     def _keep_note(
         self, store: Store, key: str, owner: str, note: dict[str, Any] | None
@@ -571,13 +580,21 @@ class EnergyGrader:
             owner: Owner of the task; empty if there is none.
             note: The note.
         """
+        counter = store.key_for(NOTES_KEY, owner)
         try:
-            counter = store.key_for(NOTES_KEY, owner)
             count = store.increment(counter, ttl=TASK_TTL, limit=MAX_NOTES_PER_OWNER)
-            if count is not None:
-                store.set(key, {"note": note}, ttl=TASK_TTL)
+        except StoreError as exc:
+            logger.warning("Energy label: note not counted, store failed: %s", exc)
+            return
+        if count is None:
+            return
+        try:
+            store.set(key, {"note": note}, ttl=TASK_TTL)
         except (StoreError, ValueError) as exc:
             logger.warning("Energy label: note of the task not stored: %s", exc)
+            # refused for sure; after other errors, it may have been stored
+            if isinstance(exc, StoreFullError | ValueError):
+                self._uncount(store, counter, TASK_TTL)
 
     def _keep_peers(self, store: Store, key: str, peers: list[list[Any]]) -> None:
         """Store the peers of a class, the newest half if they don't fit.
@@ -619,9 +636,10 @@ class EnergyGrader:
             store: Plugin store.
 
         Returns:
-            The note, as for the first delivery of the task; `None` without
-            class or values, if no value has enough peers and owners, or if
-            the class is new and the owner may add no more.
+            The note, as for the first delivery of the task if that note is
+            kept; `None` without class or values, if no value has enough
+            peers and owners, or if the class is new and the task has no
+            owner or its owner may add no more.
         """
         name, identity = peer_class(tool), class_id(tool)
         measured = task_values(footprint)
@@ -664,5 +682,5 @@ class EnergyGrader:
             logger.warning("Energy label: task not stored as a peer: %s", exc)
             # refused for sure; after other errors, it may have been stored
             if is_new and isinstance(exc, StoreFullError | ValueError):
-                self._uncount_class(store, owner)
+                self._uncount(store, store.key_for(CLASSES_KEY, owner))
         return note

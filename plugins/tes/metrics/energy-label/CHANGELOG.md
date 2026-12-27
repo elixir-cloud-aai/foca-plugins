@@ -21,5 +21,5 @@ docs).
 
 - Limit what one owner can add to the plugin's store, which all users share:
   at most `max_classes_per_owner` classes (default 200) within the store's
-  `max_ttl`, and 2000 notes per day, so that one user with ever new tool
+  `max_ttl`, and 1000 notes per day, so that one user with ever new tool
   tags can't keep other users from getting grades (#187, #188).
