@@ -7,7 +7,16 @@ Features, Security, Fixes, Documentation, Maintenance; empty ones left out),
 each entry with its issue and pull request numbers (see "Releasing" in the
 docs).
 
-## Unreleased
+## 0.1.0
+
+The first release of the plugin (experimental), the TES variant of
+`generic.metrics.energy-label`: it grades the energy that each completed
+TES task requested, and its CO2e, against earlier tasks of the same tool or
+image, from A (lowest) to G (highest), for the task's owner. It needs the
+first proTES release with
+[proTES#639](https://github.com/elixir-cloud-aai/proTES/issues/639); with
+proTES 0.10.0 and earlier, it gives no grades. It supports FOCA 0.24 and
+0.25.
 
 ### Features
 

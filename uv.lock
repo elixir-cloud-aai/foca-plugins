@@ -1338,7 +1338,7 @@ requires-dist = [
 
 [[package]]
 name = "foca-plugin-generic-routing-carbon"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "plugins/generic/routing/carbon" }
 dependencies = [
     { name = "foca" },
@@ -1353,7 +1353,7 @@ requires-dist = [
 
 [[package]]
 name = "foca-plugin-generic-routing-random"
-version = "0.3.0"
+version = "0.3.1"
 source = { editable = "plugins/generic/routing/random" }
 dependencies = [
     { name = "foca" },
@@ -1383,7 +1383,7 @@ requires-dist = [
 
 [[package]]
 name = "foca-plugin-tes-data-crypt4gh"
-version = "0.2.0"
+version = "0.2.1"
 source = { editable = "plugins/tes/data/crypt4gh" }
 dependencies = [
     { name = "foca" },
@@ -1398,7 +1398,7 @@ requires-dist = [
 
 [[package]]
 name = "foca-plugin-tes-data-placement"
-version = "0.2.0"
+version = "0.3.0"
 source = { editable = "plugins/tes/data/placement" }
 dependencies = [
     { name = "foca" },
@@ -1443,7 +1443,7 @@ requires-dist = [
 
 [[package]]
 name = "foca-plugin-tes-routing-carbon"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "plugins/tes/routing/carbon" }
 dependencies = [
     { name = "foca" },
@@ -1458,7 +1458,7 @@ requires-dist = [
 
 [[package]]
 name = "foca-plugin-tes-routing-distance"
-version = "0.3.0"
+version = "0.3.1"
 source = { editable = "plugins/tes/routing/distance" }
 dependencies = [
     { name = "foca" },
@@ -1520,7 +1520,7 @@ requires-dist = [
 
 [[package]]
 name = "foca-plugins"
-version = "0.6.0"
+version = "0.7.0"
 source = { editable = "meta" }
 dependencies = [
     { name = "foca" },
@@ -1528,16 +1528,22 @@ dependencies = [
 
 [package.optional-dependencies]
 experimental = [
+    { name = "foca-plugin-generic-metrics-energy-label" },
     { name = "foca-plugin-generic-routing-carbon" },
     { name = "foca-plugin-generic-routing-random" },
     { name = "foca-plugin-tes-data-crypt4gh" },
     { name = "foca-plugin-tes-data-placement" },
+    { name = "foca-plugin-tes-metrics-energy-label" },
     { name = "foca-plugin-tes-routing-carbon" },
     { name = "foca-plugin-tes-routing-distance" },
 ]
 generic = [
+    { name = "foca-plugin-generic-metrics-energy-label" },
     { name = "foca-plugin-generic-routing-carbon" },
     { name = "foca-plugin-generic-routing-random" },
+]
+generic-metrics = [
+    { name = "foca-plugin-generic-metrics-energy-label" },
 ]
 generic-routing = [
     { name = "foca-plugin-generic-routing-carbon" },
@@ -1546,12 +1552,16 @@ generic-routing = [
 tes = [
     { name = "foca-plugin-tes-data-crypt4gh" },
     { name = "foca-plugin-tes-data-placement" },
+    { name = "foca-plugin-tes-metrics-energy-label" },
     { name = "foca-plugin-tes-routing-carbon" },
     { name = "foca-plugin-tes-routing-distance" },
 ]
 tes-data = [
     { name = "foca-plugin-tes-data-crypt4gh" },
     { name = "foca-plugin-tes-data-placement" },
+]
+tes-metrics = [
+    { name = "foca-plugin-tes-metrics-energy-label" },
 ]
 tes-routing = [
     { name = "foca-plugin-tes-routing-carbon" },
@@ -1561,6 +1571,9 @@ tes-routing = [
 [package.metadata]
 requires-dist = [
     { name = "foca", specifier = ">=0.24.0,<0.26" },
+    { name = "foca-plugin-generic-metrics-energy-label", marker = "extra == 'experimental'", editable = "plugins/generic/metrics/energy-label" },
+    { name = "foca-plugin-generic-metrics-energy-label", marker = "extra == 'generic'", editable = "plugins/generic/metrics/energy-label" },
+    { name = "foca-plugin-generic-metrics-energy-label", marker = "extra == 'generic-metrics'", editable = "plugins/generic/metrics/energy-label" },
     { name = "foca-plugin-generic-routing-carbon", marker = "extra == 'experimental'", editable = "plugins/generic/routing/carbon" },
     { name = "foca-plugin-generic-routing-carbon", marker = "extra == 'generic'", editable = "plugins/generic/routing/carbon" },
     { name = "foca-plugin-generic-routing-carbon", marker = "extra == 'generic-routing'", editable = "plugins/generic/routing/carbon" },
@@ -1573,6 +1586,9 @@ requires-dist = [
     { name = "foca-plugin-tes-data-placement", marker = "extra == 'experimental'", editable = "plugins/tes/data/placement" },
     { name = "foca-plugin-tes-data-placement", marker = "extra == 'tes'", editable = "plugins/tes/data/placement" },
     { name = "foca-plugin-tes-data-placement", marker = "extra == 'tes-data'", editable = "plugins/tes/data/placement" },
+    { name = "foca-plugin-tes-metrics-energy-label", marker = "extra == 'experimental'", editable = "plugins/tes/metrics/energy-label" },
+    { name = "foca-plugin-tes-metrics-energy-label", marker = "extra == 'tes'", editable = "plugins/tes/metrics/energy-label" },
+    { name = "foca-plugin-tes-metrics-energy-label", marker = "extra == 'tes-metrics'", editable = "plugins/tes/metrics/energy-label" },
     { name = "foca-plugin-tes-routing-carbon", marker = "extra == 'experimental'", editable = "plugins/tes/routing/carbon" },
     { name = "foca-plugin-tes-routing-carbon", marker = "extra == 'tes'", editable = "plugins/tes/routing/carbon" },
     { name = "foca-plugin-tes-routing-carbon", marker = "extra == 'tes-routing'", editable = "plugins/tes/routing/carbon" },
@@ -1580,7 +1596,7 @@ requires-dist = [
     { name = "foca-plugin-tes-routing-distance", marker = "extra == 'tes'", editable = "plugins/tes/routing/distance" },
     { name = "foca-plugin-tes-routing-distance", marker = "extra == 'tes-routing'", editable = "plugins/tes/routing/distance" },
 ]
-provides-extras = ["generic", "generic-routing", "tes", "tes-data", "tes-routing", "wes", "all", "experimental"]
+provides-extras = ["generic", "generic-metrics", "generic-routing", "tes", "tes-data", "tes-metrics", "tes-routing", "wes", "all", "experimental"]
 
 [[package]]
 name = "frozenlist"

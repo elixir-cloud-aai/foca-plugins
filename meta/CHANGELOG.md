@@ -8,13 +8,47 @@ release notes (Breaking changes, Features, Security, Fixes, Documentation,
 Maintenance; empty ones left out), each entry with its issue and pull
 request numbers (see "Releasing" in the docs).
 
-## Unreleased
+## 0.7.0
+
+Release train with the energy label plugins and FOCA 0.25: the plugins of
+0.6.0 in new versions, plus `generic.metrics.energy-label` and
+`tes.metrics.energy-label`. The train and all its plugins support FOCA 0.24
+and 0.25 (`foca>=0.24.0,<0.26`), tested against FOCA 0.24.0, FOCA 0.25.0
+and FOCA's `dev` branch. `tes.cache.tasks`, `tes.metrics.usage` and the
+`wes` plugins are not part of this train. Pins:
+
+- `foca-plugin-generic-metrics-energy-label` 0.1.0
+- `foca-plugin-generic-routing-carbon` 0.1.1
+- `foca-plugin-generic-routing-random` 0.3.1
+- `foca-plugin-tes-data-crypt4gh` 0.2.1
+- `foca-plugin-tes-data-placement` 0.3.0
+- `foca-plugin-tes-metrics-energy-label` 0.1.0
+- `foca-plugin-tes-routing-carbon` 0.1.1
+- `foca-plugin-tes-routing-distance` 0.3.1
+
+### Features
+
+- Pin `generic.metrics.energy-label` 0.1.0 in the extras `generic`,
+  `generic-metrics` (new) and `experimental`, and
+  `tes.metrics.energy-label` 0.1.0 in `tes`, `tes-metrics` (new) and
+  `experimental`: they grade the requested energy and the CO2e of finished
+  tasks against earlier tasks of the same tool; with proTES 0.10.0 and
+  earlier, they give no grades (#176, #177, #178, #186, #187, #188, #189,
+  #192).
+- Pin `tes.data.placement` 0.3.0, with which engines can use the owner's
+  directory as their work dir (`owner_qualified_urls`, off by default)
+  (#164, #170, #189, #192).
+- Support FOCA 0.25 in the meta distribution and in all pinned plugins
+  (`foca>=0.24.0,<0.26`) (#180, #181, #189, #192).
 
 ### Maintenance
 
-- Support FOCA 0.25 in the meta distribution (`foca>=0.24.0,<0.26`), tested
-  against FOCA 0.24.0, FOCA 0.25.0 and FOCA's `dev` branch; it takes effect
-  once the train pins plugin releases that support it too (#180, #181).
+- Pin the plugins' versions for FOCA 0.25: `generic.routing.carbon` 0.1.1,
+  `generic.routing.random` 0.3.1, `tes.data.crypt4gh` 0.2.1,
+  `tes.routing.carbon` 0.1.1 and `tes.routing.distance` 0.3.1; the
+  decryption image of `tes.data.crypt4gh` has an updated base image
+  (`python:3.13-slim-trixie`, new digest) (#180, #181, #189, #190, #191,
+  #192).
 
 ## 0.6.0
 

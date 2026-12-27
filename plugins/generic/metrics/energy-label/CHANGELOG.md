@@ -6,7 +6,16 @@ sections of the release notes (Breaking changes, Features, Security, Fixes,
 Documentation, Maintenance; empty ones left out), each entry with its issue
 and pull request numbers (see "Releasing" in the docs).
 
-## Unreleased
+## 0.1.0
+
+The first release of the plugin (experimental): it grades the energy that
+each finished task requested, and its CO2e, against earlier tasks of the
+same tool, from A (lowest) to G (highest), for the task's owner. It works
+on the gateway's hook for finished tasks (`on_task_finished`) and needs the
+task's tool from it, which proTES passes from the release with
+[proTES#639](https://github.com/elixir-cloud-aai/proTES/issues/639) on;
+with proTES 0.10.0 and earlier, it gives no grades. It supports FOCA 0.24
+and 0.25.
 
 ### Features
 

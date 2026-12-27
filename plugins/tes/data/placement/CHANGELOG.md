@@ -7,7 +7,14 @@ Features, Security, Fixes, Documentation, Maintenance; empty ones left
 out), each entry with its issue and pull request numbers (see "Releasing"
 in the docs).
 
-## Unreleased
+## 0.3.0
+
+Work dirs for engines, and support for FOCA 0.25: with the new setting
+`owner_qualified_urls` (off by default), tasks can name their owner's own
+directory in URLs, so that a workflow engine can use that directory as its
+work dir (README, "Engines that use their work dir"). Without the setting,
+URLs are mapped as in 0.2.0. The plugin installs alongside FOCA 0.24 and
+0.25.
 
 ### Features
 

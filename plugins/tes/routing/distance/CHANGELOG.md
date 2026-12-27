@@ -7,7 +7,11 @@ Features, Security, Fixes, Documentation, Maintenance; empty ones left
 out), each entry with its issue and pull request numbers (see "Releasing"
 in the docs).
 
-## Unreleased
+## 0.3.1
+
+Support for FOCA 0.25: the plugin now installs alongside FOCA 0.24 and
+0.25; its code is unchanged, and the README says more about its limits
+together with `tes.data.placement`.
 
 ### Documentation
 
