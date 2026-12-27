@@ -16,6 +16,13 @@ and pull request numbers (see "Releasing" in the docs).
   owner with at most `max_peers_per_owner` tasks (default 4), so that one
   owner can't dominate other users' grades (#176, #178).
 
+### Security
+
+- Limit what one owner can add to the plugin's store, which all users share:
+  at most `max_classes_per_owner` classes (default 200) within the store's
+  `max_ttl`, and 1000 notes per day, so that one user with ever new tools
+  can't keep other users from getting grades (#187, #188).
+
 ### Maintenance
 
 - Support FOCA 0.24 and 0.25 (`foca>=0.24.0,<0.26`), as all plugins do,

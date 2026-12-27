@@ -23,7 +23,7 @@ with one class per image, however tasks spell its name. Opt-in, experimental.
 | Phases | `request` (does nothing), plus the gateway hook `on_task_finished` |
 | Maturity | experimental |
 | Data transfers | none |
-| Data stored | plugin store: per class (tool), the requested energy and CO2e of its last `window` tasks, at most `max_peers_per_owner` per owner, each with a short tag of a hash of its owner (keyed only with the store's `key_secret`), without task identifiers; per task, its note for a day, under a key derived from the task identifier |
+| Data stored | plugin store: per class (tool), the requested energy and CO2e of its last `window` tasks, at most `max_peers_per_owner` per owner, each with a short tag of a hash of its owner (keyed only with the store's `key_secret`), without task identifiers; per task, its note for a day, under a key derived from the task identifier; per owner, under a key derived from the owner, the number of classes added (for up to `max_ttl`) and of notes kept (for a day) |
 | FOCA | 0.24 and 0.25 (`>=0.24.0,<0.26`) |
 
 Gateways know what tasks request, not what they use, so the grades compare
@@ -66,11 +66,12 @@ plugin docs](https://github.com/elixir-cloud-aai/proTES/blob/dev/docs/plugins.md
    owner): if its owner has `max_peers_per_owner` peers in the class
    already, the task replaces that owner's oldest one, so that one owner
    holds at most `max_peers_per_owner` of the window's places, however
-   many tasks they run. It keeps the task's note for a day, so that a task
-   delivered again (proTES delivers at least once, within minutes) gets
-   the same note and isn't counted again. The last and newest tasks are
-   those graded last, not those that finished last: proTES may deliver
-   tasks out of order.
+   many tasks they run. It keeps the task's note for a day (for at most 1000
+   tasks per owner and day, see [Limits per owner](#limits-per-owner)), so
+   that a task delivered again (proTES delivers at least once, within
+   minutes) gets the same note and isn't counted again. The last and newest
+   tasks are those graded last, not those that finished last: proTES may
+   deliver tasks out of order.
 5. Answers with the **note**, or `None` if no value was graded:
 
 ```json
@@ -132,15 +133,16 @@ gateway that submits their tasks) count as one owner, for the cap, for
 then rest on the tasks of other owners, and grades may be missing where
 one service client submits most tasks.
 
-The owner tags in the store are 8 hexadecimal digits of a hash of the
-owner (`Store.key_for`). Set the store's key secret
+The owner tags in the store are 8 hexadecimal digits of a hash of the owner
+(`Store.key_for`). Set the store's key secret
 (`plugins.defaults.store.key_secret`): without it, the hash is plain, and
 anyone who can read the store (for example, the database or a backup) can
-match tags against guessed owners and learn which tools they ran, with
-the requested energy of each run. The key secret doesn't hide the values
-themselves: peers and notes hold the exact (rounded) values of tasks, so
-the store, its database and backups need the access control of the usage
-records.
+match tags against guessed owners and learn which tools they ran, with the
+requested energy of each run. The same holds for the two counters per owner,
+whose keys are the full hash: they tell how many classes an owner added and
+how many notes were kept. The key secret doesn't hide the values themselves:
+peers and notes hold the exact (rounded) values of tasks, so the store, its
+database and backups need the access control of the usage records.
 
 In a request pipeline (`request` phase), the plugin leaves requests as they
 are and records nothing: FOCA needs a hook of a pipeline phase, and the
@@ -156,21 +158,80 @@ two tasks of a class that finish at the same moment may lose one of their
 values as a peer, also a task of another owner than that of a task that
 finishes at the same moment (the cap holds for what is stored, not against
 such lost updates); a task may rarely count twice, if it is delivered twice
-at the same moment, or again after its note couldn't be stored, or not at
-all, if its peer couldn't be stored after its note.
+at the same moment, or again after its note wasn't kept (an error, or its
+owner's [limit](#limits-per-owner)), or not at all, if its peer couldn't be
+stored after its note.
 
-Store size: each graded task keeps a note of about 400 bytes for a day,
-and each class up to `max_entry_size` bytes. Users who run many tasks of
-distinct tools can fill the plugin's namespace (`max_namespace_size`,
-16 MiB by default); notes and new peers are then not kept, and grades go
-stale until entries expire. Size the namespace for the expected tasks per
+Store size: each graded task keeps a note of about 400 bytes for a day (up
+to 1000 per owner and day), and each class up to `max_entry_size` bytes. If
+the plugin's namespace (`max_namespace_size`, 16 MiB by default) is full,
+notes and new classes are not kept, and grades go stale until entries
+expire; what one owner can add is limited (see [Limits per
+owner](#limits-per-owner)). Size the namespace for the expected tasks per
 day and classes, for example, with
 `plugins.available."generic.metrics.energy-label".store.max_namespace_size`.
 
-Limits of the classes: tasks of one tool may need very different resources
-for different inputs, and the grades don't know the inputs. Engines that
-run all steps in one image (for example, Snakemake through a WES that uses
-one image for all tasks) put all their tasks into one class.
+### Limits per owner
+
+All users share the plugin's part of the store, and gateways may take tools
+from free text (for proTES, tags of the tasks), so what one owner can add is
+limited:
+
+- **Classes:** an owner may add at most `max_classes_per_owner` classes
+  (default 200) within the store's `max_ttl` (30 days by default), counted
+  from the first one. Only the task that brings a class into the store
+  counts, not further tasks of it, nor classes that others added. A task
+  over the limit whose class isn't in the store gets no label and stores
+  nothing; classes in the store work as before. 200 classes of one owner
+  take about 50 KB, 0.3% of the default 16 MiB. This and the sizes of classes
+  below hold for the default `max_peers_per_owner`; with higher values, a
+  class takes up to `max_entry_size` bytes.
+- **Notes:** each task keeps its note for a day. Of one owner's tasks, at
+  most 1000 per day do, counted from the first one (tasks without owner count
+  as those of one). If the store's `max_ttl` is shorter than a day, it
+  replaces the day in both. Further tasks are graded and count as peers all the same,
+  but if they are delivered again, they are graded again, and count twice as
+  peers, within `max_peers_per_owner`. This isn't a setting, as it changes no
+  other grades.
+
+An owner may have entries of two periods in the store around the time when
+the counting starts again, so up to twice the limit: about 100 KB of classes,
+and less than 2 MiB of notes. An owner whose tasks keep all their classes in
+use can add as many again in each period.
+
+**Service clients** count as one owner, so all users of a WES that submits
+their tasks share its limits. If they use more than 200 tools and versions
+that are new to the store within 30 days, new ones get no labels until the
+30 days are over or another owner runs them. The plugin then logs `owner of a
+task over max_classes_per_owner` (level `INFO`, without the owner). Raise
+`max_classes_per_owner` for such a gateway: 10000 classes of one owner take
+about 2.4 MB. The setting applies to all owners.
+
+**The limits don't cover many owners together,** and don't grow or shrink
+with the store. Notes take most of it: about 0.45 KB each, 0.9 KB with the
+longest tool names. About 35 owners (18 with the longest names) who each run
+1000 or more graded tasks a day fill the default 16 MiB, or half as many
+around the times when their counting starts again. So:
+
+- Keep `max_namespace_size` well above 2 MiB, or one owner can fill it.
+- For more busy owners, set it to at least 1 MiB for each owner with 1000 or
+  more graded tasks a day (2 MiB to be safe), plus the classes.
+- Raise it along with `max_classes_per_owner`: the maximum of 100000 classes
+  takes about 24 MB, more than the default.
+
+If the store is full, the plugin logs messages that contain `Plugin store
+namespace full`. Counting is approximate: two tasks that add the same class
+at the same moment may both count, as may two deliveries of one task at the
+same moment; an entry may count although it wasn't stored, if the store failed
+or the plugin was interrupted; and an owner may get single entries more if the
+store is full just when the counting starts again.
+
+### Limits of the classes
+
+Tasks of one tool may need very different resources for different inputs,
+and the grades don't know the inputs. Engines that run all steps in one
+image (for example, Snakemake through a WES that uses one image for all
+tasks) put all their tasks into one class.
 
 ## Configuration
 
@@ -184,6 +245,7 @@ plugins:
         min_owners: 5
         window: 100
         max_peers_per_owner: 4
+        max_classes_per_owner: 200
 ```
 
 The plugin needs no pipeline step: gateways call the hook of every plugin
@@ -195,6 +257,7 @@ of `plugins.available` that defines it.
 | `min_owners` | integer, 1 to `min_peers` | `5` | Fewest owners of those tasks other than the task's own owner; a grade needs at least `ceil(min_peers / max_peers_per_owner)` other owners anyway, so lowering it matters only if that number is below it (with a higher `max_peers_per_owner` or a lower `min_peers`); then lower values let users learn more about other users' tasks |
 | `window` | integer, 5 to 1000, at least `min_peers` | `100` | Earlier tasks of a class that are kept as peers, the most recent ones; with the store's default `max_entry_size` (4096 bytes), at most about 120 fit, more are cut to the newest half |
 | `max_peers_per_owner` | integer, 1 to `window` | `4` | Most earlier tasks of one owner that a class keeps and that count for a grade and for `min_peers`, their newest; a task of an owner at the cap replaces their oldest peer. Keep it at most `min_peers / min_owners` (the default makes 20 peers come from at least 5 owners); higher values let one owner weigh more in other users' grades |
+| `max_classes_per_owner` | integer, 1 to 100000 | `200` | Most classes that one owner may add to the store within the store's `max_ttl` (30 days by default), see [Limits per owner](#limits-per-owner); raise it if a service client submits the tasks of many users |
 
 The plugin has no parameters. The peers of a class expire after the
 store's `max_ttl` (30 days by default) without new tasks of the class.
