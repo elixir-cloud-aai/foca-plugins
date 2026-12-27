@@ -16,7 +16,7 @@ import pytest
 from foca_plugins.generic.metrics.energy_label.grading import (
     BASIS,
     GRADES,
-    MAX_CLASS_LENGTH,
+    MAX_CLASS_SIZE,
     OWNER_TAG_LENGTH,
     EnergyGrader,
     GradingConfig,
@@ -163,9 +163,10 @@ def test_peer_class_without_version() -> None:
         {"identifiers": "docker://x"},
         {"identifiers": [1]},
         {"identifiers": [""]},
-        {"identifiers": ["x" * (MAX_CLASS_LENGTH + 1)]},
+        {"identifiers": ["x" * MAX_CLASS_SIZE]},
         {"identifiers": ["docker://x"], "version": 1},
-        {"identifiers": ["docker://x"], "version": "v" * MAX_CLASS_LENGTH},
+        {"identifiers": ["docker://x"], "version": "v" * MAX_CLASS_SIZE},
+        {"identifiers": ["\ud800"]},  # not UTF-8
     ],
 )
 def test_peer_class_needs_valid_tool(tool: Any) -> None:
@@ -175,6 +176,30 @@ def test_peer_class_needs_valid_tool(tool: Any) -> None:
         tool: Tool of the task.
     """
     assert peer_class(tool) is None
+
+
+@pytest.mark.parametrize(
+    ("character", "size"),
+    [("x", 1), ("\u00e9", 2), ("\U0001f9ec", 4), ('"', 2), ("\n", 2), ("\x01", 6)],
+)
+def test_class_size_counts_json_bytes(character: str, size: int) -> None:
+    """Classes are limited as notes are: by their bytes as compact JSON.
+
+    Args:
+        character: Character of the identifier.
+        size: Its bytes in JSON (UTF-8, with escapes).
+    """
+    fits = (MAX_CLASS_SIZE - 2) // size  # without the quotes
+    longest = {"identifiers": [character * fits]}
+    assert peer_class(longest) == character * fits
+    assert peer_class({"identifiers": [character * (fits + 1)]}) is None
+    store, g = make_store(), grader()
+    for index in range(5):
+        g.label(f"peer{index}", f"user{index}", longest, make_footprint(), store)
+    note = g.label("t", OWNER, longest, make_footprint(), store)
+    assert note is not None
+    text = json.dumps(note, separators=(",", ":"), ensure_ascii=False)
+    assert len(text.encode()) < 1024
 
 
 def test_peer_class_reads_read_only_sequences() -> None:

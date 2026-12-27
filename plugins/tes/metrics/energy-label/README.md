@@ -65,7 +65,9 @@ For tasks with the final state `COMPLETE`, the plugin:
    owners.
 4. Keeps the task's values as a peer of later tasks (only if it has an
    owner), and its note for a day, so that a task delivered again (proTES
-   delivers at least once) gets the same note and isn't counted twice.
+   delivers at least once) gets the same note and isn't counted again. The
+   last and newest tasks are those graded last, not those that finished
+   last: proTES may deliver tasks out of order.
 5. Answers with the **note**, or `None` if no value was graded:
 
 ```json
@@ -125,10 +127,11 @@ Limits of the classes:
   example, Snakemake through a WES that uses one image for all tasks) put
   all their tasks into one class, whose grades compare different tools and
   say little. Tool tags on the tasks give them classes of their own.
-- **Tags aren't checked:** the user who creates a task chooses its tags;
-  proTES checks only their form. A task with the tag of another tool is
-  graded against, and counts as a peer of, that tool's tasks (at most
-  `max_peers_per_owner` tasks per owner).
+- **Tags aren't verified:** a tool tag is a claim of the user who creates
+  the task; proTES checks only its form, not whether the image has the
+  tool. A task with the tag of another tool is graded against, and counts
+  as a peer of, that tool's tasks. `max_peers_per_owner` limits how much
+  each owner can influence the grades of others this way.
 - **Spelling:** tool tags are compared as they are, so `bwa` and `BWA` are
   two classes; so are the versions of image tags, for example, `0.7.17` of
   one image and `v0.7.17_cv1` of another image of the same tool.
@@ -181,6 +184,9 @@ database and backups need the access control of the usage records.
 
 The store has no transactions, so peers are approximate: two tasks of a
 class that finish at the same moment may lose one of their values as a peer.
+A task may rarely count twice, if it is delivered twice at the same moment,
+or again after its note couldn't be stored, or not at all, if its peer
+couldn't be stored after its note.
 If the store fails, tasks get no note; if it is full, they get their note,
 but the note and the peer aren't kept. Errors are logged without data of the
 task.
@@ -282,10 +288,11 @@ The plugin reads these attributes of proTES' event `TaskFinished`:
 - `footprint`: mapping with `estimate`, `energy_kwh`, `g_co2e` and
   `parameters.pue`; or null.
 
-The answer is `None` or a JSON object of less than 1024 bytes for the tools
-that proTES derives, within the default of
-`custom.task_events.max_note_size` (2048); don't set that below 1024, or
-proTES drops long notes. `tool` and the notes of `on_task_finished` come
+The answer is `None` or a JSON object of less than 1024 bytes, within the
+default of `custom.task_events.max_note_size` (2048); don't set that below
+1024, or proTES drops long notes. Tasks whose class takes more than 512
+bytes as JSON (UTF-8) get no note; those of the tools that proTES derives
+are shorter. `tool` and the notes of `on_task_finished` come
 with [proTES#639](https://github.com/elixir-cloud-aai/proTES/issues/639),
 which no proTES release has yet.
 

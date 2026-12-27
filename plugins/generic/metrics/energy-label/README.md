@@ -68,7 +68,9 @@ plugin docs](https://github.com/elixir-cloud-aai/proTES/blob/dev/docs/plugins.md
    holds at most `max_peers_per_owner` of the window's places, however
    many tasks they run. It keeps the task's note for a day, so that a task
    delivered again (proTES delivers at least once, within minutes) gets
-   the same note and isn't counted twice.
+   the same note and isn't counted again. The last and newest tasks are
+   those graded last, not those that finished last: proTES may deliver
+   tasks out of order.
 5. Answers with the **note**, or `None` if no value was graded:
 
 ```json
@@ -153,9 +155,9 @@ well below that. The store has no transactions, so peers are approximate:
 two tasks of a class that finish at the same moment may lose one of their
 values as a peer, also a task of another owner than that of a task that
 finishes at the same moment (the cap holds for what is stored, not against
-such lost updates); a task delivered twice at the same moment, or whose
-note was stored but not its peer (or the other way around), may count
-twice or not at all.
+such lost updates); a task may rarely count twice, if it is delivered twice
+at the same moment, or again after its note couldn't be stored, or not at
+all, if its peer couldn't be stored after its note.
 
 Store size: each graded task keeps a note of about 400 bytes for a day,
 and each class up to `max_entry_size` bytes. Users who run many tasks of
@@ -204,8 +206,10 @@ without one are graded but kept as no peer), `tool` (mapping with
 `identifiers`, a sequence of strings, and `version`, a string or null) and
 `footprint` (mapping with `estimate`, `energy_kwh`, `g_co2e` and
 `parameters.pue`), as proTES' usage records hold them. Events without task
-identifier, tool or footprint get no note. The gateway is to keep the
-answer with the task's usage record, for the task's owner only: proTES'
+identifier, tool or footprint get no note, nor do those whose class
+(identifier and version) takes more than 512 bytes as JSON (UTF-8). The
+gateway is to keep the answer with the task's usage record, for the task's
+owner only: proTES'
 events have `tool`, and proTES keeps the answers of `on_task_finished`,
 only from the release with
 [proTES#639](https://github.com/elixir-cloud-aai/proTES/issues/639) on
