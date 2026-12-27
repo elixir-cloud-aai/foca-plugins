@@ -77,7 +77,8 @@ plugins/<group>/<subgroup>/<name>/
 - **Shared code:** plugins don't depend on each other. Helpers that
   several plugins need are copied into each of them, identical (for
   example, `attach.py` of the `wes.workflow` plugins, `ranking.py` and
-  `live.py` of the carbon routing plugins); `tests/test_shared_modules.py`
+  `live.py` of the carbon routing plugins, `grading.py` of the energy label
+  plugins); `tests/test_shared_modules.py`
   names the copies and checks that they stay the same (and copies of their
   tests, apart from the import path), so change all copies together.
 - **README:** keep the summary between the `summary` markers: the [plugin
@@ -120,7 +121,7 @@ FOCA doesn't check these hooks, so:
   which app version the plugin needs;
 - a plugin that only uses such hooks still needs a pipeline hook (FOCA
   refuses plugins without one): define an `on_request` that does nothing,
-  as `generic.metrics.energy-label` does;
+  as the energy label plugins do;
 - list the hooks in the README's "Phases" row next to the pipeline phases.
 
 ## Tests and checks

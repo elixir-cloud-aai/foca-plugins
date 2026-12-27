@@ -1,0 +1,18 @@
+# Changelog of `foca-plugin-tes-metrics-energy-label`
+
+The plugin follows [Semantic Versioning](https://semver.org/); releases are
+tagged `foca-plugin-tes-metrics-energy-label-v<version>`. Each version lists
+its changes in the sections of the release notes (Breaking changes,
+Features, Security, Fixes, Documentation, Maintenance; empty ones left out),
+each entry with its issue and pull request numbers (see "Releasing" in the
+docs).
+
+## Unreleased
+
+### Features
+
+- Add the plugin `tes.metrics.energy-label`: grades the requested energy
+  and the CO2e of each completed TES task against earlier tasks of the same
+  tool (bio.tools or RRID identifier from the task's tags, else the
+  executor image), A (lowest) to G (highest), for its owner; the TES
+  variant of `generic.metrics.energy-label` (#177, #186).

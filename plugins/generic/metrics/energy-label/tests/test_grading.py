@@ -45,7 +45,7 @@ def make_store(
         Store, without deadline.
     """
     settings = StoreSettings(
-        namespace="foca-plugin-generic-metrics-energy-label",
+        namespace="foca-plugin-test-metrics-energy-label",
         mode="local",
         backend=MemoryStoreBackend() if backend is None else backend,
         max_entry_size=max_entry_size,

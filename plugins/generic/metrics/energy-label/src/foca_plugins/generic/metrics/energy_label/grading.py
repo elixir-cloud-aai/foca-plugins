@@ -1,8 +1,8 @@
 """Grades of the energy that tasks requested, against earlier tasks.
 
-Meant to be shared by the energy label plugins: `generic.metrics.energy-label`
-and its planned TES variant get identical copies, which the TES variant adds
-to `tests/test_shared_modules.py` of the repository.
+Shared by the energy label plugins (`generic.metrics.energy-label`,
+`tes.metrics.energy-label`); the copies are identical
+(`tests/test_shared_modules.py` of the repository), so change both together.
 
 A gateway records, for each finished task, an allocation-based estimate of
 its energy and emissions (its footprint): the requested CPU cores and RAM

@@ -10,7 +10,8 @@ allocation-based footprint of the task, each as one of seven grades, A
 usage record and pass the task's tool from the release with
 [proTES#639](https://github.com/elixir-cloud-aai/proTES/issues/639) on
 (not released yet): with earlier proTES versions, the plugin gives no
-notes. Opt-in, experimental.
+notes. For TES gateways, `tes.metrics.energy-label` grades in the same way,
+with the classes of TES tasks. Opt-in, experimental.
 <!-- --8<-- [end:summary] -->
 
 | | |
@@ -118,7 +119,8 @@ grades only on gateways that list it), and each grade needs at least 5
 other owners (`min_owners`, and the cap of 4 peers per owner with
 `min_peers` 20). On a gateway that several users share, the
 store's key secret is a requirement, not an option: don't enable the
-plugin on such a gateway without it.
+plugin on such a gateway without it (proTES, from the release with
+proTES#639 on, refuses to start without it).
 
 The owner is the event's `user_id`, the owner of the task. A task that a
 service client submits for a user (proTES' `acting_for`) belongs to the
@@ -214,6 +216,12 @@ only from the release with
 ```bash
 pip install foca-plugin-generic-metrics-energy-label
 ```
+
+## Development
+
+`grading.py` is shared with `tes.metrics.energy-label`: change both copies
+together (`tests/test_shared_modules.py` checks that they are the same), and
+their `tests/test_grading.py` too, which differ in the import path only.
 
 ## Changelog
 

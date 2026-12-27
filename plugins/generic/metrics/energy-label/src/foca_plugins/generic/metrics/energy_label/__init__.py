@@ -7,7 +7,8 @@ the task, each as one of seven grades, A (lowest) to G (highest), with the
 number of peers (cf.
 :py:mod:`foca_plugins.generic.metrics.energy_label.grading`). For gateways
 of any API whose finished tasks (or runs) have a recorded footprint and
-tool; a TES variant with the class rules of TES tasks is planned.
+tool; for TES gateways, `tes.metrics.energy-label` has the classes of TES
+tasks.
 
 The plugin works on the gateway hook `on_task_finished(event, store)`, which
 proTES calls once the usage record of a finished task is written, and
