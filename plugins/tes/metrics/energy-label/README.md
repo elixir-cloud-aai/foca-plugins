@@ -251,7 +251,7 @@ the task itself got the last one. So may a task delivered twice at the same
 moment. Errors are logged without data of the task.
 
 Each task of a class in the store keeps a note of at most about 1 KB for a day
-(none if over `max_grades_per_owner`) (up to 1000 per owner and day), and each
+(up to 1000 per owner and day; none if over `max_grades_per_owner`), and each
 class up to `max_entry_size` bytes (4096 by default, about 200 peers; more are
 cut to the newest half, so keep `min_peers` well below that). Size the plugin's
 namespace (`max_namespace_size`, 16 MiB by default) for the expected tasks per

@@ -21,7 +21,8 @@ and pull request numbers (see "Releasing" in the docs).
 - Hide single tasks behind the grades: values are kept and compared only in
   steps of a factor of about 1.4, so that a user who varies requests finds the
   bounds of a step, not another user's value, and an owner gets grades for at
-  most `max_grades_per_owner` tasks (default 20) per class and day (#192).
+  most `max_grades_per_owner` tasks (default 20) per class and day (#192,
+  #194).
 - Limit what one owner can add to the plugin's store, which all users share:
   at most `max_classes_per_owner` classes (default 200) within the store's
   `max_ttl`, and 1000 notes per day, so that one user with ever new tools
@@ -30,7 +31,8 @@ and pull request numbers (see "Releasing" in the docs).
 ### Fixes
 
 - Raise errors of the plugin store instead of answering `None`, with which
-  proTES removes the label that a task has from an earlier delivery (#192).
+  proTES removes the label that a task has from an earlier delivery (#192,
+  #194).
 
 ### Maintenance
 
