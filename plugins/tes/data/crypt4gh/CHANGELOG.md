@@ -11,7 +11,8 @@ entry with its issue and pull request numbers (see "Releasing" in the docs).
 Support for FOCA 0.25: the plugin now installs alongside FOCA 0.24 and
 0.25; it comes with the decryption image
 `elixircloud/foca-plugin-tes-data-crypt4gh-decrypt:0.2.1` on an updated
-base image; it changes nothing else.
+base image (set the plugin's `image` to its digest to use it); it changes
+nothing else.
 
 ### Maintenance
 

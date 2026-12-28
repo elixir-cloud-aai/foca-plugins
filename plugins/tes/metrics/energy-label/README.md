@@ -9,8 +9,8 @@ gateway's allocation-based footprint of the task, each as one of seven
 grades, A (lowest) to G (highest). The TES variant of
 `generic.metrics.energy-label`. Works on proTES' hook for finished tasks
 (`on_task_finished`) and needs the first proTES release with
-[proTES#639](https://github.com/elixir-cloud-aai/proTES/issues/639) (not
-released yet): with earlier versions, it gives no notes. Opt-in,
+[proTES#639](https://github.com/elixir-cloud-aai/proTES/issues/639) (later
+than 0.10.0): with earlier versions, it gives no notes. Opt-in,
 experimental.
 <!-- --8<-- [end:summary] -->
 
@@ -432,7 +432,7 @@ default of `custom.task_events.max_note_size` (2048); don't set that below
 bytes as JSON (UTF-8) get no note; those of the tools that proTES derives
 are shorter. `tool` and the notes of `on_task_finished` come
 with [proTES#639](https://github.com/elixir-cloud-aai/proTES/issues/639),
-which no proTES release has yet.
+in releases later than 0.10.0.
 
 ## Installation
 

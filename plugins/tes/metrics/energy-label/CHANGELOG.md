@@ -14,9 +14,10 @@ The first release of the plugin (experimental), the TES variant of
 TES task requested, and its CO2e, against earlier tasks of the same tool or
 image, from A (lowest) to G (highest), for the task's owner. It needs the
 first proTES release with
-[proTES#639](https://github.com/elixir-cloud-aai/proTES/issues/639); with
-proTES 0.10.0 and earlier, it gives no grades. It supports FOCA 0.24 and
-0.25.
+[proTES#639](https://github.com/elixir-cloud-aai/proTES/issues/639). It
+supports FOCA 0.24 and 0.25, so it doesn't install alongside proTES 0.10.0,
+which has FOCA 0.23. On gateways that several users share, set the plugin
+store's `key_secret` (README, "Privacy").
 
 ### Features
 
@@ -34,8 +35,9 @@ proTES 0.10.0 and earlier, it gives no grades. It supports FOCA 0.24 and
 - Hide single tasks behind the grades: values are kept and compared only in
   steps of a factor of about 1.4, so that a user who varies requests finds the
   bounds of a step, not another user's value, and an owner gets grades for at
-  most `max_grades_per_owner` tasks (default 20) per class and day (#192,
-  #194).
+  most `max_grades_per_owner` tasks (default 20) per class and day. Known
+  limit: several cooperating accounts can still narrow down the steps of
+  other users' tasks (README, "Privacy") (#192, #194).
 - Limit what one owner can add to the plugin's store, which all users share:
   at most `max_classes_per_owner` classes (default 200) within the store's
   `max_ttl`, and 1000 notes per day, so that one user with ever new tool

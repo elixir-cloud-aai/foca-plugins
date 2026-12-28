@@ -32,12 +32,16 @@ and FOCA's `dev` branch. `tes.cache.tasks`, `tes.metrics.usage` and the
   `generic-metrics` (new) and `experimental`, and
   `tes.metrics.energy-label` 0.1.0 in `tes`, `tes-metrics` (new) and
   `experimental`: they grade the requested energy and the CO2e of finished
-  tasks against earlier tasks of the same tool, in coarse steps that hide
-  single tasks of others; with proTES 0.10.0 and earlier, they give no grades
-  (#176, #177, #178, #186, #187, #188, #189, #192, #193, #194, #195).
+  tasks against earlier tasks of the same tool, in coarse steps, so that
+  single tasks of others are harder to infer (limits in their READMEs,
+  "Privacy"); they need the first proTES release with
+  [proTES#639](https://github.com/elixir-cloud-aai/proTES/issues/639), not
+  0.10.0, which has FOCA 0.23 (#176, #177, #178, #186, #187, #188, #189,
+  #192, #193, #194, #195).
 - Pin `tes.data.placement` 0.3.0, with which engines can use the owner's
-  directory as their work dir (`owner_qualified_urls`, off by default)
-  (#164, #170, #189, #193, #195).
+  directory as their work dir (`owner_qualified_urls`, off by default),
+  and which records outputs at a Node's bare prefix as directories, also
+  without that setting (#164, #170, #189, #193, #195).
 - Support FOCA 0.25 in the meta distribution and in all pinned plugins
   (`foca>=0.24.0,<0.26`) (#180, #181, #189).
 
