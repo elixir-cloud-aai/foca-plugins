@@ -17,29 +17,46 @@ its grid. From the footprint, each task gets two values:
   requested energy became where the task ran; none without a carbon
   intensity.
 
+Values are kept and compared only as steps (:py:func:`step`): each step
+covers a factor of `STEP_FACTOR` (about 1.4), the task's own value included.
 Each value is graded against the same value of earlier tasks of the task's
-class (its tool: first identifier and version): the task's percentile among
-them (mid-rank for ties) is cut into seven equal bands, A (lowest) to G
+class (its tool: first identifier and version): the percentile of the task's
+step among theirs (mid-rank for ties) is cut into seven equal bands, A (lowest) to G
 (highest). A value is graded only against at least `min_peers` earlier
 tasks of other owners than the task's own owner, of at least `min_owners`
-owners: the owner's own tasks are no peers, so that nobody makes up the
-peers with tasks of their own to learn about a few other users' tasks.
+owners: the owner's own tasks are no peers, so that a single account can't
+make up the peers with tasks of its own to learn about a few other users'
+tasks.
 Each owner counts with at most `max_peers_per_owner` tasks, their newest:
 a task of an owner who has as many peers already replaces that owner's
 oldest one, so that one busy owner neither outweighs the others in a grade
 nor holds more than `max_peers_per_owner` of the window's places, however
 many tasks they run, and `min_peers` and `min_owners` count only these
 capped peers. The earlier tasks are the last `window` tasks of the class,
-kept in the plugin store as their two values and a short tag of their
-owner (part of a hash, cf. :py:meth:`foca.plugins.Store.key_for`: keyed
+kept in the plugin store as the steps of their two values and a short tag of
+their owner (part of a hash, cf. :py:meth:`foca.plugins.Store.key_for`: keyed
 only if the operator sets the store's `key_secret`, otherwise a plain hash
 that anyone who reads the store can match against guessed owners), without
 task identifiers. The note of a task holds its own values, its grades and
 the number of peers (rounded down to a multiple of `PEERS_STEP`): no
-percentiles, band edges or other values that reveal single peers. Grades
-still tell how a task ranks among other users' tasks, so a user who varies
-the requests of many tasks can learn about the spread of other users'
-values over the bands.
+percentiles, band edges or steps of peers.
+
+A user can still find out where the grades change, by varying the requests of
+many tasks. As grades depend on nothing but how many peers are in each step,
+this ends at the bounds of a step: it tells that some peer's value lies within
+that factor of `STEP_FACTOR`, and roughly how the peers spread over the steps,
+but no value. The step of the CO2e follows from that of the energy
+(:py:func:`steps`), so that both together tell no more of a task's energy than
+one step either. To slow this down, and because grades that change
+over time tell when peers arrive, an owner gets at most
+`max_grades_per_owner` graded tasks per class and day. The limit is counted
+atomically, so it holds however many tasks finish at once.
+
+Known limit: owners are accounts. Several accounts that cooperate, or several
+service clients of one person, count as several owners: they can make up all
+peers but a few, and so learn the steps (not the values) of those few tasks,
+and each has its own limit of grades. Higher `min_owners` and `min_peers` make
+this harder.
 
 Measured usage isn't graded: it is reported by the task, not verified, and
 must not be compared between users. The basis of the grades is always
@@ -60,7 +77,7 @@ rather than counting it twice. The last and newest tasks are those graded
 last: gateways may deliver tasks out of the order in which they finished.
 
 The store has room for a limited size of entries, which all users share, so
-what one owner can add is limited, with two counters per owner (fixed-size
+what one owner can add is limited, with two counters per owner (small
 entries under hashes of the owner, incremented atomically by the store):
 
 - **Classes:** tools are often named by free text (e.g., tags of tasks), so
@@ -80,7 +97,16 @@ them, so that a full store uses up no limits. The counters start again at
 fixed times, whereas each entry lives from when it was written: around those
 times, an owner may have entries of two periods, twice the limit.
 
+The counters of `max_grades_per_owner` are small entries too, one per owner
+and class with a graded task, for a day. They need no limit, as only classes
+with enough peers of other owners have grades.
+
 Neither limits what several owners add together.
+
+If the store fails before the note is known, the error is raised, not answered
+with `None`: gateways take `None` as "no note" and remove the one that the task
+may have from an earlier delivery (e.g., proTES), whereas they keep it after an
+error.
 """
 
 from collections.abc import Mapping, Sequence
@@ -116,7 +142,18 @@ quotes and escapes), as gateways measure notes: a note stays below 1024
 bytes, whatever the characters of its class."""
 
 SIGNIFICANT_DIGITS = 4
-"""Significant digits of stored and shown values."""
+"""Significant digits of the task's own values in its note."""
+
+STEPS_PER_DOUBLING = 2
+"""Steps of values per factor of two. Coarser steps hide more of single peers,
+but put more different tasks into one grade."""
+
+STEP_FACTOR = 2 ** (1 / STEPS_PER_DOUBLING)
+"""Factor between the bounds of a step, about 1.4."""
+
+LOWEST_STEP = -20 * STEPS_PER_DOUBLING
+"""Lowest step: all values below about 1e-6 (kWh or g), also 0, so that no
+step tells an exact value."""
 
 PEERS_STEP = 5
 """Step to which the number of peers in a note is rounded down: the count
@@ -148,6 +185,14 @@ within minutes (e.g., a retried poll), and notes are the largest entries."""
 
 CLASSES_KEY = "classes"
 """First part of the store keys of the counters of classes per owner."""
+
+GRADES_KEY = "grades"
+"""First part of the store keys of the counters of graded tasks per owner and
+class."""
+
+GRADES_TTL = 86400.0
+"""Seconds after which an owner's count of graded tasks of a class starts
+again, from the first one (at most the store's `max_ttl`)."""
 
 NOTES_KEY = "notes"
 """First part of the store keys of the counters of notes per owner."""
@@ -184,6 +229,10 @@ class GradingConfig(BaseModel):
             default, 200, is about 50 KB (with the default
             `max_peers_per_owner`), 0.3% of the default size of a plugin's
             store.
+        max_grades_per_owner: Most tasks per class and day that one owner
+            gets a grade for; further ones get no note, but count as peers.
+            Higher values let users find out faster how other users' tasks
+            spread over the steps.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -193,6 +242,7 @@ class GradingConfig(BaseModel):
     window: int = Field(default=100, ge=5, le=1000)
     max_peers_per_owner: int = Field(default=4, ge=1, le=1000)
     max_classes_per_owner: int = Field(default=200, ge=1, le=100_000)
+    max_grades_per_owner: int = Field(default=20, ge=1, le=1000)
 
     @model_validator(mode="after")
     def _window_holds_peers(self) -> "GradingConfig":
@@ -243,6 +293,62 @@ def _round(value: float) -> float:
         Rounded value.
     """
     return float(f"{value:.{SIGNIFICANT_DIGITS}g}")
+
+
+def step(value: float) -> int:
+    """Get the step of a value, the only form in which values are compared.
+
+    Args:
+        value: Finite, non-negative value.
+
+    Returns:
+        Number of the step: values from `STEP_FACTOR ** n` to below
+        `STEP_FACTOR ** (n + 1)` are in step `n`, all lower ones in
+        `LOWEST_STEP`.
+    """
+    if value <= 0:
+        return LOWEST_STEP
+    return max(math.floor(STEPS_PER_DOUBLING * math.log2(value)), LOWEST_STEP)
+
+
+def steps(energy: float, co2e: float | None) -> tuple[int, int | None]:
+    """Get the steps of a task's two values.
+
+    The bounds of independent steps of energy and CO2e would lie at different
+    energies, as the CO2e is the energy times a factor (PUE and carbon
+    intensity) that others may know: where the two steps overlap, they would
+    narrow the energy down to less than a step. So the CO2e is that of the
+    middle of the energy's step, which depends on the energy's step and the
+    factor only.
+
+    Args:
+        energy: Requested energy (kWh).
+        co2e: CO2e (g), if known.
+
+    Returns:
+        Step of the energy, and of the CO2e if known.
+    """
+    energy_step = step(energy)
+    if co2e is None:
+        return energy_step, None
+    if energy <= 0 or co2e <= 0:
+        return energy_step, LOWEST_STEP
+    middle = (energy_step + 0.5) / STEPS_PER_DOUBLING
+    # as logarithms, which can't overflow
+    exponent = middle + math.log2(co2e) - math.log2(energy)
+    return energy_step, max(math.floor(STEPS_PER_DOUBLING * exponent), LOWEST_STEP)
+
+
+def _step(value: Any) -> int | None:
+    """Get a stored step.
+
+    Args:
+        value: Stored value, of any type.
+
+    Returns:
+        The step; `None` for anything but integers (booleans too).
+    """
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def _class_name(identifier: str, version: str | None) -> str:
@@ -350,15 +456,15 @@ def task_values(footprint: Any) -> tuple[float, float | None] | None:
     return requested, _number(footprint.get("g_co2e"))
 
 
-def percentile(value: float, peers: Sequence[float]) -> float:
-    """Get the percentile of a value among peers, with mid-ranks for ties.
+def percentile(value: int, peers: Sequence[int]) -> float:
+    """Get the percentile of a step among those of peers, with mid-ranks for ties.
 
     Args:
-        value: Value.
-        peers: Values of the peers; at least one.
+        value: Step.
+        peers: Steps of the peers; at least one.
 
     Returns:
-        Share of the peers below the value, plus half the share of those
+        Share of the peers below the step, plus half the share of those
         equal to it, from 0 to 1.
     """
     below = sum(1 for peer in peers if peer < value)
@@ -398,7 +504,8 @@ def _peers(value: Any) -> list[list[Any]]:
     """Get the peers of a class, as stored.
 
     Args:
-        value: Stored value: a list of `[energy, co2e, owner tag]` items.
+        value: Stored value: a list of `[energy, co2e, owner tag]` items,
+            energy and CO2e as steps.
 
     Returns:
         The valid items, in order; none if the value has another form.
@@ -409,7 +516,7 @@ def _peers(value: Any) -> list[list[Any]]:
     for item in value:
         if not isinstance(item, list) or len(item) != 3:
             continue
-        energy, co2e, owner = _number(item[0]), _number(item[1]), item[2]
+        energy, co2e, owner = _step(item[0]), _step(item[1]), item[2]
         if energy is None or (item[1] is not None and co2e is None):
             continue
         if owner is not None and not (
@@ -457,13 +564,18 @@ class EnergyGrader:
         self.config = config
 
     def _graded(
-        self, value: float, peers: list[tuple[float, str | None]], unit: str
+        self,
+        value: float,
+        own_step: int,
+        peers: list[tuple[int, str | None]],
+        unit: str,
     ) -> dict[str, Any] | None:
         """Grade a value against peers.
 
         Args:
-            value: Value of the task.
-            peers: Values of the peers, with their owner tags, without the
+            value: Value of the task, for the note only.
+            own_step: Step of the value.
+            peers: Steps of the peers, with their owner tags, without the
                 tasks of the task's own owner and tasks without owner.
             unit: Suffix of the value's field (`kwh`, `g`).
 
@@ -475,7 +587,7 @@ class EnergyGrader:
         owners = {owner for _, owner in peers if owner is not None}
         if len(peers) < self.config.min_peers or len(owners) < self.config.min_owners:
             return None
-        share = percentile(value, [peer for peer, _ in peers])
+        share = percentile(own_step, [peer for peer, _ in peers])
         return {
             "grade": grade(share),
             "peers": len(peers) // PEERS_STEP * PEERS_STEP,
@@ -486,6 +598,7 @@ class EnergyGrader:
         self,
         name: str,
         values: tuple[float, float | None],
+        own_steps: tuple[int, int | None],
         peers: list[list[Any]],
         own: str | None,
     ) -> dict[str, Any] | None:
@@ -493,7 +606,8 @@ class EnergyGrader:
 
         Args:
             name: Class of the task.
-            values: Requested energy and CO2e of the task.
+            values: Requested energy and CO2e of the task, for the note only.
+            own_steps: Steps of these values.
             peers: Peers of the class.
             own: Tag of the task's owner, if known.
 
@@ -501,18 +615,21 @@ class EnergyGrader:
             The note; `None` if no value is graded.
         """
         energy, co2e = values
+        energy_step, co2e_step = own_steps
         # the owner's own earlier tasks are no peers: they would let a user
         # make up the peers and learn the ranks of a few other users' tasks;
         # nor are tasks without owner, which nobody could be kept from
         # making up the peers with
         others = [peer for peer in peers if peer[2] is not None and peer[2] != own]
         grades: dict[str, Any] = {}
-        graded = self._graded(energy, [(p[0], p[2]) for p in others], "kwh")
+        graded = self._graded(
+            energy, energy_step, [(p[0], p[2]) for p in others], "kwh"
+        )
         if graded is not None:
             grades["requested_energy"] = graded
-        if co2e is not None:
+        if co2e is not None and co2e_step is not None:
             emitted = [(p[1], p[2]) for p in others if p[1] is not None]
-            graded = self._graded(co2e, emitted, "g")
+            graded = self._graded(co2e, co2e_step, emitted, "g")
             if graded is not None:
                 grades["co2e"] = graded
         if not grades:
@@ -539,19 +656,42 @@ class EnergyGrader:
             owner: Owner of the task whose class isn't stored yet.
 
         Returns:
-            Whether the owner may add it; `False` over the limit, or if the
-            store failed or has no room for the counter.
+            Whether the owner may add it; `False` over the limit.
+
+        Raises:
+            StoreError: The store failed or has no room for the counter.
         """
-        try:
-            count = store.increment(
-                store.key_for(CLASSES_KEY, owner),
-                limit=self.config.max_classes_per_owner,
-            )
-        except StoreError as exc:
-            logger.warning("Energy label: class not counted, store failed: %s", exc)
-            return False
+        count = store.increment(
+            store.key_for(CLASSES_KEY, owner),
+            limit=self.config.max_classes_per_owner,
+        )
         if count is None:
             logger.info("Energy label: owner of a task over max_classes_per_owner")
+        return count is not None
+
+    def _may_grade(self, store: Store, owner: str, identity: str) -> bool:
+        """Count a graded task of an owner, if the limit allows it.
+
+        The store counts atomically, so tasks that finish at the same moment
+        can't get more grades than the limit.
+
+        Args:
+            store: Plugin store.
+            owner: Owner of the task; empty if there is none.
+            identity: Identity of the class (cf. :py:func:`class_id`).
+
+        Returns:
+            Whether the task may get its grades.
+
+        Raises:
+            StoreError: The store failed or has no room for the counter: no
+                grade without counting.
+        """
+        count = store.increment(
+            store.key_for(GRADES_KEY, owner, identity),
+            ttl=GRADES_TTL,
+            limit=self.config.max_grades_per_owner,
+        )
         return count is not None
 
     @staticmethod
@@ -619,14 +759,37 @@ class EnergyGrader:
                 logger.warning("Energy label: peers cut to the newest %d", len(peers))
         store.set(key, peers)
 
+    def _keep_peer(
+        self, store: Store, key: str, peers: list[list[Any]], is_new: bool, owner: str
+    ) -> None:
+        """Keep a task as the newest peer of its class.
+
+        Errors are logged, not raised.
+
+        Args:
+            store: Plugin store.
+            key: Key of the class.
+            peers: Peers, oldest first; the task is the last one.
+            is_new: Whether the task adds the class.
+            owner: Owner of the task.
+        """
+        try:
+            self._keep_peers(store, key, self._window(peers))
+        except (StoreError, ValueError) as exc:
+            logger.warning("Energy label: task not stored as a peer: %s", exc)
+            # refused for sure; after other errors, it may have been stored
+            if is_new and isinstance(exc, StoreFullError | ValueError):
+                self._uncount(store, store.key_for(CLASSES_KEY, owner))
+
     def label(
         self, task_id: str, owner: Any, tool: Any, footprint: Any, store: Store
     ) -> dict[str, Any] | None:
         """Grade a finished task, and keep it as a peer of later tasks.
 
-        Errors of the store are logged, without data of the task: a store
-        that fails gives no note; one that is full or refuses an entry
-        still gives the note, which is then not kept.
+        If the store fails before the note is known, the error is raised, so
+        that the gateway keeps the note that the task may have from an earlier
+        delivery. Later errors are logged, without data of the task: the note
+        is given, but not kept.
 
         Args:
             task_id: Identifier of the task.
@@ -639,28 +802,29 @@ class EnergyGrader:
         Returns:
             The note, as for the first delivery of the task if that note is
             kept; `None` without class or values, if no value has enough
-            peers and owners, or if the class is new and the task has no
-            owner or its owner may add no more.
+            peers and owners, if the class is new and the task has no owner
+            or its owner may add no more, or if the owner had
+            `max_grades_per_owner` graded tasks of the class within a day.
+
+        Raises:
+            StoreError: The store failed, or is full and can't count the
+                task's class or grade.
         """
         name, identity = peer_class(tool), class_id(tool)
         measured = task_values(footprint)
         if name is None or identity is None or measured is None:
             return None
-        # ranked at the precision kept for peers, so that ties stay ties
-        energy, co2e = measured
-        values = (_round(energy), None if co2e is None else _round(co2e))
+        own_steps = steps(*measured)
         task_key = store.key_for(TASK_KEY, task_id)
         class_key = store.key_for(CLASS_KEY, identity)
         own = owner_tag(store, owner)
-        try:
-            kept = store.get(task_key)
-            if isinstance(kept, Mapping) and "note" in kept:
-                note = kept["note"]
-                return dict(note) if isinstance(note, Mapping) else None
-            stored = store.get(class_key)
-        except StoreError as exc:
-            logger.warning("Energy label: plugin store failed: %s", exc)
-            return None
+        counted = "" if own is None else owner
+        # errors are raised: `None` would remove the task's earlier note
+        kept = store.get(task_key)
+        if isinstance(kept, Mapping) and "note" in kept:
+            note = kept["note"]
+            return dict(note) if isinstance(note, Mapping) else None
+        stored = store.get(class_key)
         is_new = stored is None
         # a new class has no peers to grade against: nothing to store unless
         # the task may add it
@@ -669,19 +833,23 @@ class EnergyGrader:
         # capped per owner, then the newest, also if the settings were lowered
         # since they were kept
         peers = self._window(_peers(stored))
-        note = self._note(name, values, peers, own)
+        note = self._note(name, measured, own_steps, peers, own)
+        uncounted: StoreError | None = None
+        if note is not None:
+            try:
+                if not self._may_grade(store, counted, identity):
+                    note = None
+            except StoreError as exc:
+                uncounted = exc  # raised once the task is kept as a peer
         # the note first: a task whose note is kept isn't counted again when it
         # is delivered later; if the note can't be kept (e.g., a full store),
         # the task still counts, or the peers of all classes would go stale
-        self._keep_note(store, task_key, "" if own is None else owner, note)
-        if own is None:
-            return note  # no peer: tasks without owner aren't graded against
-        peers.append([*values, own])
-        try:
-            self._keep_peers(store, class_key, self._window(peers))
-        except (StoreError, ValueError) as exc:
-            logger.warning("Energy label: task not stored as a peer: %s", exc)
-            # refused for sure; after other errors, it may have been stored
-            if is_new and isinstance(exc, StoreFullError | ValueError):
-                self._uncount(store, store.key_for(CLASSES_KEY, owner))
+        if uncounted is None:
+            self._keep_note(store, task_key, counted, note)
+        # tasks without owner aren't graded against
+        if own is not None:
+            peers.append([*own_steps, own])
+            self._keep_peer(store, class_key, peers, is_new, owner)
+        if uncounted is not None:
+            raise uncounted
         return note

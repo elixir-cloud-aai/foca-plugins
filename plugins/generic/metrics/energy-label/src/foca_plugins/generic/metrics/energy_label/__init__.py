@@ -51,6 +51,8 @@ class EnergyLabelConfig(GradingConfig):
             at most `window`).
         max_classes_per_owner: Most classes that one owner may add within
             the store's `max_ttl` (at least 1).
+        max_grades_per_owner: Most tasks per class and day that one owner
+            gets grades for (at least 1).
     """
 
 
@@ -79,8 +81,9 @@ class EnergyLabel(Plugin[EnergyLabelConfig, EnergyLabelParams]):
         " request pipelines."
     )
     data_stored = (
-        "Per class (tool and version): the requested energy and CO2e of its"
-        " last 'window' finished tasks, at most 'max_peers_per_owner' per"
+        "Per class (tool and version): the requested energy and CO2e, in steps of"
+        " a factor of about 1.4, of its last 'window' finished tasks, at most"
+        " 'max_peers_per_owner' per"
         " owner, each with a short tag of a hash of its"
         " owner (keyed only with the store's key secret), without task"
         " identifiers; for up to the store's"
@@ -89,7 +92,8 @@ class EnergyLabel(Plugin[EnergyLabelConfig, EnergyLabelParams]):
         " number of peers, its own values), for a day",
         "Per owner, by a hash of the owner (keyed only with the store's key"
         " secret): the number of classes that its tasks added, for up to the"
-        " store's 'max_ttl', and of notes kept, for a day",
+        " store's 'max_ttl', of notes kept and, per class, of tasks graded, for a"
+        " day",
     )
 
     # Set by `setup()`, from the admin settings
@@ -130,7 +134,13 @@ class EnergyLabel(Plugin[EnergyLabelConfig, EnergyLabelParams]):
             :py:meth:`EnergyGrader.label`); `None` without store, without
             class or footprint, with too few earlier tasks, or if the class
             is new to the store and the task's owner may add no more
-            (`max_classes_per_owner`).
+            (`max_classes_per_owner`), or if the owner had
+            `max_grades_per_owner` graded tasks of the class within a day.
+
+        Raises:
+            foca.plugins.StoreError: The store failed before the note was
+                known. The gateway then keeps the task's earlier note, if any,
+                which `None` would remove.
         """
         task_id = getattr(event, "task_id", None)
         if store is None or not isinstance(task_id, str) or not task_id:

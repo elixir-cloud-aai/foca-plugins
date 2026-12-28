@@ -1,10 +1,12 @@
 """Tests of the grading module of the energy label plugins (`grading.py`)."""
 
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 import json
 import logging
 import math
+import threading
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -16,9 +18,11 @@ import pytest
 from foca_plugins.generic.metrics.energy_label.grading import (
     BASIS,
     GRADES,
+    LOWEST_STEP,
     MAX_CLASS_SIZE,
     MAX_NOTES_PER_OWNER,
     OWNER_TAG_LENGTH,
+    STEP_FACTOR,
     EnergyGrader,
     GradingConfig,
     class_id,
@@ -26,6 +30,8 @@ from foca_plugins.generic.metrics.energy_label.grading import (
     owner_tag,
     peer_class,
     percentile,
+    step,
+    steps,
     task_values,
 )
 
@@ -266,9 +272,9 @@ def test_task_values_need_allocation_based_energy(footprint: Any) -> None:
 
 def test_percentile_uses_mid_rank() -> None:
     """Ties count half; the share of lower peers otherwise."""
-    assert percentile(5.0, [1.0, 2.0, 5.0, 9.0]) == pytest.approx(0.625)
-    assert percentile(0.0, [1.0, 2.0]) == 0.0
-    assert percentile(3.0, [1.0, 2.0]) == 1.0
+    assert percentile(5, [1, 2, 5, 9]) == pytest.approx(0.625)
+    assert percentile(0, [1, 2]) == 0.0
+    assert percentile(3, [1, 2]) == 1.0
 
 
 @pytest.mark.parametrize(
@@ -302,7 +308,8 @@ def test_settings_have_defaults() -> None:
         config.window,
         config.max_peers_per_owner,
         config.max_classes_per_owner,
-    ) == (20, 5, 100, 4, 200)
+        config.max_grades_per_owner,
+    ) == (20, 5, 100, 4, 200, 20)
 
 
 @pytest.mark.parametrize(
@@ -315,6 +322,7 @@ def test_settings_have_defaults() -> None:
         {"min_peers": 5, "min_owners": 6},
         {"max_peers_per_owner": 0},
         {"max_classes_per_owner": 0},
+        {"max_grades_per_owner": 0},
         {"min_peers": 5, "window": 5, "max_peers_per_owner": 6},
         {"other": 1},
     ],
@@ -435,7 +443,7 @@ def test_tasks_without_owner_are_no_peers() -> None:
     assert len(store.get(store.key_for("class", class_id(TOOL) or ""))) == 5
     store.set(  # kept by an earlier version
         store.key_for("class", class_id(TOOL) or ""),
-        [[1.0, 1.0, None]] * 10 + [[2.0, 2.0, "0000000a"]] * 4,
+        [[0, 0, None]] * 10 + [[2, 2, "0000000a"]] * 4,
     )
     assert g.label("t", OWNER, TOOL, make_footprint(), store) is None
     assert owner_tag(store, None) is None
@@ -536,22 +544,19 @@ def test_label_without_room_still_answers(caplog: pytest.LogCaptureFixture) -> N
     assert "not stored" in caplog.text
 
 
-def test_label_with_failing_store_answers_nothing(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """A failing store gives no label, logged without task data.
+def test_failing_store_raises() -> None:
+    """A failing store gives an error, not `None`.
 
-    Args:
-        caplog: Captured logs.
+    Gateways take `None` as "no note" and remove the one that the task has
+    from an earlier delivery; after an error, they keep it.
     """
-    backend = MagicMock(**{"get.side_effect": StoreError("down")})
-    with caplog.at_level(logging.WARNING):
-        assert (
-            grader().label("t", OWNER, TOOL, make_footprint(), make_store(backend))
-            is None
-        )
-    assert "store failed" in caplog.text
-    assert "samtools" not in caplog.text
+    store, g = make_store(), grader()
+    seed(store, [1.0, 2.0, 3.0, 4.0, 5.0], g)
+    assert g.label("t", OWNER, TOOL, make_footprint(), store) is not None
+    failing = MagicMock(wraps=store)
+    failing.get.side_effect = StoreError("down")
+    with pytest.raises(StoreError, match="down"):
+        g.label("t", OWNER, TOOL, make_footprint(), failing)
 
 
 def test_label_ignores_invalid_stored_entries() -> None:
@@ -561,14 +566,15 @@ def test_label_ignores_invalid_stored_entries() -> None:
     store.set(store.key_for("task", "t"), "not a mapping")
     assert g.label("t", OWNER, TOOL, make_footprint(), store) is None
     peers = store.get(store.key_for("class", class_id(TOOL) or ""))
-    assert peers == [[0.1, 50.0, owner_tag(store, OWNER)]]
+    assert peers == [[*steps(0.1, 50.0), owner_tag(store, OWNER)]]
     store.set(
         store.key_for("class", class_id(TOOL) or ""),
-        [[1.0, 2.0], "x", [-1, 2, None], [1.0, None, "ABCDEFGH"], [1.0, "1", None]],
+        # the last one as kept by development versions: values, not steps
+        [[1, 2], "x", [1, None, "ABCDEFGH"], [1, "1", None], [0.1, 5.0, "0000000a"]],
     )
     assert g.label("u", OWNER, TOOL, make_footprint(), store) is None
     assert store.get(store.key_for("class", class_id(TOOL) or "")) == [
-        [0.1, 50.0, owner_tag(store, OWNER)]
+        [*steps(0.1, 50.0), owner_tag(store, OWNER)]
     ]
 
 
@@ -608,11 +614,11 @@ def test_class_id_tells_apart_what_names_may_not() -> None:
     assert class_id({"identifiers": [], "version": None}) is None
 
 
-def test_values_are_ranked_at_kept_precision() -> None:
-    """A value equal to a peer's after rounding ties with it."""
+def test_values_in_the_same_step_tie() -> None:
+    """A value in the step of a peer's ties with it."""
     store, g = make_store(), grader()
     seed(store, [1.0, 1.0, 1.0, 1.0, 1.0], g)
-    note = g.label("t", OWNER, TOOL, make_footprint(energy_kwh=2.00002), store)
+    note = g.label("t", OWNER, TOOL, make_footprint(energy_kwh=2.7), store)
     assert note is not None
     assert note["requested_energy"]["grade"] == "D"  # ties count half
 
@@ -654,12 +660,12 @@ def test_heavy_owner_doesnt_push_others_out() -> None:
     """An owner with many tasks replaces only their own oldest peers."""
     store, g = make_store(), grader(window=10, max_peers_per_owner=2)
     seed(store, [1.0, 2.0, 3.0, 4.0, 5.0], g)
-    seed(store, [float(v) for v in range(100, 120)], g, owner="bob", prefix="b")
+    seed(store, [2.0**v for v in range(20)], g, owner="bob", prefix="b")
     peers = stored_peers(store)
     bob = owner_tag(store, "bob")
     assert len(peers) == 7  # five owners, and bob's newest two
-    assert [p[0] for p in peers if p[2] == bob] == [118.0, 119.0]
-    assert [p[0] for p in peers if p[2] != bob] == [1.0, 2.0, 3.0, 4.0, 5.0]
+    assert [p[0] for p in peers if p[2] == bob] == [36, 38]
+    assert [p[0] for p in peers if p[2] != bob] == [0, 2, 3, 4, 4]
 
 
 def test_min_peers_counts_capped_peers() -> None:
@@ -696,8 +702,8 @@ def test_cap_applies_to_peers_kept_before() -> None:
     store, g = make_store(), grader(min_owners=1, max_peers_per_owner=1)
     store.set(
         store.key_for("class", class_id(TOOL) or ""),
-        [[1.0, 1.0, "0000000a"]] * 10
-        + [[2.0, 2.0, "0000000b"], [2.0, 2.0, "0000000c"], [2.0, 2.0, "0000000d"]],
+        [[0, 0, "0000000a"]] * 10
+        + [[2, 2, "0000000b"], [2, 2, "0000000c"], [2, 2, "0000000d"]],
     )
     assert g.label("t", OWNER, TOOL, make_footprint(), store) is None  # 4 peers
     assert len([p for p in stored_peers(store) if p[2] == "0000000a"]) == 1
@@ -711,13 +717,13 @@ def test_full_window_keeps_other_owners_peers() -> None:
     """
     store, g = make_store(), grader(window=6, max_peers_per_owner=2)
     seed(store, [1.0, 2.0, 3.0, 4.0], g)
-    seed(store, [10.0, 11.0], g, owner="bob", prefix="b")
+    seed(store, [8.0, 16.0], g, owner="bob", prefix="b")
     assert len(stored_peers(store)) == 6  # full
-    seed(store, [12.0], g, owner="bob", prefix="b2")
+    seed(store, [32.0], g, owner="bob", prefix="b2")
     peers = stored_peers(store)
     bob = owner_tag(store, "bob")
-    assert [p[0] for p in peers if p[2] != bob] == [1.0, 2.0, 3.0, 4.0]
-    assert [p[0] for p in peers if p[2] == bob] == [11.0, 12.0]
+    assert [p[0] for p in peers if p[2] != bob] == [0, 2, 3, 4]
+    assert [p[0] for p in peers if p[2] == bob] == [8, 10]
 
 
 @pytest.mark.parametrize(("count", "shown"), [(5, 5), (9, 5), (10, 10), (24, 20)])
@@ -795,10 +801,12 @@ def test_owner_with_ever_new_tools_cant_fill_the_store() -> None:
 
 def test_owner_with_many_tasks_cant_fill_the_store() -> None:
     """Notes of one owner's tasks don't use up the store, nor stop grades."""
-    store, g = make_store(max_namespace_size=2 * 1024 * 1024), grader()
+    store = make_store(max_namespace_size=2 * 1024 * 1024)
+    g = grader(max_grades_per_owner=1000)
     seed(store, [1.0, 2.0, 3.0, 4.0, 5.0], g)
     for index in range(MAX_NOTES_PER_OWNER * 3):
-        assert g.label(f"t{index}", OWNER, TOOL, make_footprint(), store) is not None
+        note = g.label(f"t{index}", OWNER, TOOL, make_footprint(), store)
+        assert (note is not None) == (index < 1000)
     assert store.get(store.key_for("task", f"t{MAX_NOTES_PER_OWNER - 1}")) is not None
     assert store.get(store.key_for("task", f"t{MAX_NOTES_PER_OWNER}")) is None
     assert grade_new_tool(store, g) is not None
@@ -808,7 +816,8 @@ def test_notes_around_the_end_of_the_day_cant_fill_the_store() -> None:
     """Notes of two days in a row, of the largest class, fit into 2 MiB."""
     now = [datetime(2026, 12, 1, tzinfo=UTC)]
     store = make_store(clock=lambda: now[0], max_namespace_size=2 * 1024 * 1024)
-    g, tool = grader(), {"identifiers": ["x" * (MAX_CLASS_SIZE - 2)]}
+    g = grader(max_grades_per_owner=1000)
+    tool = {"identifiers": ["x" * (MAX_CLASS_SIZE - 2)]}
     for index in range(5):
         g.label(f"p{index}", f"other{index}", tool, make_footprint(), store)
 
@@ -820,7 +829,8 @@ def test_notes_around_the_end_of_the_day_cant_fill_the_store() -> None:
             tasks: Numbers of the tasks.
         """
         for index in tasks:
-            assert g.label(f"{day}{index}", OWNER, tool, make_footprint(), store)
+            note = g.label(f"{day}{index}", OWNER, tool, make_footprint(), store)
+            assert note is not None or index == MAX_NOTES_PER_OWNER
 
     run("a", range(1))
     now[0] += timedelta(hours=23, minutes=59)
@@ -971,22 +981,51 @@ def test_failure_to_give_back_a_class_is_logged(
     assert "not corrected" in caplog.text
 
 
-def test_failing_counters_store_nothing(caplog: pytest.LogCaptureFixture) -> None:
-    """Without counting, no class is added and no note kept.
+def test_nothing_is_added_or_graded_without_counting() -> None:
+    """If the counters fail, no class is added and no grade given."""
+    store, g = make_store(), grader()
+    failing = MagicMock(wraps=store)
+    failing.increment.side_effect = StoreError("down")
+    with pytest.raises(StoreError):
+        g.label("a", OWNER, tool_of("a"), make_footprint(), failing)
+    assert not is_kept(store, tool_of("a"))
+    seed(store, [1.0, 2.0, 3.0, 4.0, 5.0], g)
+    with pytest.raises(StoreError):
+        g.label("t", OWNER, TOOL, make_footprint(), failing)
+    assert store.get(store.key_for("task", "t")) is None
+    assert len(stored_peers(store)) == 6  # a peer all the same
+
+
+def test_uncounted_note_isnt_kept(caplog: pytest.LogCaptureFixture) -> None:
+    """If only the counter of notes fails, the note is given, but not kept.
 
     Args:
         caplog: Captured logs.
     """
     store, g = make_store(), grader()
+    seed(store, [1.0, 2.0, 3.0, 4.0, 5.0], g)
+
+    def increment(key: str, by: int = 1, **options: Any) -> int | None:
+        """Fail for the counter of notes.
+
+        Args:
+            key: Key.
+            by: Increment.
+            options: Other arguments.
+
+        Returns:
+            New value.
+        """
+        if key == store.key_for("notes", OWNER):
+            raise StoreError("down")
+        return store.increment(key, by, **options)
+
     failing = MagicMock(wraps=store)
-    failing.increment.side_effect = StoreError("down")
+    failing.increment.side_effect = increment
     with caplog.at_level(logging.WARNING):
-        assert g.label("a", OWNER, tool_of("a"), make_footprint(), failing) is None
-        assert not is_kept(store, tool_of("a"))
-        seed(store, [1.0, 2.0, 3.0, 4.0, 5.0], g)
         assert g.label("t", OWNER, TOOL, make_footprint(), failing) is not None
     assert store.get(store.key_for("task", "t")) is None
-    assert "failed" in caplog.text
+    assert "note not counted" in caplog.text
     assert OWNER not in caplog.text
 
 
@@ -998,3 +1037,166 @@ def test_owners_are_counted_under_hashes() -> None:
     counters = [entry for entry in backend._entries.values() if entry.count is not None]
     assert len(counters) == 2
     assert OWNER not in repr(backend._entries)
+
+
+# what users can learn about single tasks
+
+
+def grade_probe(
+    g: EnergyGrader, store: Store, task: str, kwh: float, g_co2e: float
+) -> tuple[str, str]:
+    """Grade a task of `OWNER`.
+
+    Args:
+        g: Grader.
+        store: Store.
+        task: Identifier of the task.
+        kwh: Requested energy.
+        g_co2e: CO2e.
+
+    Returns:
+        Grades of the energy and the CO2e.
+    """
+    note = g.label(
+        task, OWNER, TOOL, make_footprint(energy_kwh=kwh * 2.0, g_co2e=g_co2e), store
+    )
+    assert note is not None
+    return note["requested_energy"]["grade"], note["co2e"]["grade"]
+
+
+@pytest.mark.parametrize("graded", [0, 1])
+def test_search_for_an_edge_ends_at_a_step(graded: int) -> None:
+    """Bisecting between two grades finds the bound of a step, not a value.
+
+    Args:
+        graded: Position of the grade that is watched: energy or CO2e.
+    """
+    store, g = make_store(), grader(max_grades_per_owner=1000)
+    peers = [1.2345 * 1.37**index for index in range(20)]
+    seed(store, peers, g)  # with 100 times as much CO2e
+    count = 0
+    for wanted in GRADES[1:]:
+        low, high = 0.001, 100_000.0
+        while high / low > 1 + 1e-9:
+            count += 1
+            middle = math.sqrt(low * high)
+            found = grade_probe(g, store, f"p{count}", middle, middle * 100.0)
+            if found[graded] >= wanted:
+                high = middle
+            else:
+                low = middle
+        # a bound of the steps of the energy, for the CO2e too
+        bound = 2 * math.log2(high)
+        assert bound == pytest.approx(round(bound), abs=1e-6)
+        assert min(abs(high / peer - 1) for peer in peers) > 1e-3
+
+
+def test_grades_depend_on_the_steps_of_peers_only() -> None:
+    """Peers with other values in the same steps give the same grades."""
+    results = []
+    for place in (1.01, 1.2, 1.4):  # within a step from 1 to 1.41
+        store, g = make_store(), grader(max_grades_per_owner=1000)
+        seed(store, [STEP_FACTOR**index * place for index in range(-4, 16)], g)
+        results.append(
+            [
+                grade_probe(g, store, f"p{index}", 0.05 * 1.07**index, 5 * 1.09**index)
+                for index in range(150)
+            ]
+        )
+    assert results[0] == results[1] == results[2]
+    assert {energy for energy, _ in results[0]} == set(GRADES)
+
+
+@pytest.mark.parametrize("factor", [0.0, 37.0, 361.9])
+def test_co2e_adds_nothing_to_the_step_of_the_energy(factor: float) -> None:
+    """All energies of a step have the same step of the CO2e.
+
+    Otherwise, both steps together would narrow the energy down further, for
+    anyone who knows the PUE and the carbon intensity.
+
+    Args:
+        factor: CO2e per requested energy (g/kWh).
+    """
+    for number in (-30, -3, 0, 7):
+        values = [STEP_FACTOR ** (number + part) for part in (0.01, 0.3, 0.6, 0.99)]
+        found = {steps(value, value * factor) for value in values}
+        assert len(found) == 1
+        assert {energy for energy, _ in found} == {number}
+
+
+@pytest.mark.parametrize("value", [0.0, 5e-324, 1e-9, 9e-7])
+def test_smallest_values_share_a_step(value: float) -> None:
+    """Zero and tiny values can't be told apart: no step is an exact value.
+
+    Args:
+        value: Value.
+    """
+    assert step(value) == LOWEST_STEP
+    assert steps(value, value)[0] == LOWEST_STEP
+
+
+def test_steps_of_extreme_values() -> None:
+    """The largest floats have steps, too."""
+    assert step(1.7e308) == 2047
+    assert steps(1.7e308, 1.7e308) == (2047, 2047)
+    assert steps(1e-300, 1.7e308)[0] == LOWEST_STEP
+    assert steps(1.0, None) == (0, None)
+
+
+def test_store_holds_steps_of_peers_only() -> None:
+    """Peers are kept as steps: no values, also not in the store."""
+    store, g = make_store(), grader()
+    seed(store, [1.2345], g)
+    assert stored_peers(store) == [[0, 13, owner_tag(store, "seed-owner-0")]]
+
+
+def test_graded_tasks_are_limited_per_owner_class_and_day() -> None:
+    """Over the limit, tasks get no grade, but are peers; others get theirs."""
+    now = [datetime(2026, 12, 1, tzinfo=UTC)]
+    store, g = make_store(clock=lambda: now[0]), grader(max_grades_per_owner=3)
+    seed(store, [1.0, 2.0, 3.0, 4.0, 5.0], g)
+    for index in range(5):
+        note = g.label(f"t{index}", OWNER, TOOL, make_footprint(), store)
+        assert (note is not None) == (index < 3)
+    own = [p for p in stored_peers(store) if p[2] == owner_tag(store, OWNER)]
+    assert len(own) == 4  # `max_peers_per_owner`
+    # a task delivered again has its note, over the limit too
+    assert g.label("t0", OWNER, TOOL, make_footprint(), store) is not None
+    # other owners and classes have limits of their own
+    assert g.label("b", "bob", TOOL, make_footprint(), store) is not None
+    for index in range(5):
+        g.label(f"o{index}", f"user{index}", tool_of("a"), make_footprint(), store)
+    assert g.label("o", OWNER, tool_of("a"), make_footprint(), store) is not None
+    now[0] += timedelta(days=1)
+    assert g.label("later", OWNER, TOOL, make_footprint(), store) is not None
+
+
+def test_tasks_without_grade_dont_use_up_the_limit() -> None:
+    """Tasks of a class with too few peers don't count as graded."""
+    store, g = make_store(), grader(max_grades_per_owner=1)
+    for index in range(3):
+        assert g.label(f"t{index}", OWNER, TOOL, make_footprint(), store) is None
+    seed(store, [1.0, 2.0, 3.0, 4.0, 5.0], g)
+    assert g.label("t", OWNER, TOOL, make_footprint(), store) is not None
+
+
+def test_limit_of_grades_holds_for_concurrent_tasks() -> None:
+    """Tasks that finish at the same moment get no more grades than allowed."""
+    store, g = make_store(), grader(max_grades_per_owner=3)
+    seed(store, [1.0, 2.0, 3.0, 4.0, 5.0], g)
+    start = threading.Barrier(16)
+
+    def run(index: int) -> bool:
+        """Grade a task once all threads are ready.
+
+        Args:
+            index: Number of the task.
+
+        Returns:
+            Whether it got a grade.
+        """
+        start.wait(timeout=30)
+        return g.label(f"t{index}", OWNER, TOOL, make_footprint(), store) is not None
+
+    with ThreadPoolExecutor(16) as pool:
+        assert sum(pool.map(run, range(16))) == 3

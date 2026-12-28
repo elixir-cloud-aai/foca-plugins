@@ -23,7 +23,7 @@ experimental.
 | Phases | `request` (does nothing), plus proTES' hook `on_task_finished` |
 | Maturity | experimental |
 | Data transfers | none |
-| Data stored | plugin store: per class (tool or image, and version), the requested energy and CO2e of its last `window` completed tasks, at most `max_peers_per_owner` per owner, each with a short tag of a hash of its owner (keyed with the store's `key_secret`), without task identifiers; per task, its note for a day, under a key derived from the task identifier; per owner, under a key derived from the owner, the number of classes added (for up to `max_ttl`) and of notes kept (for a day) |
+| Data stored | plugin store: per class (tool or image, and version), the requested energy and CO2e, in steps, of its last `window` completed tasks, at most `max_peers_per_owner` per owner, each with a short tag of a hash of its owner (keyed with the store's `key_secret`), without task identifiers; per task, its note for a day, under a key derived from the task identifier; per owner, under a key derived from the owner, the number of classes added (for up to `max_ttl`), of notes kept and, per class, of graded tasks (for a day each) |
 | FOCA | 0.24 and 0.25 (`>=0.24.0,<0.26`) |
 
 Gateways know what tasks request, not what they use, so the grades compare
@@ -32,12 +32,12 @@ a worse grade, whether or not it used them.
 
 Use either this plugin or
 [`generic.metrics.energy-label`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/generic/metrics/energy-label/README.md)
-on a TES gateway, not both: they grade tasks in the same way, each with
-peers of its own. With proTES, they differ in the classes of images only:
-this plugin puts all spellings of an image name into one class (see [Classes
-of tasks](#classes-of-tasks)), the generic one makes a class of each. It
-also checks itself, rather than relying on the gateway, that a task
-completed and which kind of identifier comes first.
+on a TES gateway, not both: they grade tasks in the same way, each with peers
+of its own. With proTES, they differ in the classes of images only: this plugin
+puts all spellings of an image name into one class (see [Classes of
+tasks](#classes-of-tasks)), the generic one makes a class of each. It also
+checks itself, rather than relying on the gateway, that a task completed and
+which kind of identifier comes first.
 
 ## What it does
 
@@ -56,17 +56,17 @@ For tasks with the final state `COMPLETE`, the plugin:
      task's request, not the data centre or the grid that it landed on;
    - **CO2e** (g): `g_co2e`, the operational emissions (energy times PUE
      times the grid's carbon intensity); none without a carbon intensity.
-3. **Grades** each value against the same value of the last `window`
-   earlier tasks of the class: the task's percentile among them (ties count
-   half) is cut into seven equal bands, A (lowest values) to G (highest).
-   Only tasks of other owners are peers, each owner with at most
-   `max_peers_per_owner` tasks, their newest. A value is graded only
-   against at least `min_peers` such tasks of at least `min_owners` other
-   owners.
-4. Keeps the task's values as a peer of later tasks (only if it has an
-   owner), and its note for a day (for at most 1000 tasks per owner and day,
-   see [Limits per owner](#limits-per-owner)), so that a task delivered again
-   (proTES delivers at least once) gets the same note and isn't counted
+3. **Grades** each value against the same value of the last `window` earlier
+   tasks of the class, both as [steps](#steps): the task's percentile among
+   them (ties count half) is cut into seven equal bands, A (lowest values) to G
+   (highest). Only tasks of other owners are peers, each owner with at most
+   `max_peers_per_owner` tasks, their newest. A value is graded only against at
+   least `min_peers` such tasks of at least `min_owners` other owners, and only
+   for the owner's first `max_grades_per_owner` tasks of the class per day.
+4. Keeps the steps of the task's values as a peer of later tasks (only if it
+   has an owner), and its note for a day (for at most 1000 tasks per owner and
+   day, see [Limits per owner](#limits-per-owner)), so that a task delivered
+   again (proTES delivers at least once) gets the same note and isn't counted
    again. The last and newest tasks are those graded last, not those that
    finished last: proTES may deliver tasks out of order.
 5. Answers with the **note**, or `None` if no value was graded:
@@ -91,6 +91,18 @@ For tasks with the final state `COMPLETE`, the plugin:
 
 proTES keeps the note in the task's usage record and serves it in
 `plugin_notes` of `GET /tasks/{id}/usage`, to the task's owner only.
+
+### Steps
+
+Values are kept and compared only as steps, each a factor of about
+1.4 (the square root of 2) wide, the task's own value included, so that no
+grade tells another task's value (see [Privacy](#privacy)). All tasks in a step
+rank the same, so requests that differ by less than that may get the same
+grade, and in a class whose tasks all request about the same, most tasks get
+the same one. In simulated classes whose requests vary over an order of
+magnitude or more, 9% to 21% of the grades differ from those of exact values,
+nearly all by one letter. Values below about 0.000001 (kWh or g) share the
+lowest step.
 
 ### Classes of tasks
 
@@ -162,24 +174,52 @@ tasks. They also share the client's [limits](#limits-per-owner).
 
 ### Privacy
 
-The note holds the task's own values, its grades and the number of peers,
-rounded down to a multiple of 5: no percentiles, band edges, values, owners
-or identifiers of other tasks. The owner's own tasks are no peers, so that
-nobody can make up the peers and grade against a few other users' tasks.
-Grades still tell in which seventh of other users' tasks a task ranks: a
-user who varies the requests of many tasks can learn about the spread of
-other users' values over the bands of a class, never less than `min_peers`
-tasks of that many owners. A grade needs at least
-`max(min_owners, ceil(min_peers / max_peers_per_owner))` other owners.
+A note holds the task's own values, its grades and the number of peers,
+rounded down to a multiple of 5: no percentiles, band edges, steps, owners or
+identifiers of other tasks. What a user can still learn, by varying the
+requests of many tasks and watching where the grades change:
+
+- **How other users' tasks spread over the steps, but no value.** Grades depend
+  only on how many peers are in each step, so the search ends at the bounds of
+  a step: some peer's value lies within that factor of about 1.4, without
+  telling whose (but see cooperating accounts below). The step of the CO2e is
+  that of the middle of the energy's step, so that both grades together don't
+  narrow it down further.
+- **That peers were replaced**, as grades of the same request change over
+  time.
+
+`max_grades_per_owner` slows this down: an owner gets grades for at most 20
+tasks per class and day (default), counted from the first one. Further tasks
+get no note, but count as peers. The store counts atomically, so the limit
+holds however many tasks finish at once.
+
+**Known limit: cooperating accounts.** The owner's own tasks are no peers, so a
+single account can't make up the peers and grade against a few other users'
+tasks. Several accounts can: with the defaults, four accounts of one person
+can hold 16 of 20 peers, and a fifth one learns the steps (not the values) of
+the remaining four, which may all be tasks of one known user. Each account also
+has its own limit of grades. A person who controls several service clients is
+several owners, too. Where accounts or service clients are easy to get:
+
+- Raise `min_owners`: with `k` cooperating accounts, a grade rests on tasks of
+  at least `min_owners - k + 1` other owners. For example, 9 leaves at least 5
+  if 5 accounts cooperate.
+- Raise `min_peers` along with it, to `max_peers_per_owner` times `min_owners`
+  (36 for this example), so that no owner is more than one in `min_owners` of
+  the peers, and keep `window` well above that.
+
+A grade needs at least `max(min_owners, ceil(min_peers / max_peers_per_owner))`
+other owners.
 
 The plugin keeps data of several users, which it declares (`data_stored`):
 proTES refuses to start without the **key secret** of the plugin store
 (`plugins.defaults.store.key_secret`, or the environment variable
-`FOCA_PLUGINS_STORE_KEY_SECRET`; see "Data of several users" in [proTES'
-plugin docs](https://github.com/elixir-cloud-aai/proTES/blob/dev/docs/plugins.md#data-of-several-users)).
-With it, the owner tags in the store, and the keys of the two counters per
-owner (classes added, notes kept), are keyed hashes that can't be matched
-against guessed users. It doesn't hide the values themselves: the store, its
+`FOCA_PLUGINS_STORE_KEY_SECRET`; see "Data of several users" in [proTES' plugin
+docs](https://github.com/elixir-cloud-aai/proTES/blob/dev/docs/plugins.md#data-of-several-users)).
+With it, the owner tags in the store, and the keys of the counters per owner
+(classes added, notes kept, tasks graded), are keyed hashes that can't be
+matched against guessed users. It doesn't hide what the entries hold: the steps
+of peers, and for a day the notes with the tasks' own values. The store, its
 database and backups need the access control of the usage records.
 
 ### Store
@@ -190,19 +230,25 @@ A task may rarely count twice, if it is delivered twice at the same moment,
 or again after its note wasn't kept (an error, or its owner's
 [limit](#limits-per-owner)), or not at all, if its peer couldn't be stored
 after its note.
-If the store fails, tasks get no note; if it is full, they get their note,
-but the note and the peer aren't kept. Errors are logged without data of the
-task.
 
-Each graded task keeps a note of at most about 1 KB for a day (up to 1000
-per owner and day), and each class up to `max_entry_size` bytes (4096 by
-default, about 120 peers; more are cut to the newest half, so keep
+If the store fails before the note is known, or is too full to count the task's
+class or grade, the plugin raises the error instead of answering `None`: proTES
+logs it and keeps the note that the task may have from an earlier delivery,
+whereas `None` would remove it. It doesn't call the plugin again for that
+delivery, so a task without a note gets none. If the store fails or is full
+later, the task gets its note, but the note or the peer isn't kept. A task
+delivered again whose note wasn't kept is graded again, and loses its note if
+its owner has reached `max_grades_per_owner` since. Errors are logged without
+data of the task.
+
+Each task of a class in the store keeps a note of at most about 1 KB for a day
+(up to 1000 per owner and day), and each class up to `max_entry_size` bytes
+(4096 by default, about 200 peers; more are cut to the newest half, so keep
 `min_peers` well below that). Size the plugin's namespace
 (`max_namespace_size`, 16 MiB by default) for the expected tasks per day and
 classes, with
-`plugins.available."tes.metrics.energy-label".store.max_namespace_size`. If
-it is full, the plugin logs messages that contain `Plugin store namespace
-full`.
+`plugins.available."tes.metrics.energy-label".store.max_namespace_size`. If it
+is full, the plugin logs messages that contain `Plugin store namespace full`.
 
 ### Limits per owner
 
@@ -215,41 +261,46 @@ so what one owner can add is limited:
   counts, not further tasks of it, nor classes that others added. A task
   over the limit whose class isn't in the store gets no label and stores
   nothing; classes in the store work as before. 200 classes of one owner
-  take about 50 KB, 0.3% of the default 16 MiB. This and the sizes of classes
+  take about 40 KB, 0.3% of the default 16 MiB. This and the sizes of classes
   below hold for the default `max_peers_per_owner`; with higher values, a
   class takes up to `max_entry_size` bytes.
-- **Notes:** each task keeps its note for a day. Of one owner's tasks, at
-  most 1000 per day do, counted from the first one (tasks without owner count
-  as those of one). If the store's `max_ttl` is shorter than a day, it
-  replaces the day in both. Further tasks are graded and count as peers all the same,
+- **Notes:** each task keeps its note for a day. Of one owner's tasks, at most
+  1000 per day do, counted from the first one (tasks without owner count as
+  those of one). If the store's `max_ttl` is shorter than a day, it replaces
+  the day in both. Further tasks are graded and count as peers all the same,
   but if they are delivered again, they are graded again, and count twice as
   peers, within `max_peers_per_owner`. This isn't a setting, as it changes no
   other grades.
+- **Grades:** of one owner's tasks of a class, at most `max_grades_per_owner`
+  per day (default 20) get grades, see [Privacy](#privacy). The counters take
+  about 0.14 KB per owner and class, only for classes with enough peers of
+  other owners.
 
 An owner may have entries of two periods in the store around the time when
-the counting starts again, so up to twice the limit: about 100 KB of classes,
+the counting starts again, so up to twice the limit: about 80 KB of classes,
 and less than 2 MiB of notes. An owner whose tasks keep all their classes in
 use can add as many again in each period.
 
 **Service clients** count as one owner, so all users of a WES that submits
-their tasks share its limits. If they use more than 200 tools and versions
-that are new to the store within 30 days, new ones get no labels until the
-30 days are over or another owner runs them. The plugin then logs `owner of a
-task over max_classes_per_owner` (level `INFO`, without the owner). Raise
-`max_classes_per_owner` for such a gateway: 10000 classes of one owner take
-about 2.4 MB. The setting applies to all owners.
+their tasks share its limits. If they use more than 200 tools and versions that
+are new to the store within 30 days, new ones get no labels until the 30 days
+are over or another owner runs them. The plugin then logs `owner of a task over
+max_classes_per_owner` (level `INFO`, without the owner). They also share its
+grades (`max_grades_per_owner`). Raise both settings for such a gateway: 10000
+classes of one owner take about 2.1 MB. The settings apply to all owners.
 
-**The limits don't cover many owners together,** and don't grow or shrink
-with the store. Notes take most of it: about 0.45 KB each, 0.9 KB with the
-longest tool names. About 35 owners (18 with the longest names) who each run
-1000 or more graded tasks a day fill the default 16 MiB, or half as many
-around the times when their counting starts again. So:
+**The limits don't cover many owners together,** and don't grow or shrink with
+the store. Notes take most of it: about 0.45 KB each, 0.9 KB with the longest
+tool names, 0.15 KB for tasks without grades. About 35 owners (18 with the
+longest names) who each have 1000 or more graded tasks a day (of at least 50
+classes, with the default `max_grades_per_owner`) fill the default 16 MiB, or
+half as many around the times when their counting starts again. So:
 
 - Keep `max_namespace_size` well above 2 MiB, or one owner can fill it.
 - For more busy owners, set it to at least 1 MiB for each owner with 1000 or
   more graded tasks a day (2 MiB to be safe), plus the classes.
 - Raise it along with `max_classes_per_owner`: the maximum of 100000 classes
-  takes about 24 MB, more than the default.
+  takes about 21 MB, more than the default.
 
 If the store is full, the plugin logs messages that contain `Plugin store
 namespace full`. Counting is approximate: two tasks that add the same class
@@ -261,9 +312,9 @@ store is full just when the counting starts again.
 ## Configuration
 
 For proTES, with accounting and its footprints, which the grades need. Grades
-of the CO2e also need the carbon intensity of the TES instances, here by
-their label `carbon.zone` (see "Energy and emissions" in [proTES'
-configuration docs](https://github.com/elixir-cloud-aai/proTES/blob/dev/docs/configuration.md#energy-and-emissions));
+of the CO2e also need the carbon intensity of the TES instances, here by their
+label `carbon.zone` (see "Energy and emissions" in [proTES' configuration
+docs](https://github.com/elixir-cloud-aai/proTES/blob/dev/docs/configuration.md#energy-and-emissions));
 without it, notes grade the requested energy only:
 
 ```yaml
@@ -305,6 +356,7 @@ plugins:
         window: 100
         max_peers_per_owner: 4
         max_classes_per_owner: 200
+        max_grades_per_owner: 20
 ```
 
 Set the store's key secret in the environment
@@ -323,6 +375,7 @@ labels on or off for their tasks.
 | `window` | integer, 5 to 1000, at least `min_peers` | `100` | Earlier tasks of a class that are kept as peers, the most recent ones |
 | `max_peers_per_owner` | integer, 1 to `window` | `4` | Most earlier tasks of one owner that a class keeps and that count for a grade, their newest; a task of an owner at the cap replaces their oldest peer. Keep it at most `min_peers / min_owners`: higher values let one owner weigh more in other users' grades |
 | `max_classes_per_owner` | integer, 1 to 100000 | `200` | Most classes that one owner may add to the store within the store's `max_ttl` (30 days by default), see [Limits per owner](#limits-per-owner); raise it if a service client submits the tasks of many users |
+| `max_grades_per_owner` | integer, 1 to 1000 | `20` | Most tasks per class and day that one owner gets grades for; further ones get no note, but count as peers. Higher values let users find out faster how other users' tasks spread over the steps (see [Privacy](#privacy)); raise it if a service client submits the tasks of many users |
 
 The plugin has no parameters. The peers of a class expire after the store's
 `max_ttl` (30 days by default) without new tasks of the class.
@@ -375,4 +428,5 @@ path only.
 
 ## Changelog
 
-See [`CHANGELOG.md`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/metrics/energy-label/CHANGELOG.md).
+See
+[`CHANGELOG.md`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/metrics/energy-label/CHANGELOG.md).
