@@ -156,7 +156,7 @@ STEP_FACTOR = 2 ** (1 / STEPS_PER_DOUBLING)
 
 LOWEST_STEP = -20 * STEPS_PER_DOUBLING
 """Lowest step: all values below about 1e-6 (kWh or g), also 0, so that no
-step tells an exact value."""
+step tells an exact value. With this step of the energy, the CO2e has it, too."""
 
 PEERS_STEP = 5
 """Step to which the number of peers in a note is rounded down: the count
@@ -327,7 +327,7 @@ def steps(energy: float, co2e: float | None) -> tuple[int, int | None]:
 
     The price: tasks with the same step of the CO2e may differ in it by up to a
     factor of 2, and between grids, a task may get a lower step than one with
-    less CO2e (up to half as much).
+    less CO2e (up to about 30% less).
 
     Args:
         energy: Requested energy (kWh).

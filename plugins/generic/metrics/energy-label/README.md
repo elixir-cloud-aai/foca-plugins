@@ -96,9 +96,10 @@ included, so that no grade tells another task's value (see
 [Privacy](#privacy)). A step of the requested energy covers a factor of about
 1.4 (the square root of 2). The step of the CO2e is that of the middle of the
 energy's step, times PUE and carbon intensity, so it covers up to a factor of
-2, and between grids a task may rank better than one with less CO2e (up to half
-as much). Values below about 0.000001 (kWh or g) share the lowest step. All
-tasks in a step rank the same, so:
+2, and between grids a task may rank better than one with less CO2e (up to
+about 30% less). Values below about 0.000001 (kWh or g) share the lowest step;
+tasks in the lowest step of the energy are in that of the CO2e, too. All tasks
+in a step rank the same, so:
 
 - Where requests vary over an order of magnitude or more, some grades differ
   from those of exact values: 11% to 23% in simulated classes, nearly all by
@@ -216,13 +217,13 @@ again after its note wasn't kept (an error, or its owner's
 after its note.
 
 Store size: each task of a class in the store keeps a note of about 400 bytes
-(less without grades) for a day (up to 1000 per owner and day), and each class
-up to `max_entry_size` bytes. If the plugin's namespace (`max_namespace_size`,
-16 MiB by default) is full, notes and new classes are not kept, tasks whose
-class or grade can't be counted get no label, and other grades go stale, until
-entries expire; what one owner can add is limited (see [Limits per
-owner](#limits-per-owner)). Size the namespace for the expected tasks per day
-and classes, for example, with
+(less without grades; none if over `max_grades_per_owner`) for a day (up to
+1000 per owner and day), and each class up to `max_entry_size` bytes. If the
+plugin's namespace (`max_namespace_size`, 16 MiB by default) is full, notes and
+new classes are not kept, tasks whose class or grade can't be counted get no
+label, and other grades go stale, until entries expire; what one owner can add
+is limited (see [Limits per owner](#limits-per-owner)). Size the namespace for
+the expected tasks per day and classes, for example, with
 `plugins.available."generic.metrics.energy-label".store.max_namespace_size`.
 
 ### Limits per owner
@@ -240,19 +241,19 @@ limited:
   take about 40 KB, 0.3% of the default 16 MiB. This and the sizes of classes
   below hold for the default `max_peers_per_owner`; with higher values, a
   class takes up to `max_entry_size` bytes.
-- **Notes:** each task keeps its note for a day. Of one owner's tasks, at most
-  1000 per day do, counted from the first one (tasks without owner count as
-  those of one). If the store's `max_ttl` is shorter than a day, it replaces
-  the day in both. Further tasks are graded and count as peers all the same,
-  but if they are delivered again, they are graded again, and count twice as
-  peers, within `max_peers_per_owner`. This isn't a setting, as it changes no
-  other grades.
+- **Notes:** each task keeps its note for a day, unless it is over
+  `max_grades_per_owner`. Of one owner's tasks, at most 1000 per day do,
+  counted from the first one (tasks without owner count as those of one). If
+  the store's `max_ttl` is shorter than a day, it replaces the day in both.
+  Further tasks are graded and count as peers all the same, but if they are
+  delivered again, they are graded again, and count twice as peers, within
+  `max_peers_per_owner`. This isn't a setting, as it changes no other grades.
 - **Grades:** of one owner's tasks of a class, at most `max_grades_per_owner`
   per day (default 20) get grades, see [Privacy](#privacy) (tasks without owner
-  count as those of one). Further ones are peers all the same, but not
-  remembered: delivered again, they count twice, as above. The counters take
-  about 0.14 KB per owner and class, only for classes with enough peers of
-  other owners.
+  count as those of one). Further ones are peers all the same (if they have an
+  owner), but not remembered: delivered again, they count twice, as above. The
+  counters take about 0.14 KB per owner and class, only for classes with enough
+  peers of other owners.
 
 An owner may have entries of two periods in the store around the time when
 the counting starts again, so up to twice the limit: about 80 KB of classes,
