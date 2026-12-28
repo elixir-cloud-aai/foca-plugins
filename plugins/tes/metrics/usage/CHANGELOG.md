@@ -20,7 +20,7 @@ and pull request numbers (see "Releasing" in the docs).
 ### Documentation
 
 - Link the changelog by absolute URL in the README, so that the link works on
-  PyPI (#193).
+  PyPI (#193, #195).
 
 ### Maintenance
 

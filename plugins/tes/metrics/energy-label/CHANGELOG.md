@@ -40,4 +40,4 @@ docs).
 - Say in the README that the limits per owner and the peers hold per process
   without a shared plugin store, and that copy tasks of `tes.cache.tasks` count
   as runs of the tool unless `copy_image` is outside the trusted namespaces
-  (#193).
+  (#193, #195).

@@ -39,9 +39,9 @@ docs).
   while its `owner_qualified_urls` is on, and needs a shared plugin store if
   the gateway has several processes, or overwritten files may be reused; copy
   tasks count as runs of the tool in energy labels unless `copy_image` is
-  outside the trusted namespaces (#193).
+  outside the trusted namespaces (#193, #195).
 - Link the design and the Dockerfile by absolute URL in the README, so that
-  the links work on PyPI (#193).
+  the links work on PyPI (#193, #195).
 
 ### Maintenance
 

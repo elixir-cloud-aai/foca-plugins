@@ -32,7 +32,7 @@ in the docs).
 - Say in the README that `lineage_locations` of `tes.cache.tasks` must not
   overlap the prefixes while `owner_qualified_urls` is on, that outputs that
   appear only in a later stage (FOCA 0.25) aren't recorded in the index, and
-  that write budgets hold per process without a shared plugin store (#193).
+  that write budgets hold per process without a shared plugin store (#193, #195).
 
 ### Maintenance
 

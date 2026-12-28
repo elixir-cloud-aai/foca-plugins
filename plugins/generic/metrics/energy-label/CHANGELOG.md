@@ -39,10 +39,10 @@ and pull request numbers (see "Releasing" in the docs).
 - Say in the README that the limits per owner and the peers hold per process
   without a shared plugin store, and that copy tasks of `tes.cache.tasks` count
   as runs of the tool unless `copy_image` is outside the trusted namespaces
-  (#193).
-- Name the settings of proTES that labels need (#193).
+  (#193, #195).
+- Name the settings of proTES that labels need (#193, #195).
 - Link the changelog by absolute URL in the README, so that the link works on
-  PyPI (#193).
+  PyPI (#193, #195).
 
 ### Maintenance
 
