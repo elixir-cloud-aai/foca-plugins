@@ -16,7 +16,7 @@ answers with a note for the task's usage record. It needs these attributes
 of the event: `task_id`, `user_id`, `tool` (`identifiers`, `version`) and
 `footprint` (`estimate`, `energy_kwh`, `g_co2e`, `parameters.pue`). proTES
 passes `tool` and keeps the answer from the release with
-elixir-cloud-aai/proTES#639 on (not released yet); before, the plugin gives
+elixir-cloud-aai/proTES#639 on (later than 0.10.0); before, it gives
 no notes. In request pipelines, it does nothing.
 
 The plugin API is documented in FOCA's `docs/plugins.md`

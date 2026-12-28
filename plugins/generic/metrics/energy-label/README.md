@@ -9,7 +9,7 @@ allocation-based footprint of the task, each as one of seven grades, A
 (`on_task_finished` of proTES); proTES is to keep the answer in the task's
 usage record and pass the task's tool from the release with
 [proTES#639](https://github.com/elixir-cloud-aai/proTES/issues/639) on
-(not released yet): with earlier proTES versions, the plugin gives no
+(later than 0.10.0): with earlier versions, the plugin gives no
 notes. For TES gateways, `tes.metrics.energy-label` grades in the same way,
 with one class per image, however tasks spell its name. Opt-in, experimental.
 <!-- --8<-- [end:summary] -->
@@ -373,7 +373,7 @@ owner only: proTES'
 events have `tool`, and proTES keeps the answers of `on_task_finished`,
 only from the release with
 [proTES#639](https://github.com/elixir-cloud-aai/proTES/issues/639) on
-(not released yet).
+(later than 0.10.0).
 
 ## Installation
 

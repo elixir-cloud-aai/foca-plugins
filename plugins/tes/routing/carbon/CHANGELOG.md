@@ -7,7 +7,10 @@ Features, Security, Fixes, Documentation, Maintenance; empty ones left
 out), each entry with its issue and pull request numbers (see "Releasing"
 in the docs).
 
-## Unreleased
+## 0.1.1
+
+Support for FOCA 0.25: the plugin now installs alongside FOCA 0.24 and
+0.25; it changes nothing else.
 
 ### Maintenance
 
