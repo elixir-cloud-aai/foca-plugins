@@ -94,15 +94,21 @@ proTES keeps the note in the task's usage record and serves it in
 
 ### Steps
 
-Values are kept and compared only as steps, each a factor of about
-1.4 (the square root of 2) wide, the task's own value included, so that no
-grade tells another task's value (see [Privacy](#privacy)). All tasks in a step
-rank the same, so requests that differ by less than that may get the same
-grade, and in a class whose tasks all request about the same, most tasks get
-the same one. In simulated classes whose requests vary over an order of
-magnitude or more, 9% to 21% of the grades differ from those of exact values,
-nearly all by one letter. Values below about 0.000001 (kWh or g) share the
-lowest step.
+Values are kept and compared only as steps, the task's own value included, so
+that no grade tells another task's value (see [Privacy](#privacy)). A step of
+the requested energy covers a factor of about 1.4 (the square root of 2). The
+step of the CO2e is that of the middle of the energy's step, times PUE and
+carbon intensity, so it covers up to a factor of 2, and between grids a task
+may rank better than one with less CO2e (up to half as much). Values below
+about 0.000001 (kWh or g) share the lowest step. All tasks in a step rank the
+same, so:
+
+- Where requests vary over an order of magnitude or more, some grades differ
+  from those of exact values: 11% to 23% in simulated classes, nearly all by
+  one letter.
+- Where all tasks request about the same, grades say little. Tasks in one step
+  get the same grade, but if a bound between two steps falls among them, nearly
+  equal requests can get grades up to four letters apart (for example, B and F).
 
 ### Classes of tasks
 
@@ -185,6 +191,8 @@ requests of many tasks and watching where the grades change:
   telling whose (but see cooperating accounts below). The step of the CO2e is
   that of the middle of the energy's step, so that both grades together don't
   narrow it down further.
+- **Roughly how the peers spread over grids**, as the steps of energy and CO2e
+  differ by the PUE and the carbon intensity.
 - **That peers were replaced**, as grades of the same request change over
   time.
 
@@ -238,8 +246,9 @@ whereas `None` would remove it. It doesn't call the plugin again for that
 delivery, so a task without a note gets none. If the store fails or is full
 later, the task gets its note, but the note or the peer isn't kept. A task
 delivered again whose note wasn't kept is graded again, and loses its note if
-its owner has reached `max_grades_per_owner` since. Errors are logged without
-data of the task.
+its owner has no grades left for the class (`max_grades_per_owner`), also if
+the task itself got the last one. So may a task delivered twice at the same
+moment. Errors are logged without data of the task.
 
 Each task of a class in the store keeps a note of at most about 1 KB for a day
 (up to 1000 per owner and day), and each class up to `max_entry_size` bytes
@@ -247,8 +256,10 @@ Each task of a class in the store keeps a note of at most about 1 KB for a day
 `min_peers` well below that). Size the plugin's namespace
 (`max_namespace_size`, 16 MiB by default) for the expected tasks per day and
 classes, with
-`plugins.available."tes.metrics.energy-label".store.max_namespace_size`. If it
-is full, the plugin logs messages that contain `Plugin store namespace full`.
+`plugins.available."tes.metrics.energy-label".store.max_namespace_size`. If
+it is full, tasks whose class or grade can't be counted get no label until
+entries expire, and the plugin or the gateway logs messages that contain
+`Plugin store namespace full`.
 
 ### Limits per owner
 
@@ -272,7 +283,9 @@ so what one owner can add is limited:
   peers, within `max_peers_per_owner`. This isn't a setting, as it changes no
   other grades.
 - **Grades:** of one owner's tasks of a class, at most `max_grades_per_owner`
-  per day (default 20) get grades, see [Privacy](#privacy). The counters take
+  per day (default 20) get grades, see [Privacy](#privacy) (tasks without owner
+  count as those of one). Further ones are peers all the same, but not
+  remembered: delivered again, they count twice, as above. The counters take
   about 0.14 KB per owner and class, only for classes with enough peers of
   other owners.
 
@@ -286,7 +299,8 @@ their tasks share its limits. If they use more than 200 tools and versions that
 are new to the store within 30 days, new ones get no labels until the 30 days
 are over or another owner runs them. The plugin then logs `owner of a task over
 max_classes_per_owner` (level `INFO`, without the owner). They also share its
-grades (`max_grades_per_owner`). Raise both settings for such a gateway: 10000
+grades (`max_grades_per_owner`; the plugin logs `owner of a task over
+max_grades_per_owner`). Raise both settings for such a gateway: 10000
 classes of one owner take about 2.1 MB. The settings apply to all owners.
 
 **The limits don't cover many owners together,** and don't grow or shrink with
@@ -302,12 +316,12 @@ half as many around the times when their counting starts again. So:
 - Raise it along with `max_classes_per_owner`: the maximum of 100000 classes
   takes about 21 MB, more than the default.
 
-If the store is full, the plugin logs messages that contain `Plugin store
-namespace full`. Counting is approximate: two tasks that add the same class
-at the same moment may both count, as may two deliveries of one task at the
-same moment; an entry may count although it wasn't stored, if the store failed
-or the plugin was interrupted; and an owner may get single entries more if the
-store is full just when the counting starts again.
+If the store is full, the plugin or the gateway logs messages that contain
+`Plugin store namespace full`. Counting is approximate: two tasks that add the
+same class at the same moment may both count, as may two deliveries of one task
+at the same moment; an entry may count although it wasn't stored, if the store
+failed or the plugin was interrupted; and an owner may get single entries more
+if the store is full just when the counting starts again.
 
 ## Configuration
 

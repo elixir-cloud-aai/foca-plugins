@@ -47,10 +47,11 @@ this ends at the bounds of a step: it tells that some peer's value lies within
 that factor of `STEP_FACTOR`, and roughly how the peers spread over the steps,
 but no value. The step of the CO2e follows from that of the energy
 (:py:func:`steps`), so that both together tell no more of a task's energy than
-one step either. To slow this down, and because grades that change
-over time tell when peers arrive, an owner gets at most
-`max_grades_per_owner` graded tasks per class and day. The limit is counted
-atomically, so it holds however many tasks finish at once.
+one step either. They do tell roughly how peers spread over grids, as the two
+steps differ by the PUE and the carbon intensity. To slow this down, and
+because grades that change over time tell when peers arrive, an owner gets at
+most `max_grades_per_owner` graded tasks per class and day. The limit is
+counted atomically, so it holds however many tasks finish at once.
 
 Known limit: owners are accounts. Several accounts that cooperate, or several
 service clients of one person, count as several owners: they can make up all
@@ -90,7 +91,9 @@ entries under hashes of the owner, incremented atomically by the store):
   owner's tasks per day (`TASK_TTL`, or the store's `max_ttl` if shorter,
   counted from the first one) do. Further ones are graded and counted as
   peers all the same, but not remembered: delivered again, they are graded
-  again, and count twice within `max_peers_per_owner`.
+  again, and count twice within `max_peers_per_owner`. So do tasks that got no
+  grade because of `max_grades_per_owner`, which aren't remembered either.
+
 
 Entries count before they are stored, and no longer if the store refuses
 them, so that a full store uses up no limits. The counters start again at
@@ -226,7 +229,7 @@ class GradingConfig(BaseModel):
             owners, each at most a fifth of them.
         max_classes_per_owner: Most classes that one owner may add to the
             store within the store's `max_ttl` (30 days by default). The
-            default, 200, is about 50 KB (with the default
+            default, 200, is about 40 KB (with the default
             `max_peers_per_owner`), 0.3% of the default size of a plugin's
             store.
         max_grades_per_owner: Most tasks per class and day that one owner
@@ -319,7 +322,12 @@ def steps(energy: float, co2e: float | None) -> tuple[int, int | None]:
     intensity) that others may know: where the two steps overlap, they would
     narrow the energy down to less than a step. So the CO2e is that of the
     middle of the energy's step, which depends on the energy's step and the
-    factor only.
+    factor only (and not even on the factor in the lowest step of the energy, or
+    an energy of 0 would show).
+
+    The price: tasks with the same step of the CO2e may differ in it by up to a
+    factor of 2, and between grids, a task may get a lower step than one with
+    less CO2e (up to half as much).
 
     Args:
         energy: Requested energy (kWh).
@@ -331,7 +339,7 @@ def steps(energy: float, co2e: float | None) -> tuple[int, int | None]:
     energy_step = step(energy)
     if co2e is None:
         return energy_step, None
-    if energy <= 0 or co2e <= 0:
+    if energy_step == LOWEST_STEP or co2e <= 0:
         return energy_step, LOWEST_STEP
     middle = (energy_step + 0.5) / STEPS_PER_DOUBLING
     # as logarithms, which can't overflow
@@ -692,6 +700,8 @@ class EnergyGrader:
             ttl=GRADES_TTL,
             limit=self.config.max_grades_per_owner,
         )
+        if count is None:
+            logger.info("Energy label: owner of a task over max_grades_per_owner")
         return count is not None
 
     @staticmethod
@@ -756,7 +766,7 @@ class EnergyGrader:
             except ValueError:
                 # larger than the store's entries may be
                 peers = peers[len(peers) // 2 :]
-                logger.warning("Energy label: peers cut to the newest %d", len(peers))
+                logger.warning("Energy label: peers cut to the newest half")
         store.set(key, peers)
 
     def _keep_peer(
@@ -835,16 +845,25 @@ class EnergyGrader:
         peers = self._window(_peers(stored))
         note = self._note(name, measured, own_steps, peers, own)
         uncounted: StoreError | None = None
+        refused = False
         if note is not None:
             try:
                 if not self._may_grade(store, counted, identity):
+                    # unless another delivery of the task got the last grade
+                    kept = store.get(task_key)
+                    if isinstance(kept, Mapping) and isinstance(
+                        kept.get("note"), Mapping
+                    ):
+                        return dict(kept["note"])
+                    refused = True
                     note = None
             except StoreError as exc:
                 uncounted = exc  # raised once the task is kept as a peer
         # the note first: a task whose note is kept isn't counted again when it
         # is delivered later; if the note can't be kept (e.g., a full store),
-        # the task still counts, or the peers of all classes would go stale
-        if uncounted is None:
+        # the task still counts, or the peers of all classes would go stale;
+        # a refusal isn't kept: it must not replace the note of another delivery
+        if uncounted is None and not refused:
             self._keep_note(store, task_key, counted, note)
         # tasks without owner aren't graded against
         if own is not None:

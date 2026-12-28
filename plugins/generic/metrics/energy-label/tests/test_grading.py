@@ -1132,7 +1132,7 @@ def test_smallest_values_share_a_step(value: float) -> None:
         value: Value.
     """
     assert step(value) == LOWEST_STEP
-    assert steps(value, value)[0] == LOWEST_STEP
+    assert steps(value, value * 340.0) == (LOWEST_STEP, LOWEST_STEP)
 
 
 def test_steps_of_extreme_values() -> None:
@@ -1150,14 +1150,23 @@ def test_store_holds_steps_of_peers_only() -> None:
     assert stored_peers(store) == [[0, 13, owner_tag(store, "seed-owner-0")]]
 
 
-def test_graded_tasks_are_limited_per_owner_class_and_day() -> None:
-    """Over the limit, tasks get no grade, but are peers; others get theirs."""
+def test_graded_tasks_are_limited_per_owner_class_and_day(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Over the limit, tasks get no grade, but are peers; others get theirs.
+
+    Args:
+        caplog: Captured logs.
+    """
+    caplog.set_level(logging.INFO, logger=EnergyGrader.__module__)
     now = [datetime(2026, 12, 1, tzinfo=UTC)]
     store, g = make_store(clock=lambda: now[0]), grader(max_grades_per_owner=3)
     seed(store, [1.0, 2.0, 3.0, 4.0, 5.0], g)
     for index in range(5):
         note = g.label(f"t{index}", OWNER, TOOL, make_footprint(), store)
         assert (note is not None) == (index < 3)
+    assert "over max_grades_per_owner" in caplog.text
+    assert OWNER not in caplog.text
     own = [p for p in stored_peers(store) if p[2] == owner_tag(store, OWNER)]
     assert len(own) == 4  # `max_peers_per_owner`
     # a task delivered again has its note, over the limit too
@@ -1200,3 +1209,54 @@ def test_limit_of_grades_holds_for_concurrent_tasks() -> None:
 
     with ThreadPoolExecutor(16) as pool:
         assert sum(pool.map(run, range(16))) == 3
+
+
+def test_tasks_without_owner_share_a_limit_of_grades() -> None:
+    """Tasks without owner count as those of one owner for the grades."""
+    store, g = make_store(), grader(max_grades_per_owner=2)
+    seed(store, [1.0, 2.0, 3.0, 4.0, 5.0], g)
+    notes = [
+        g.label(f"t{index}", None, TOOL, make_footprint(), store) for index in range(4)
+    ]
+    assert [note is not None for note in notes] == [True, True, False, False]
+
+
+def test_concurrent_delivery_doesnt_lose_the_last_grade() -> None:
+    """Two deliveries of a task at once, with one grade left, both give its note.
+
+    `None` of the second one would remove the label.
+    """
+    store, g = make_store(), grader(max_grades_per_owner=1)
+    seed(store, [1.0, 2.0, 3.0, 4.0, 5.0], g)
+    first: list[Any] = []
+
+    def get(key: str) -> Any:
+        """Let the other delivery finish right after the first read.
+
+        Args:
+            key: Key.
+
+        Returns:
+            Value.
+        """
+        value = store.get(key)
+        if not first:
+            first.append(None)
+            first[0] = g.label("t", OWNER, TOOL, make_footprint(), store)
+        return value
+
+    late = MagicMock(wraps=store)
+    late.get.side_effect = get
+    assert g.label("t", OWNER, TOOL, make_footprint(), late) == first[0]
+    assert first[0] is not None
+    assert g.label("t", OWNER, TOOL, make_footprint(), store) == first[0]
+    assert len(stored_peers(store)) == 6
+
+
+def test_refused_grade_isnt_remembered() -> None:
+    """A refusal is not kept, so it can't replace a note of the task."""
+    store, g = make_store(), grader(max_grades_per_owner=1)
+    seed(store, [1.0, 2.0, 3.0, 4.0, 5.0], g)
+    assert g.label("t", OWNER, TOOL, make_footprint(), store) is not None
+    assert g.label("u", OWNER, TOOL, make_footprint(), store) is None
+    assert store.get(store.key_for("task", "u")) is None
