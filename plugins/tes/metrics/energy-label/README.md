@@ -163,6 +163,13 @@ Limits of the classes:
   their tool. Such tasks get no label, also with a tool tag, unless that
   image is in a trusted namespace; if it is, all of them without tool tags
   are in the class of that image.
+- **Copies of the job cache:** on a hit,
+  [`tes.cache.tasks`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/cache/tasks/README.md)
+  replaces a task by a small copy task that keeps its tool tags. If its
+  `copy_image` is in a trusted namespace (`custom.accounting.reports.images` of
+  proTES), copies count as runs of the tool: they get its labels, and as peers
+  they make real runs look worse. Use a `copy_image` outside the trusted
+  namespaces: copies then get no label and are no peers.
 - **Inputs:** tasks of one tool may need very different resources for
   different inputs, which the grades don't know.
 
@@ -199,7 +206,8 @@ requests of many tasks and watching where the grades change:
 `max_grades_per_owner` slows this down: an owner gets grades for at most 20
 tasks per class and day (default), counted from the first one. Further tasks
 get no note, but count as peers. The store counts atomically, so the limit
-holds however many tasks finish at once.
+holds however many tasks finish at once, if all processes share the store: see
+[Limits per owner](#limits-per-owner), "Several processes".
 
 **Known limit: cooperating accounts.** The owner's own tasks are no peers, so a
 single account can't make up the peers and grade against a few other users'
@@ -323,6 +331,16 @@ at the same moment; an entry may count although it wasn't stored, if the store
 failed or the plugin was interrupted; and an owner may get single entries more
 if the store is full just when the counting starts again.
 
+**Several processes need a shared store:** without a database for FOCA's plugin
+store, or with the store off for the plugin
+(`plugins.available."tes.metrics.energy-label".store.enabled: false`), each
+process (in proTES, each process of the Celery workers) keeps its own peers,
+notes and counts. An owner then gets up to `max_grades_per_owner` grades of a
+class per process and day, and up to `max_classes_per_owner` classes per
+process; a task delivered again to another process is graded again; and classes
+take longer to get enough peers. Give FOCA a database and leave the store on,
+unless the gateway runs the hook in a single process.
+
 ## Configuration
 
 For proTES, with accounting and its footprints, which the grades need. Grades
@@ -389,7 +407,7 @@ labels on or off for their tasks.
 | `window` | integer, 5 to 1000, at least `min_peers` | `100` | Earlier tasks of a class that are kept as peers, the most recent ones |
 | `max_peers_per_owner` | integer, 1 to `window` | `4` | Most earlier tasks of one owner that a class keeps and that count for a grade, their newest; a task of an owner at the cap replaces their oldest peer. Keep it at most `min_peers / min_owners`: higher values let one owner weigh more in other users' grades |
 | `max_classes_per_owner` | integer, 1 to 100000 | `200` | Most classes that one owner may add to the store within the store's `max_ttl` (30 days by default), see [Limits per owner](#limits-per-owner); raise it if a service client submits the tasks of many users |
-| `max_grades_per_owner` | integer, 1 to 1000 | `20` | Most tasks per class and day that one owner gets grades for; further ones get no note, but count as peers. Higher values let users find out faster how other users' tasks spread over the steps (see [Privacy](#privacy)); raise it if a service client submits the tasks of many users |
+| `max_grades_per_owner` | integer, 1 to 1000 | `20` | Most tasks per class and day that one owner gets grades for (per process without a shared store, see [Limits per owner](#limits-per-owner)); further ones get no note, but count as peers. Higher values let users find out faster how other users' tasks spread over the steps (see [Privacy](#privacy)); raise it if a service client submits the tasks of many users |
 
 The plugin has no parameters. The peers of a class expire after the store's
 `max_ttl` (30 days by default) without new tasks of the class.

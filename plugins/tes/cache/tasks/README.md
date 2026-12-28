@@ -335,7 +335,11 @@ trusted:
   can take all threads and the lookups wait until their deadline (a miss,
   `lookup_failed`). Keep `entry_tasks` small.
 - **Store:** with a database, entries are shared by all processes and
-  replicas; without one, each process has its own cache. Two tasks with
+  replicas; without one, or with the store off for the plugin
+  (`plugins.available."tes.cache.tasks".store.enabled: false`), each process
+  has its own cache and **doesn't see what tasks of other processes
+  overwrite**, so it may reuse overwritten files: set `lineage_locations`
+  only with a database, or if the gateway has a single process. Two tasks with
   the same key accepted at the same time may lose one entry (a miss, never
   a wrong hit). A lookup reads one store entry per prefix of each output
   URL to check its lineage; `max_inputs` and `max_outputs` bound the reads
@@ -349,6 +353,14 @@ trusted:
   (`plugins.defaults.store.max_namespace_size`), each task that writes a
   new URL revokes all lineage, so there are hardly any hits until entries
   expire: size it for the tasks of one `cache_ttl`.
+- **Energy labels:** a copy task keeps the task's tags, also those that name
+  its tool (`biotools_id`, `rrid`). With
+  [`tes.metrics.energy-label`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/metrics/energy-label/README.md)
+  or its generic variant, copies thus count as runs of the tool and distort its
+  grades, if `copy_image` is in a namespace that proTES trusts
+  (`custom.accounting.reports.images`; by default, it trusts Docker Hub's
+  official images, such as `busybox`). Use a `copy_image` outside the trusted
+  namespaces: copies then get no label and aren't compared with.
 - **Source backend:** FOCA doesn't tell hooks which attempt they serve.
   With `on_failure: skip` on the step, an attempt whose `forward` hook
   timed out is sent anyway, and the backend of an earlier attempt is
@@ -388,7 +400,9 @@ is that a timeout of its `request` or `route` hook fails the request
 (`500`), and one of its `forward` hook the attempt, so give the step a
 `timeout` that fits its calls to the gateway, and the gateway enough
 threads for them (see "Self-calls" under [Limits](#limits)). Pin
-`copy_image` by digest in production.
+`copy_image` by digest in production, and with energy labels, take it from
+a namespace that the gateway doesn't trust (see "Energy labels" under
+[Limits](#limits)).
 
 As the plugin implements `route`, FOCA doesn't add its default routing step
 (`if_missing_phase: route`) to presets and client pipelines that contain
@@ -429,6 +443,13 @@ into `plugins.client_pipelines.prepend`, which doesn't count.
 - A hit needs **every** output of the earlier task in a listed location,
   and an input has a lineage identity only there. A task that reads in one
   location and writes to another needs both listed.
+- **With `owner_qualified_urls` of
+  [`tes.data.placement`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/data/placement/README.md#engines-that-use-their-work-dir)**,
+  no location may cover, or lie below, a Node's prefix or the logical prefix:
+  one object then has two URLs there, with and without the owner's directory.
+  The cache takes them for two objects, doesn't see that a task overwrote a
+  file by its other URL, and may return the new content as the result of the
+  earlier task.
 - Only plain URLs count: printable ASCII with a scheme, and without user
   information, query string, fragment, `%`, `;`, backslashes, or empty or
   dot segments in the path. Other URLs may be another spelling of a listed
