@@ -357,4 +357,4 @@ their `tests/test_grading.py` too, which differ in the import path only.
 
 ## Changelog
 
-See [`CHANGELOG.md`](CHANGELOG.md).
+See [`CHANGELOG.md`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/generic/metrics/energy-label/CHANGELOG.md).

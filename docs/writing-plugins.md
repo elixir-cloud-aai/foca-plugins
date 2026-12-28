@@ -54,8 +54,9 @@ and fill in the TODOs. Commit `uv.lock` with it.
   The plugin's own package (`.../<name>/`) has one, and a `py.typed`.
 
 `python -m scripts.checks check` (a pre-commit hook and part of CI's
-`lint` job) checks these conventions, and that each package ships the
-repository's `LICENSE`.
+`lint` job) checks these conventions, that each package ships the
+repository's `LICENSE`, and that READMEs have no relative links, which are
+dead on PyPI: use full URLs.
 
 ## Package contents
 

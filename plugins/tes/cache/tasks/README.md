@@ -23,7 +23,7 @@ outputs still hold what they wrote.
 | FOCA | 0.24 and 0.25 (`>=0.24.0,<0.26`) |
 
 The design, its limits and how to show the savings are in
-[`DESIGN.md`](DESIGN.md).
+[`DESIGN.md`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/cache/tasks/DESIGN.md).
 
 ## What it does
 
@@ -143,7 +143,7 @@ lineage, `backend_mismatch`):
 2. With `lineage_locations`, records the task as the last writer of each
    output URL, for **every** accepted task: also of callers that the
    plugin skipped, and of tasks whose `request` step failed (outputs from
-   the original request). See "Lineage" in [`DESIGN.md`](DESIGN.md):
+   the original request). See "Lineage" in [`DESIGN.md`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/cache/tasks/DESIGN.md):
    - file outputs: one record per URL, for all callers (scheme and host
      lowercased, without default port): the task identifier, its key (if
      any), and hashes of its owner and output path. The record is
@@ -247,7 +247,7 @@ trusted:
   without a timeout in its `response` phase. And that all tasks accepted
   while no location was listed have ended when the first one is: the
   plugin didn't record what they may still write. Writes in the gaps
-  listed under "Lineage" in [`DESIGN.md`](DESIGN.md) are not seen either.
+  listed under "Lineage" in [`DESIGN.md`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/cache/tasks/DESIGN.md) are not seen either.
 - **Determinism**: that a task's outputs depend only on what the key
   holds (executors, input identities, output paths, volumes); tasks that
   read the network, the clock or random sources, or whose outputs depend
@@ -293,7 +293,7 @@ trusted:
   workflow writes the same URLs, only tasks without inputs from earlier
   steps hit; write to new URLs per run. Set `cache_ttl` above the longest
   run time of tasks: the record of a writer that runs longer expires. The
-  gaps that remain are listed under "Lineage" in [`DESIGN.md`](DESIGN.md).
+  gaps that remain are listed under "Lineage" in [`DESIGN.md`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/cache/tasks/DESIGN.md).
 - **Directory outputs** are not cached, and directory inputs have no
   lineage: their contents can't be checked file by file. A directory or
   wildcard output, of any caller, revokes the lineage of all URLs below
@@ -450,7 +450,7 @@ into `plugins.client_pipelines.prepend`, which doesn't count.
 The plugin comes with a small program for TES executors, the **hash
 step**, and its image
 (`docker.io/elixircloud/foca-plugin-tes-cache-tasks-hashstep:<version>`,
-from [`image/Dockerfile`](image/Dockerfile)). It is meant to run as a
+from [`image/Dockerfile`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/cache/tasks/image/Dockerfile)). It is meant to run as a
 task's first executor, after the TES service downloaded the inputs and
 before the user's command, so that the TES service, not the gateway,
 reads the files and tells the gateway only one hash of all of them. The

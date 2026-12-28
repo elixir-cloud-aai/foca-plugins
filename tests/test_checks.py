@@ -60,6 +60,25 @@ def test_check_plugin_problems(repo: Path) -> None:
     ]
 
 
+def test_check_relative_links(repo: Path) -> None:
+    """Relative links in a plugin's README are reported, other links aren't.
+
+    Args:
+        repo: Repository root.
+    """
+    target = new_plugin.create("tes", "routing", "distance", repo)
+    with (target / "README.md").open("a") as readme:
+        readme.write(
+            "[a](DESIGN.md), [`b`](../x/README.md#limits), ![c](/logo.png),\n"
+            "[d](#limits), [e](https://example.org/a.md), [f](mailto:a@example.org)\n"
+        )
+    assert checks.check(repo) == [
+        f"plugins/tes/routing/distance: README.md: link to {link!r} must be a full"
+        " URL (relative links are dead on PyPI)"
+        for link in ("DESIGN.md", "../x/README.md#limits", "/logo.png")
+    ]
+
+
 def test_check_plugin_names(repo: Path) -> None:
     """Unknown groups, invalid names and distribution names are reported.
 
