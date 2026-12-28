@@ -13,8 +13,8 @@ Work dirs for engines, and support for FOCA 0.25: with the new setting
 `owner_qualified_urls` (off by default), tasks can name their owner's own
 directory in URLs, so that a workflow engine can use that directory as its
 work dir (README, "Engines that use their work dir"). Without the setting,
-URLs are mapped as in 0.2.0. The plugin installs alongside FOCA 0.24 and
-0.25.
+URLs are mapped as in 0.2.0. Outputs at a Node's bare prefix are now found
+as directories. The plugin installs alongside FOCA 0.24 and 0.25.
 
 ### Features
 
@@ -39,7 +39,8 @@ URLs are mapped as in 0.2.0. The plugin installs alongside FOCA 0.24 and
 - Say in the README that `lineage_locations` of `tes.cache.tasks` must not
   overlap the prefixes while `owner_qualified_urls` is on, that outputs that
   appear only in a later stage (FOCA 0.25) aren't recorded in the index, and
-  that write budgets hold per process without a shared plugin store (#193, #195).
+  that write budgets hold per process without a shared plugin store (#193,
+  #195).
 
 ### Maintenance
 

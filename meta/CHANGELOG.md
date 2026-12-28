@@ -32,14 +32,14 @@ and FOCA's `dev` branch. `tes.cache.tasks`, `tes.metrics.usage` and the
   `generic-metrics` (new) and `experimental`, and
   `tes.metrics.energy-label` 0.1.0 in `tes`, `tes-metrics` (new) and
   `experimental`: they grade the requested energy and the CO2e of finished
-  tasks against earlier tasks of the same tool; with proTES 0.10.0 and
-  earlier, they give no grades (#176, #177, #178, #186, #187, #188, #189,
-  #192).
+  tasks against earlier tasks of the same tool, in coarse steps that hide
+  single tasks of others; with proTES 0.10.0 and earlier, they give no grades
+  (#176, #177, #178, #186, #187, #188, #189, #192, #193, #194, #195).
 - Pin `tes.data.placement` 0.3.0, with which engines can use the owner's
   directory as their work dir (`owner_qualified_urls`, off by default)
-  (#164, #170, #189, #192).
+  (#164, #170, #189, #193, #195).
 - Support FOCA 0.25 in the meta distribution and in all pinned plugins
-  (`foca>=0.24.0,<0.26`) (#180, #181, #189, #192).
+  (`foca>=0.24.0,<0.26`) (#180, #181, #189).
 
 ### Maintenance
 
@@ -47,8 +47,7 @@ and FOCA's `dev` branch. `tes.cache.tasks`, `tes.metrics.usage` and the
   `generic.routing.random` 0.3.1, `tes.data.crypt4gh` 0.2.1,
   `tes.routing.carbon` 0.1.1 and `tes.routing.distance` 0.3.1; the
   decryption image of `tes.data.crypt4gh` has an updated base image
-  (`python:3.13-slim-trixie`, new digest) (#180, #181, #189, #190, #191,
-  #192).
+  (`python:3.13-slim-trixie`, new digest) (#180, #181, #189, #190, #191).
 
 ## 0.6.0
 

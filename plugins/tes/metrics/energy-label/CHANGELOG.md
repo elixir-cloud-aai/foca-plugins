@@ -25,6 +25,9 @@ proTES 0.10.0 and earlier, it gives no grades. It supports FOCA 0.24 and
   tool (bio.tools or RRID identifier from the task's tags, else the
   executor image), A (lowest) to G (highest), for its owner; the TES
   variant of `generic.metrics.energy-label` (#177, #186).
+- Keep the label that a task has from an earlier delivery if the plugin store
+  fails: the plugin raises the error, whereas an answer `None` would make
+  proTES remove the label (#192, #194).
 
 ### Security
 
@@ -37,12 +40,6 @@ proTES 0.10.0 and earlier, it gives no grades. It supports FOCA 0.24 and
   at most `max_classes_per_owner` classes (default 200) within the store's
   `max_ttl`, and 1000 notes per day, so that one user with ever new tool
   tags can't keep other users from getting grades (#187, #188).
-
-### Fixes
-
-- Raise errors of the plugin store instead of answering `None`, with which
-  proTES removes the label that a task has from an earlier delivery (#192,
-  #194).
 
 ### Documentation
 

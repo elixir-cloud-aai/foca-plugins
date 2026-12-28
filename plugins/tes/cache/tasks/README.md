@@ -556,10 +556,10 @@ The requests go to the URLs as the client gave them. With
 0.2.0 or later and its owner directories (the default) in the same
 pipeline, inputs at a Node's `https` prefix are read by the backend from
 the owner's directory (`<prefix><owner>/...`), which placement maps them
-into only when the task is forwarded: the `ETag` is then that of the plain URL, where
-nothing may be, or where an object of the shared layout of placement 0.1.0
-that wasn't moved can give a cache hit for content that the backend no
-longer reads. Don't combine `probe_etags` with placement's owner
+into only when the task is forwarded: the `ETag` is then that of the plain
+URL, where nothing may be, or where an object of the shared layout of
+placement 0.1.0 that wasn't moved can give a cache hit for content that the
+backend no longer reads. Don't combine `probe_etags` with placement's owner
 directories.
 
 The lookups go to the gateway itself (`gateway_url`), with the caller's

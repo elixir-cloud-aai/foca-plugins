@@ -24,6 +24,9 @@ and 0.25.
   same tool, A (lowest) to G (highest), for its owner, counting each
   owner with at most `max_peers_per_owner` tasks (default 4), so that one
   owner can't dominate other users' grades (#176, #178).
+- Keep the label that a task has from an earlier delivery if the plugin store
+  fails: the plugin raises the error, whereas an answer `None` would make
+  proTES remove the label (#192, #194).
 
 ### Security
 
@@ -37,12 +40,6 @@ and 0.25.
   `max_ttl`, and 1000 notes per day, so that one user with ever new tools
   can't keep other users from getting grades (#187, #188).
 
-### Fixes
-
-- Raise errors of the plugin store instead of answering `None`, with which
-  proTES removes the label that a task has from an earlier delivery (#192,
-  #194).
-
 ### Documentation
 
 - Say in the README that the limits per owner and the peers hold per process
@@ -50,8 +47,6 @@ and 0.25.
   as runs of the tool unless `copy_image` is outside the trusted namespaces
   (#193, #195).
 - Name the settings of proTES that labels need (#193, #195).
-- Link the changelog by absolute URL in the README, so that the link works on
-  PyPI (#193, #195).
 
 ### Maintenance
 
