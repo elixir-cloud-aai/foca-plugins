@@ -71,7 +71,7 @@ the backend's error.
    [Requests](#requests)) count as unreadable, too.
 
 The kept candidates are returned in their order, so that a later route
-step (e.g., [`generic.routing.random`](../../../generic/routing/random/README.md)
+step (e.g., [`generic.routing.random`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/generic/routing/random/README.md)
 or FOCA's `foca.routing.ordered`) or the gateway's failover orders them.
 
 It raises `NotApplicable` (the candidates stay as they are, or the step's

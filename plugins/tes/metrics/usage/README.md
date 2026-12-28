@@ -392,4 +392,4 @@ test in the job `smoke-usage`.
 
 ## Changelog
 
-See [`CHANGELOG.md`](CHANGELOG.md).
+See [`CHANGELOG.md`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/metrics/usage/CHANGELOG.md).

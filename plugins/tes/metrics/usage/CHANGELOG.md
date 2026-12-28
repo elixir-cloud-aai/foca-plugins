@@ -17,6 +17,11 @@ and pull request numbers (see "Releasing" in the docs).
   standard error, with its collector `tes-usage` (a static Go binary) and the
   collector image `foca-plugin-tes-metrics-usage-collector` (#162, #166).
 
+### Documentation
+
+- Link the changelog by absolute URL in the README, so that the link works on
+  PyPI (#193, #195).
+
 ### Maintenance
 
 - Require FOCA 0.24 or 0.25 (`foca>=0.24.0,<0.26`), as all plugins do;

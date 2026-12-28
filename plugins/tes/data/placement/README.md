@@ -208,7 +208,9 @@ database for the plugin store. Without one, each process keeps its own
 index, and a process that didn't record an output sends its readers to
 the default Node. The same holds with the store off for the plugin
 (`plugins.available."tes.data.placement".store.enabled: false`): FOCA
-then keeps the plugin's entries in the memory of each process.
+then keeps the plugin's entries in the memory of each process. The write
+budgets are then per process, too: an owner gets up to
+`max_writes_per_owner` entries in each.
 
 | Setting | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -399,6 +401,14 @@ for its name). Then:
   found by later tasks through the index, not by the engine's direct
   reads.
 
+**With the job cache:** while `owner_qualified_urls` is on, the
+`lineage_locations` of
+[`tes.cache.tasks`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/cache/tasks/README.md#lineage-locations)
+must not cover, or lie below, a Node's prefix or the logical prefix. The cache
+sees the client's URLs, and takes the two URLs of one object, with and without
+the directory, for two objects: it may return overwritten data as the result of
+an earlier task.
+
 ## Upgrading
 
 ### From 0.1.0
@@ -553,6 +563,11 @@ object may leave its Node).
   [Owner directories](#owner-directories)).
 - **URLs per task:** at most `max_task_urls` input and output URLs (default
   1000), as the spelling check runs on each of them.
+- **Later stages (FOCA 0.25):** outputs that appear only in a later stage of
+  a task are mapped into the owner's directory, but not recorded in the
+  index, as FOCA has no `response` phase for later stages. Tasks that read
+  them by their logical URL go to the `default_node`, or are rejected
+  (`422`) without one. Name all outputs at Nodes in the first stage.
 - **Fail closed:** keep the step's `on_failure` at `fail` (the default):
   with `skip`, a failed step would forward logical URLs unchanged.
 - **Same identity:** a work dir written by one identity (for example a WES
@@ -564,7 +579,8 @@ object may leave its Node).
 The plugin reads the plugin store's `max_ttl` (`ctx.store.max_ttl`), which
 FOCA adds in 0.24.0. Like all plugins of the repository, it supports FOCA
 0.24 and 0.25 (`foca>=0.24.0,<0.26`); CI tests it with FOCA 0.24.0, FOCA
-0.25.0 and FOCA's `dev` branch.
+0.25.0 and FOCA's `dev` branch. With the later stages of FOCA 0.25, see
+[Limits](#limits), "Later stages".
 
 ## Installation
 

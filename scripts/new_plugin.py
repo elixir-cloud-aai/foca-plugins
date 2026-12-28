@@ -85,7 +85,7 @@ pip install {distribution}
 
 ## Changelog
 
-See [`CHANGELOG.md`](CHANGELOG.md).
+See [`CHANGELOG.md`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/{directory}/CHANGELOG.md).
 """
 
 CHANGELOG = """# Changelog of `{distribution}`

@@ -143,7 +143,8 @@ requests of many tasks and watching where the grades change:
 `max_grades_per_owner` slows this down: an owner gets grades for at most 20
 tasks per class and day (default), counted from the first one. Further tasks
 get no note, but count as peers. The store counts atomically, so the limit
-holds however many tasks finish at once.
+holds however many tasks finish at once, if all processes share the store: see
+[Limits per owner](#limits-per-owner), "Several processes".
 
 **Known limit: cooperating accounts.** The owner's own tasks are no peers, so a
 single account can't make up the peers and grade against a few other users'
@@ -289,12 +290,30 @@ at the same moment; an entry may count although it wasn't stored, if the store
 failed or the plugin was interrupted; and an owner may get single entries more
 if the store is full just when the counting starts again.
 
+**Several processes need a shared store:** without a database for FOCA's plugin
+store, or with the store off for the plugin
+(`plugins.available."generic.metrics.energy-label".store.enabled: false`), each
+process (in proTES, each process of the Celery workers) keeps its own peers,
+notes and counts. An owner then gets up to `max_grades_per_owner` grades of a
+class per process and day, and up to `max_classes_per_owner` classes per
+process; a task delivered again to another process is graded again; and classes
+take longer to get enough peers. Give FOCA a database and leave the store on,
+unless the gateway runs the hook in a single process.
+
 ### Limits of the classes
 
 Tasks of one tool may need very different resources for different inputs,
 and the grades don't know the inputs. Engines that run all steps in one
 image (for example, Snakemake through a WES that uses one image for all
 tasks) put all their tasks into one class.
+
+**Copies of the job cache:** on a hit,
+[`tes.cache.tasks`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/cache/tasks/README.md)
+replaces a task by a small copy task that keeps its tool tags. If its
+`copy_image` is in a trusted namespace (`custom.accounting.reports.images` of
+proTES), copies count as runs of the tool: they get its labels, and as peers
+they make real runs look worse. Use a `copy_image` outside the trusted
+namespaces: copies then get no label and are no peers.
 
 ## Configuration
 
@@ -315,6 +334,19 @@ plugins:
 The plugin needs no pipeline step: gateways call the hook of every plugin
 of `plugins.available` that defines it.
 
+Labels need these settings of proTES, too (the [README of
+`tes.metrics.energy-label`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/metrics/energy-label/README.md#configuration)
+has an example):
+
+- `custom.accounting.enabled` and `custom.accounting.footprint.enabled`:
+  `true`, or events have no footprint;
+- `custom.accounting.reports.images`: the trusted namespaces; events of tasks
+  with other images have no tool;
+- `custom.accounting.reports.tags`: the tags whose identifiers make classes
+  (`biotools_id`, `rrid`);
+- for grades of the CO2e, the carbon intensity of the TES instances
+  (`custom.accounting.footprint`).
+
 | Setting | Type | Default | Description |
 | --- | --- | --- | --- |
 | `min_peers` | integer, 5 to 1000 | `20` | Fewest earlier tasks of a class that a value is graded against; at least 5, the minimum of proTES' anonymous aggregates (`min_aggregate_tasks`); keep it at least that minimum of the gateway. The number of peers in a note is rounded down to a multiple of 5 and may therefore be below `min_peers` |
@@ -322,7 +354,7 @@ of `plugins.available` that defines it.
 | `window` | integer, 5 to 1000, at least `min_peers` | `100` | Earlier tasks of a class that are kept as peers, the most recent ones; with the store's default `max_entry_size` (4096 bytes), at most about 200 fit, more are cut to the newest half |
 | `max_peers_per_owner` | integer, 1 to `window` | `4` | Most earlier tasks of one owner that a class keeps and that count for a grade and for `min_peers`, their newest; a task of an owner at the cap replaces their oldest peer. Keep it at most `min_peers / min_owners` (the default makes 20 peers come from at least 5 owners); higher values let one owner weigh more in other users' grades |
 | `max_classes_per_owner` | integer, 1 to 100000 | `200` | Most classes that one owner may add to the store within the store's `max_ttl` (30 days by default), see [Limits per owner](#limits-per-owner); raise it if a service client submits the tasks of many users |
-| `max_grades_per_owner` | integer, 1 to 1000 | `20` | Most tasks per class and day that one owner gets grades for; further ones get no note, but count as peers. Higher values let users find out faster how other users' tasks spread over the steps (see [Privacy](#privacy)); raise it if a service client submits the tasks of many users |
+| `max_grades_per_owner` | integer, 1 to 1000 | `20` | Most tasks per class and day that one owner gets grades for (per process without a shared store, see [Limits per owner](#limits-per-owner)); further ones get no note, but count as peers. Higher values let users find out faster how other users' tasks spread over the steps (see [Privacy](#privacy)); raise it if a service client submits the tasks of many users |
 
 The plugin has no parameters. The peers of a class expire after the
 store's `max_ttl` (30 days by default) without new tasks of the class.
@@ -357,4 +389,4 @@ their `tests/test_grading.py` too, which differ in the import path only.
 
 ## Changelog
 
-See [`CHANGELOG.md`](CHANGELOG.md).
+See [`CHANGELOG.md`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/generic/metrics/energy-label/CHANGELOG.md).

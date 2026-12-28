@@ -21,6 +21,19 @@ in the docs).
   they staged; other owners' directories are still mapped into the
   caller's (#164, #170).
 
+### Fixes
+
+- Record an output at a Node's bare prefix (for example `s3://node-a-work/`)
+  as a directory output, also without `owner_qualified_urls`, so that inputs
+  below it are found (#164, #170).
+
+### Documentation
+
+- Say in the README that `lineage_locations` of `tes.cache.tasks` must not
+  overlap the prefixes while `owner_qualified_urls` is on, that outputs that
+  appear only in a later stage (FOCA 0.25) aren't recorded in the index, and
+  that write budgets hold per process without a shared plugin store (#193, #195).
+
 ### Maintenance
 
 - Support FOCA 0.25 (`foca>=0.24.0,<0.26`), tested against FOCA 0.24.0,

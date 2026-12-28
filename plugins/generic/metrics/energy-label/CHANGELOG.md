@@ -34,6 +34,16 @@ and pull request numbers (see "Releasing" in the docs).
   proTES removes the label that a task has from an earlier delivery (#192,
   #194).
 
+### Documentation
+
+- Say in the README that the limits per owner and the peers hold per process
+  without a shared plugin store, and that copy tasks of `tes.cache.tasks` count
+  as runs of the tool unless `copy_image` is outside the trusted namespaces
+  (#193, #195).
+- Name the settings of proTES that labels need (#193, #195).
+- Link the changelog by absolute URL in the README, so that the link works on
+  PyPI (#193, #195).
+
 ### Maintenance
 
 - Support FOCA 0.24 and 0.25 (`foca>=0.24.0,<0.26`), as all plugins do,
