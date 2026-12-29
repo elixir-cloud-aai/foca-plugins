@@ -240,8 +240,8 @@ such clients (`unattributed_client`).
 
 ## Where entries live
 
-In FOCA's plugin store: the gateway's database when it has one (shared by
-processes and replicas), otherwise per process. Per owner and pre-key the
+In FOCA's plugin store in the gateway's database, which processes and
+replicas share; without it, no task gets the step. Per owner and pre-key the
 entry, per task its step's record and an atomic mark that it was
 counted, each for `cache_ttl`; per day the counters, and per owner
 and day a budget: an owner's tasks get the step only up to

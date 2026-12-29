@@ -175,6 +175,7 @@ Codes only, in the gateway's provenance records: `cache` (`hashed`,
 | `backend_not_listed` | `response` | The backend that accepted the task isn't in `backends` |
 | `tes_1_0` | `response` | The backend's label `tes.version` says TES 1.0 |
 | `no_task_id` | `response` | The gateway gave the plugin no task identifier or store |
+| `store_not_shared` | `response` | The operator turned the plugin's store off, or the gateway has no database for it (see [Gateway](#gateway)) |
 | `no_ram` | `response` | The task requests no memory, and the backend has no `default_ram_gb` |
 | `step_memory` | `response` | Fewer files and directories fit into the step's share of the task's memory than the task has inputs |
 | `task_too_large` | `response` | The task with the step is larger than the backend's `max_task_bytes` |
@@ -264,6 +265,10 @@ wasn't released yet when this version of the plugin was: 0.11.0 was the latest.
   (`plugins.defaults.store.key_secret`, or the environment variable
   `FOCA_PLUGINS_STORE_KEY_SECRET`), as the plugin keeps data of several
   users.
+- The plugin needs its store in the gateway's database, which all processes
+  share: the worker that finishes a task looks up the hash step there. If you
+  turn the store off (`store.enabled: false`), or the gateway has no
+  database, no task gets the step (`store_not_shared`).
 - Keep `custom.task_stages.max_stages` at 2 (the default) or more, or the
   safety rule can't run a task again, and
   `custom.controllers.post_task.max_log_size` above 0,
@@ -355,7 +360,16 @@ wasn't released yet when this version of the plugin was: 0.11.0 was the latest.
 - **Time:** the step's time counts against time limits of the TES
   service (for example, Poiesis' 3600 s by default), and is part of the run
   time in the gateway's usage records and estimates; `max_bytes` bounds
-  its work.
+  its work. If the safety rule runs a task again, these records and
+  estimates cover both runs: the whole failed first stage, with the step, and
+  the rerun. So do the grades of the energy label plugins
+  ([`tes.metrics.energy-label`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/metrics/energy-label/README.md)):
+  tasks with the step get higher values than the same tasks without it.
+- **Platform:** the published image of the step is for `linux/amd64` only. At
+  a backend that runs executors on other platforms (for example,
+  `linux/arm64`), the step can't start, and the safety rule runs each task a
+  second time. Don't list such a backend, or build the image for its
+  platform and set it as the backend's `image`.
 - **Poiesis** ends tasks whose pod is `Pending` for over 300 s, which
   init-container executors are until they're done
   ([`DESIGN.md`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/cache/tasks/DESIGN.md), "What TESK and Poiesis allow"): list a
@@ -385,7 +399,8 @@ plugins:
       distribution: foca-plugin-tes-cache-tasks
       config:
         step_image: docker.io/elixircloud/foca-plugin-tes-cache-tasks-hashstep@sha256:<digest>
-        # only backends whose operators agreed, running TES 1.1 or later
+        # only backends whose operators agreed, running TES 1.1 or later, and
+        # executors on linux/amd64 (the platform of the published image)
         backends:
           tes-a:
             default_ram_gb: 4
@@ -408,7 +423,7 @@ Don't set `on_failure: skip` (see [Limits](#limits)).
 | Setting | Type | Default | Description |
 | --- | --- | --- | --- |
 | `step_image` | string | (required) | Image of the hash step, pinned by digest (`docker.io/elixircloud/foca-plugin-tes-cache-tasks-hashstep@sha256:…`) |
-| `backends` | map of backend identifiers to objects | `{}` | Backends whose tasks get the hash step (FOCA's `Backend.id`, the normalized base URL unless configured otherwise), with the settings below; none by default: no task gets the step |
+| `backends` | map of backend identifiers to objects | `{}` | Backends whose tasks get the hash step (FOCA's `Backend.id`, the normalized base URL unless configured otherwise), with the settings below; none by default: no task gets the step. List only backends that run executors on the platform of the step's image: `linux/amd64` for the published one (see [Limits](#limits)) |
 | `step_memory_share` | number | `0.5` | Share of a task's memory that the step may use (above 0, at most 1) |
 | `step_entry_bytes` | integer | `2048` | Memory of the step per file or directory, in bytes (at least 512) |
 | `cache_ttl` | number | `604800` (7 days) | Seconds that entries, the steps' records and the marks of counted tasks are kept, cut to the store's `max_ttl` if larger; above the longest run time of tasks |

@@ -165,6 +165,10 @@ Limits of the classes:
   are in the class of that image.
 - **Inputs:** tasks of one tool may need very different resources for
   different inputs, which the grades don't know.
+- **Time added by plugins:** the values cover a task's whole run time at the
+  backend. The hash step of the job cache `tes.cache.tasks`, and a task that
+  its safety rule ran twice, raise them, and so the grades
+  ([its limits](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/cache/tasks/README.md#limits)).
 
 ### Who counts as an owner
 

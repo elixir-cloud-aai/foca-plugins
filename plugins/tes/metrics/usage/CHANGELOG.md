@@ -21,6 +21,10 @@ image. Set `image` to the collector image of the same version by digest
 (README, "The collector image"). Don't combine the plugin with
 `tes.cache.tasks` in one pipeline (README, "Stage hook in proTES").
 
+proTES hides the logs of the added executors from the owner, unless one
+failed, as the plugin tells it which ones to show. If the plugin fails to answer, the owner sees
+all executor logs with proTES 0.11.0, and none with later releases.
+
 ### Features
 
 - Add the plugin `tes.metrics.usage`: an opt-in wrapper that measures the CPU
@@ -29,6 +33,10 @@ image. Set `image` to the collector image of the same version by digest
   processes) and reports them as marker lines at the end of the executor's
   standard error, with its collector `tes-usage` (a static Go binary) and the
   collector image `foca-plugin-tes-metrics-usage-collector` (#162, #166).
+- Hide the logs of the added executors from the owner, unless one failed, with
+  proTES' hook `on_stage_finished`. If there are none to hide and proTES didn't get the
+  view `FULL`, the plugin names all logs, as releases after proTES 0.11.0
+  would otherwise show the owner none (#162, #166, #199, #204).
 
 ### Documentation
 
@@ -36,6 +44,8 @@ image. Set `image` to the collector image of the same version by digest
   PyPI (#193, #195).
 - Say in the README how to look up and verify the collector image, and which
   proTES version reads the measured values (#199, #201).
+- Say which executor logs the owner sees if the hook `on_stage_finished`
+  fails: all with proTES 0.11.0, none with later releases (#199, #204).
 - Name `tes.cache.tasks` in the README as a plugin that also defines the hook
   `on_stage_finished`, and so can't be combined with this one (#139, #144).
 

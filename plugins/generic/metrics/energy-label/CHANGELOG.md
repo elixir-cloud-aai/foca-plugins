@@ -10,6 +10,8 @@ and pull request numbers (see "Releasing" in the docs).
 
 ### Documentation
 
+- Say that the hash step and the reruns of `tes.cache.tasks` raise the values
+  and grades of a task (#199, #204).
 - Remove the limit about copy tasks of the job cache `tes.cache.tasks` from
   the README: the cache no longer makes any (#139, #144).
 

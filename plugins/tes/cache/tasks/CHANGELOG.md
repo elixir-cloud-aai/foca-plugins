@@ -23,6 +23,15 @@ to the tasks of the backends that you list.
 - **Don't combine it with `tes.metrics.usage` in one pipeline:** proTES
   takes the answer of only one of them when a task finishes (README,
   "Limits").
+- **List only backends that run executors on `linux/amd64`:** the published
+  image of the hash step is for that platform only. Elsewhere, the step can't
+  start, and each task runs a second time without it.
+- **It needs a store that all processes of the gateway share:** with the
+  store turned off, or without a database, no task gets the step
+  (`store_not_shared`).
+- **It raises the tasks' values in usage records, estimates and energy
+  grades:** they include the time of the step and, if a task ran once more
+  without the step, the whole failed first stage (README, "Limits").
 - Set `step_image` to the image of the hash step of the same version by
   digest (README, "The image of the step").
 
@@ -43,6 +52,9 @@ to the tasks of the backends that you list.
   the user's command started, and send a task that a backend refuses with
   the step to the same backend once more without it; both keep the changes
   of other plugins (#139, #144).
+- Add the hash step only if the plugin has a store that all processes of the
+  gateway share: with the store turned off, or without a database, tasks run
+  without it (`store_not_shared`) (#199, #204).
 
 ### Security
 
@@ -59,6 +71,9 @@ to the tasks of the backends that you list.
 
 ### Documentation
 
+- Say that the published image of the hash step is for `linux/amd64` only,
+  and that after a rerun of the safety rule, usage records, estimates and
+  energy grades cover the failed first stage too (#199, #204).
 - Link the changelog, the design and the Dockerfile by absolute URL in the
   README, so that the links work on PyPI (#146, #147, #193, #195).
 - Say in the README how to look up and verify the image of the hash step, and

@@ -163,7 +163,9 @@ class TasksConfig(BaseModel):
         backends: Backends whose tasks get the hash step, by identifier,
             with their settings. None by default: no task gets the step, and
             nothing is counted. List only backends that run TES 1.1 or
-            later, after asking their operators.
+            later and run executors on the platform of the step's image
+            (`linux/amd64` for the published one), after asking their
+            operators.
         step_memory_share: Share of a task's memory that the hash step may
             use; it lists only as many files and directories as fit.
         step_entry_bytes: Memory of the hash step per file or directory, in
@@ -394,8 +396,11 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
             return "tes_1_0"
         if not isinstance(task, dict):
             return "invalid_task"
-        if ctx.task_id is None or ctx.store is None:
-            return "no_task_id"
+        if ctx.task_id is None or ctx.store is None or ctx.store.mode != "shared":
+            # without a shared store, the worker that finishes the task
+            # wouldn't find the step's record
+            unknown = ctx.task_id is None or ctx.store is None
+            return "no_task_id" if unknown else "store_not_shared"
         try:
             # of the task as it is now: plugins may have changed it since `request`
             parts = self._parts(task)

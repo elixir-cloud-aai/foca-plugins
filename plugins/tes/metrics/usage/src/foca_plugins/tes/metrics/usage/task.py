@@ -405,6 +405,24 @@ def rewrite(task: dict[str, Any], *, image: str, volume: str, summary: bool) -> 
     return Wrapped(setup_index=0, wrapped=indexes, summary_index=summary_index)
 
 
+def all_logs(remote: Mapping[str, Any]) -> list[list[int]]:
+    """Get all executor logs, per task log.
+
+    Args:
+        remote: Finished remote task, as the backend serves it.
+
+    Returns:
+        Per task log (objects only, as proTES counts them), the indexes of
+        its executor logs.
+    """
+    logs = remote.get("logs")
+    return [
+        list(range(len(_items(log, "logs"))))
+        for log in (logs if _sequence(logs) else ())
+        if isinstance(log, Mapping)
+    ]
+
+
 def kept_logs(remote: Mapping[str, Any], positions: Wrapped) -> list[list[int]] | None:
     """Get the executor logs that the owner sees, per task log.
 

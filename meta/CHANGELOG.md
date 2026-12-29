@@ -20,6 +20,12 @@ run for. Before you use them:
   copies no task.
 - **`tes.cache.tasks` needs proTES 0.12.0, which isn't released yet,** and
   FOCA 0.25. `tes.metrics.usage` works with proTES 0.11.0.
+- **`tes.cache.tasks` is for backends on `linux/amd64`,** the only platform
+  of its image, and for gateways whose processes share a store in a database;
+  without one, no task gets its step.
+- **`tes.cache.tasks` raises the tasks' usage records, estimates and energy
+  grades:** they include its step and, if a task ran once more without the
+  step, the whole failed first stage.
 - **Don't combine the two in one pipeline:** proTES takes the answer of only
   one of them when a task finishes.
 - **With FOCA 0.24, the extras `[tes]`, `[tes-cache]` and `[experimental]`
@@ -65,8 +71,9 @@ of this train. Pins:
 ### Fixes
 
 - Pin `tes.data.placement` 0.3.1, which no longer refuses later stages of
-  accepted tasks if the owner's write budget is used up (#199, #200, #202,
-  #203).
+  accepted tasks if the owner's write budget is used up, and reads inputs
+  that the task itself replaces at another Node from where its first stage
+  read them (#199, #200, #202, #203, #204).
 
 ## 0.7.0
 

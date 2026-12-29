@@ -1068,7 +1068,9 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
     phase. Unless `shared_work_dir`, every URL in the work dir or at a Node
     is mapped into the caller's directory (`owner_segment()`), and tasks
     without an owner that use them are refused (403); URLs elsewhere get
-    the spelling check (`StorageMap.check_spelling()`, 400).
+    the spelling check (`StorageMap.check_spelling()`, 400). Later stages of
+    a task (FOCA 0.25) read the inputs that the task's own outputs replace
+    where the first stage did, as the index names the outputs' Nodes by then.
 
     `response` (the accepted attempt): records those outputs in the index.
     FOCA has no hook for the end of a task, so the index follows the order
@@ -1170,6 +1172,12 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
                 `max_ttl` (the step fails for every task).
         """
         ctx.state.pop("written", None)
+        # FOCA 0.24 has no `ctx.stage`
+        later = getattr(ctx, "stage", None) is not None
+        # where the accepted first stage read inputs that it was to replace
+        kept = ctx.state.get("located", {}) if later else {}
+        if not later:
+            ctx.state.pop("located", None)
         inputs = self.inputs(outbound.payload)
         total = len(inputs) + len(self.outputs(outbound.payload))
         if total > self.settings.max_task_urls:
@@ -1216,9 +1224,17 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
         index = self._index(ctx)
         here = outbound.backend.labels.get(self.settings.node_label)
         counts = {"index": 0, "default": 0, "remote": 0}
+        replaced: dict[str, list[tuple[str, bool]]] = {}
+        for output_node, output_path, directory in written:
+            replaced.setdefault(output_path, []).append((output_node, directory))
+        read_at: dict[str, list[str]] = {}
         for item, path in logical:
+            source = "index"
             try:
-                node = index.node(path) if index is not None else None
+                if path in kept and kept[path][0] in self.settings.nodes:
+                    node, source = kept[path]
+                else:
+                    node = index.node(path) if index is not None else None
             except LookupBudgetExceeded as exc:
                 raise Rejected(
                     f"Locating the inputs needs more than {exc} index reads",
@@ -1232,9 +1248,19 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
                         " but its location is unknown",
                         status=422,
                     )
-                counts["default"] += 1
-            else:
-                counts["index"] += 1
+                source = "default"
+            counts[source] += 1
+            if not later and any(
+                output_node != node and (level == 0 or directory)
+                for level, covering in enumerate(enclosing(path))
+                for output_node, directory in replaced.get(covering, ())
+            ):
+                # `response` records an output at another Node there, so that
+                # the index names that Node, also if the task fails without
+                # writing it (file outputs don't cover paths below them, cf.
+                # `LocationIndex.node()`). Only these: the state's size is
+                # limited
+                read_at[path] = [node, source]
             if here is not None and node != here:
                 counts["remote"] += 1
             item["url"] = self.storage.physical(path, node, segment)
@@ -1252,11 +1278,11 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
         # only checked here: the budget is taken in `response`, by the
         # accepted attempt, so that tasks that a later step rejects, or that
         # no backend accepts, take none of it; not for later stages, whose
-        # outputs aren't recorded (FOCA 0.24 has no `ctx.stage`)
+        # outputs aren't recorded
         if (
             written
             and index is not None
-            and getattr(ctx, "stage", None) is None
+            and not later
             and not index.within_budget(
                 len(written), self.settings.max_writes_per_owner
             )
@@ -1269,6 +1295,8 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
             )
         if written:
             ctx.state["written"] = [list(entry) for entry in written]
+        if read_at:
+            ctx.state["located"] = read_at
 
     def on_response(self, response: BackendResponse, ctx: Context) -> None:
         """Take the outputs from the owner's budget, and record them.
