@@ -1224,7 +1224,9 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
         index = self._index(ctx)
         here = outbound.backend.labels.get(self.settings.node_label)
         counts = {"index": 0, "default": 0, "remote": 0}
-        replaced = {path for _, path, _ in written}
+        replaced: dict[str, set[str]] = {}
+        for output_node, output_path, _ in written:
+            replaced.setdefault(output_path, set()).add(output_node)
         read_at: dict[str, list[str]] = {}
         for item, path in logical:
             source = "index"
@@ -1248,9 +1250,12 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
                     )
                 source = "default"
             counts[source] += 1
-            if not later and not replaced.isdisjoint(enclosing(path)):
-                # `response` records the output there, so that the index
-                # names its Node, also if the task fails without writing it
+            if not later and any(
+                replaced.get(covering, set()) - {node} for covering in enclosing(path)
+            ):
+                # `response` records an output at another Node there, so that
+                # the index names that Node, also if the task fails without
+                # writing it. Only these: the state's size is limited
                 read_at[path] = [node, source]
             if here is not None and node != here:
                 counts["remote"] += 1

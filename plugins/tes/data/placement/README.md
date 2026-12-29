@@ -566,7 +566,10 @@ object may leave its Node).
   run also if it is used up. An input that one of the task's own outputs
   replaces (the same logical path, or a directory output around it) is read
   where the first stage read it: by then, the index names the Node of the
-  output, which a failed first stage may never have written.
+  output, which a failed first stage may never have written. The plugin keeps
+  the locations of such inputs in the task's state if the output goes to
+  another Node. FOCA limits the states of all plugins to 64 KiB per task: a
+  task with very many long paths can exceed it, and then gets no later stage.
 - **Fail closed:** keep the step's `on_failure` at `fail` (the default):
   with `skip`, a failed step would forward logical URLs unchanged.
 - **Same identity:** a work dir written by one identity (for example a WES

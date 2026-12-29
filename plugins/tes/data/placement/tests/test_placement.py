@@ -690,6 +690,33 @@ def test_later_stage_reads_inputs_where_the_first_did(
     assert urls(outbound.payload) == ["https://cz.example.org/work/run/x"]
 
 
+@pytest.mark.parametrize("directory", [True, False])
+def test_same_node_inputs_are_not_kept(directory: bool) -> None:
+    """Inputs replaced at the Node where they are read take no state.
+
+    The index names the same Node later, and gateways refuse later stages
+    if the plugins' states are too large (64 KiB with FOCA 0.25).
+
+    Args:
+        directory: Whether one output directory covers all the inputs.
+    """
+    paths = [f"run/{index:03}{'x' * 400}" for index in range(100)]
+    outputs = ["run/"] if directory else paths
+    h = harness()
+    plugin = h.plugin.instance
+    assert isinstance(plugin, Placement)
+    ctx = make_context(store=h.store)
+    outbound = make_outbound(
+        make_task(
+            [f"s3://work/{path}" for path in paths],
+            [f"https://cz.example.org/work/{path}" for path in outputs],
+        )
+    )
+    plugin.on_forward(outbound, ctx)
+    assert len(ctx.state["written"]) == len(outputs)
+    assert "located" not in ctx.state
+
+
 def test_later_stage_uses_kept_locations() -> None:
     """Later stages use the first stage's locations, at Nodes that still exist."""
     h = harness()
