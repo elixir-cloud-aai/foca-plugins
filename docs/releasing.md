@@ -315,8 +315,9 @@ files):
    others), as the release images of the organization's other
    repositories:
     1. **Push release image** (`push`): builds the image of the commit once
-       (`linux/amd64`, with SBOM and provenance attestations, the labels of
-       its Dockerfile and the version and commit) and pushes it by digest
+       (for the image's platforms, see [Images](#images), with SBOM and
+       provenance attestations, the labels of its Dockerfile and the version
+       and commit) and pushes it by digest
        only, untagged, with the Docker Hub credentials of the `release`
        environment.
     2. **Scan release image** (`scan`): scans exactly that digest with

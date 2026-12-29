@@ -33,7 +33,8 @@ of this train. Pins:
   `experimental`: an opt-in preset wraps each executor of a task so that it
   reports what it used, with the collector image
   `foca-plugin-tes-metrics-usage-collector` 0.1.0 (`linux/amd64` and
-  `linux/arm64`); proTES reads the values from 0.11.0 on (#162, #166, #199).
+  `linux/arm64`); proTES reads the values from 0.11.0 on, if its accounting
+  is enabled (#162, #166, #199, #201).
 
 ## 0.7.0
 
