@@ -49,15 +49,15 @@ with the lowest estimated carbon emissions first), `tes.data.placement`
 (a logical work dir and location index for TES gateways),
 `generic.metrics.energy-label` and `tes.metrics.energy-label` (grade the
 requested energy and CO2e of each finished task against earlier tasks of
-the same tool, for its owner), and `tes.metrics.usage` (measures the CPU
+the same tool, for its owner), `tes.metrics.usage` (measures the CPU
 time, peak memory and block I/O of TES executors from inside their
-containers, opt-in), plus the example `generic.example.noop`, the template
-of new plugins (never published).
+containers, opt-in), and `tes.cache.tasks` (counts the tasks of an owner
+that repeat an earlier one; it reuses no results; needs FOCA 0.25 and proTES
+0.12.0, which isn't released yet), plus the example `generic.example.noop`,
+the template of new plugins (never published).
 `wes.workflow.trs` and `wes.workflow.git` (run WES workflows from a TRS
 or from Git repositories) and `wes.routing.workflow-type` (route WES runs
 by their workflow type) are not released yet; they join a later train.
-`tes.cache.tasks` (an owner-scoped job cache for TES gateways,
-experimental) is not released yet either.
 The latest release train is `foca-plugins` 0.8.0.
 <!-- --8<-- [end:status] -->
 
@@ -71,8 +71,8 @@ Install plugins into the environment of the gateway app, usually in an
 image derived from the app's image, then enable them in the app's
 configuration (FOCA's `plugins` section): installed is not enabled. Either
 a group or subgroup of a release train, as an extra of the meta
-distribution `foca-plugins` (e.g., `foca-plugins[tes]==0.8.0`), or single
-plugin distributions (`foca-plugin-<group>-<subgroup>-<name>`).
+distribution `foca-plugins` (e.g., `foca-plugins[tes-routing]==0.8.0`), or
+single plugin distributions (`foca-plugin-<group>-<subgroup>-<name>`).
 <!-- --8<-- [end:install] -->
 
 See [Installing][docs-installing] for the extras and single distributions,

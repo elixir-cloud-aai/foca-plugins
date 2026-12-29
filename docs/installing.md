@@ -12,13 +12,13 @@ dependencies (and scanner findings) out of their images.
 
     The plugins released so far, `generic.routing.random` (0.3.1),
     `tes.routing.distance` (0.3.1), `tes.data.crypt4gh` (0.2.1),
-    `tes.data.placement` (0.3.0), `generic.routing.carbon` and
+    `tes.data.placement` (0.3.1), `generic.routing.carbon` and
     `tes.routing.carbon` (0.1.1 each), and `generic.metrics.energy-label`,
-    `tes.metrics.energy-label` and `tes.metrics.usage` (0.1.0 each), are
-    experimental; the latest release train is `foca-plugins` 0.8.0, which
-    pins all nine. `wes.workflow.trs`, `wes.workflow.git`,
-    `wes.routing.workflow-type` and `tes.cache.tasks` (all experimental)
-    are not released yet.
+    `tes.metrics.energy-label`, `tes.metrics.usage` and `tes.cache.tasks`
+    (0.1.0 each), are experimental; the latest release train is
+    `foca-plugins` 0.8.0, which pins all ten. `wes.workflow.trs`,
+    `wes.workflow.git` and `wes.routing.workflow-type` (all experimental) are
+    not released yet.
     Distributions named below that don't exist yet are examples of the
     naming scheme.
 
@@ -37,20 +37,19 @@ releases.
 
 | Extra | Installs | Now |
 | --- | --- | --- |
-| `foca-plugins[<group>]` (`generic`, `tes`, `wes`) | the stable and experimental plugins of a group | `[generic]`: `generic.metrics.energy-label`, `generic.routing.carbon`, `generic.routing.random`; `[tes]`: `tes.data.crypt4gh`, `tes.data.placement`, `tes.metrics.energy-label`, `tes.metrics.usage`, `tes.routing.carbon`, `tes.routing.distance`; `[wes]`: empty |
-| `foca-plugins[<group>-<subgroup>]`, e.g., `[tes-routing]` | those of a subgroup | `[generic-metrics]`, `[generic-routing]`, `[tes-data]`, `[tes-metrics]`, `[tes-routing]` (a subgroup's extra is added with its first plugin) |
+| `foca-plugins[<group>]` (`generic`, `tes`, `wes`) | the stable and experimental plugins of a group | `[generic]`: `generic.metrics.energy-label`, `generic.routing.carbon`, `generic.routing.random`; `[tes]`: `tes.cache.tasks`, `tes.data.crypt4gh`, `tes.data.placement`, `tes.metrics.energy-label`, `tes.metrics.usage`, `tes.routing.carbon`, `tes.routing.distance`; `[wes]`: empty |
+| `foca-plugins[<group>-<subgroup>]`, e.g., `[tes-routing]` | those of a subgroup | `[generic-metrics]`, `[generic-routing]`, `[tes-cache]`, `[tes-data]`, `[tes-metrics]`, `[tes-routing]` (a subgroup's extra is added with its first plugin) |
 | `foca-plugins[all]` | all stable plugins | empty |
-| `foca-plugins[experimental]` | all experimental plugins | all nine plugins |
+| `foca-plugins[experimental]` | all experimental plugins | all ten plugins |
 
 The column "Now" shows the extras on `dev`, for the next release train;
 those of `foca-plugins` 0.8.0 are the same.
-`wes.workflow.trs`, `wes.workflow.git`, `wes.routing.workflow-type` and
-`tes.cache.tasks` (which needs FOCA 0.25) are in no extra yet, as they are not
-released yet. With its first release, each joins the extras of its group and subgroup and
-`[experimental]`: for example, `wes.workflow.trs` and
-`wes.workflow.git` join `[wes]`, `[wes-workflow]` and `[experimental]`, and
-`wes.routing.workflow-type` joins `[wes]`, `[wes-routing]` and
-`[experimental]`.
+`wes.workflow.trs`, `wes.workflow.git` and `wes.routing.workflow-type` are
+in no extra yet, as they are not released yet. With its first release, each
+joins the extras of its group and subgroup and `[experimental]`: for example,
+`wes.workflow.trs` and `wes.workflow.git` join `[wes]`, `[wes-workflow]` and
+`[experimental]`, and `wes.routing.workflow-type` joins `[wes]`,
+`[wes-routing]` and `[experimental]`.
 
 For example:
 
@@ -60,6 +59,21 @@ pip install "foca-plugins[tes-routing]==0.8.0"
 
 The example plugin `generic.example.noop` is never published, so it is in
 no extra.
+
+!!! warning "`[tes]`, `[tes-cache]` and `[experimental]` of 0.8.0 need FOCA 0.25"
+
+    They contain `tes.cache.tasks`, which needs FOCA 0.25 and proTES 0.12.0
+    (not released yet; proTES 0.11.0 has FOCA 0.24). With FOCA 0.24, use the
+    other extras, for example `foca-plugins[tes-data,tes-metrics,tes-routing]`
+    for all other TES plugins. Keep the installer from replacing FOCA: pin
+    the version that the gateway has, for example with a constraints file
+    (`pip install --constraint`), so that extras that don't fit fail to
+    install.
+
+    On top of a proTES image, add [single plugins](#single-distributions), not
+    extras: proTES pins a train of its own (0.11.0 has 0.6.0). The recipe for
+    [gateway images](gateway-images.md) keeps all packages of the image as
+    they are.
 
 ## Single distributions
 

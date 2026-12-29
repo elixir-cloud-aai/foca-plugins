@@ -22,7 +22,7 @@ any task.
 | Data transfers | none |
 | Data stored | per owner and pre-key, hashes of input bytes with task identifiers and run times; per task, the hash step's nonce; daily counters (see [Data stored](#data-stored)) |
 | FOCA | 0.25 (`>=0.25.0,<0.26`) |
-| Gateway | proTES, the first release after 0.11.0 or later (see [Gateway](#gateway)) |
+| Gateway | proTES 0.12.0 (not released yet) or later (see [Gateway](#gateway)) |
 
 The design, its limits and the tests that shaped it are in
 [`DESIGN.md`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/cache/tasks/DESIGN.md).
@@ -250,8 +250,9 @@ output makes the next step miss, where a copy would have kept the bytes.
 
 The plugin needs a gateway that calls `on_stage_finished`, runs the
 `forward` phase for later stages, and has FOCA 0.25 (which retries refused
-tasks): **proTES, the first release after 0.11.0**
-([proTES#661](https://github.com/elixir-cloud-aai/proTES/pull/661)).
+tasks): **proTES 0.12.0 or later**
+([proTES#661](https://github.com/elixir-cloud-aai/proTES/pull/661)), which
+wasn't released yet when this version of the plugin was: 0.11.0 was the latest.
 
 - proTES 0.11.0 and earlier can't run it: they need an older FOCA, which the
   plugin's requirement excludes, so installing both fails. Don't force it:
@@ -311,7 +312,7 @@ tasks): **proTES, the first release after 0.11.0**
   the task ends as `SYSTEM_ERROR` (in the second case, the rerun may still
   run, untracked). The task ends as its first stage did, with a system log
   that says so, if another plugin rejects the stage (for example, `tes.data.placement` up to 0.3.0 for owners
-  whose write budget is used up, fixed in the next version,
+  whose write budget is used up, fixed in 0.3.1,
   [#200](https://github.com/elixir-cloud-aai/foca-plugins/issues/200)), or if
   proTES has no snapshot of the `forward` phase, as another plugin's state
   holds a signed URL or the states are too large.
@@ -505,7 +506,32 @@ The image runs the step in Python's isolated mode (`python3 -I -S`), as a
 user that isn't root (any user works). Hashing uses OpenSSL's SHA-256
 through Python's `hashlib`.
 
-**Limits.** TES mounts a task's inputs, outputs and volumes into every
+### The image of the step
+
+The release workflow of the repository builds the image with each release of
+the plugin (for `linux/amd64`), scans, attests and signs it, and tags it with
+the plugin's version (there is no `latest`). Set `config.step_image` to the
+image of the installed plugin version, by the digest of its tag, which this
+prints:
+
+```bash
+docker buildx imagetools inspect --format '{{ json .Manifest }}' \
+  docker.io/elixircloud/foca-plugin-tes-cache-tasks-hashstep:<version> | jq -r .digest
+```
+
+Verify the signature and the attestation before you use it:
+
+```bash
+image=docker.io/elixircloud/foca-plugin-tes-cache-tasks-hashstep@sha256:<digest>
+cosign verify "${image}" \
+  --certificate-identity-regexp '^https://github\.com/elixir-cloud-aai/foca-plugins/\.github/workflows/release\.yml@refs/tags/foca-plugin-tes-cache-tasks-v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+gh attestation verify "oci://${image}" --repo elixir-cloud-aai/foca-plugins
+```
+
+### Limits of the step
+
+TES mounts a task's inputs, outputs and volumes into every
 executor, the hash step's too. A path at, below or above (`/`)
 `/.tes-cache`, `/usr`, `/lib`, `/lib64`, `/bin`, `/sbin` or `/etc` could
 replace the request file, the step, the interpreter or its libraries,

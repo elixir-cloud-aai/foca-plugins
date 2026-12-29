@@ -7,13 +7,20 @@ Features, Security, Fixes, Documentation, Maintenance; empty ones left
 out), each entry with its issue and pull request numbers (see "Releasing"
 in the docs).
 
-## Unreleased
+## 0.3.1
+
+Two fixes for later stages of a task (FOCA 0.25): they no longer fail if the
+owner's write budget is used up, and they read an input that the task itself
+replaces at another Node from where the first stage read it. Upgrade if a
+plugin of your gateway starts later stages, such as `tes.cache.tasks`, which
+runs a failed task once more; without one, nothing changes. No configuration
+changes.
 
 ### Fixes
 
 - Don't check the write budget for later stages of a task (FOCA 0.25), which
   record nothing in the index: an owner whose budget was used up got no
-  further stage (#200, #202).
+  further stage (#199, #200, #202).
 - Read an input that the task's own output replaces (the same logical path,
   or a directory output around it) in later stages (FOCA 0.25) where the
   first stage read it: a rerun could be sent to the output's Node, where the

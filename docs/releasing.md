@@ -202,9 +202,8 @@ as `docker.io/elixircloud/foca-plugin-tes-data-crypt4gh-decrypt`,
 published as
 `docker.io/elixircloud/foca-plugin-tes-metrics-usage-collector` for
 `linux/amd64` and `linux/arm64`, and `tes.cache.tasks` the image of its hash
-step (`plugins/tes/cache/tasks/image/Dockerfile`), which will be published
-as `docker.io/elixircloud/foca-plugin-tes-cache-tasks-hashstep` with the
-plugin's first release (not released yet).
+step (`plugins/tes/cache/tasks/image/Dockerfile`), published as
+`docker.io/elixircloud/foca-plugin-tes-cache-tasks-hashstep`.
 
 A package's image is released with the package, from its tag, and tagged
 with the package's version only, exactly as on PyPI (e.g., `1.2.0` or
@@ -248,7 +247,9 @@ Every plugin, the template `generic.example.noop` (new plugins start from
 it) and the meta distribution require the same range of FOCA minor
 versions, released or not: from the lowest that gateways still need up to
 the newest (now 0.24 and 0.25, `foca>=0.24.0,<0.26`). Only a plugin that
-needs a newer FOCA has a higher lower bound. CI tests the first releases of
+needs a newer FOCA has a higher lower bound (now `tes.cache.tasks`,
+`foca>=0.25.0,<0.26`; the extras of the meta distribution that contain it
+need that FOCA too). CI tests the first releases of
 the lowest and the newest minor version, one after the other in the same
 jobs (`ci.yml`, job `test`, entries "FOCA releases"), and FOCA's `dev`
 branch. Older FOCA versions keep the plugin releases and trains that
