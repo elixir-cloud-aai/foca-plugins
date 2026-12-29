@@ -235,9 +235,8 @@ That only holds if the gateway names the user in `Principal.acting_for`.
 proTES does after version 0.10.0
 ([proTES#605](https://github.com/elixir-cloud-aai/proTES/pull/605)).
 `acting_for` only separates entries, and never grants access. A service
-client that names no user may serve many users: the plugin skips such
-clients (`unattributed_client`), unless the operator sets
-`cache_unattributed_clients` for clients that act for one user.
+client that names no user may serve many users: the plugin always skips
+such clients (`unattributed_client`).
 
 ## Where entries live
 

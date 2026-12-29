@@ -687,16 +687,6 @@ def test_skipped(task: Any, principal: Principal, reason: str) -> None:
     assert sent.nonce is None
 
 
-def test_unattributed_clients_on_request() -> None:
-    """Operators may cache service clients that name no user."""
-    sent = submit(
-        harness(cache_unattributed_clients=True),
-        make_task(),
-        principal=make_principal(subject_type="client"),
-    )
-    assert sent.annotations["response"] == {"cache": "hashed"}
-
-
 def test_tags_read_and_removed() -> None:
     """The caller's tags under the prefix are read, then removed."""
     h = harness()

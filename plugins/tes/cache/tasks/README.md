@@ -34,9 +34,8 @@ The design, its limits and the tests that shaped it are in
 1. Takes the caller as the owner: issuer, subject type, subject and the
    user that a service client acts for. Callers without subject or
    subject type are skipped (`no_owner`). Service clients that name no
-   user they act for are skipped too (`unattributed_client`), unless
-   `cache_unattributed_clients` is on: the users behind such a client
-   would share one cache (see [Limits](#limits)).
+   user they act for are skipped too (`unattributed_client`): the users
+   behind such a client would share one cache.
 2. Reads the caller's tags `<tag_prefix>mode` and `<tag_prefix>network`
    (by default `cache.mode` and `cache.network`), then removes all of the
    caller's tags under `tag_prefix` from the task:
@@ -161,7 +160,7 @@ Codes only, in the gateway's provenance records: `cache` (`hashed`,
 | `reason` | Phase | Meaning |
 | --- | --- | --- |
 | `no_owner` | `request` | The caller has no subject or subject type |
-| `unattributed_client` | `request` | A service client that names no user it acts for, and `cache_unattributed_clients` is off |
+| `unattributed_client` | `request` | A service client that names no user it acts for |
 | `invalid_task` | `request`, `response` | The payload is no task, or a field has an unexpected shape |
 | `mode_off` | `request` | `cache.mode=off` |
 | `invalid_mode` | `request` | `cache.mode` has another value than `off` or `refresh` |
@@ -295,9 +294,7 @@ tasks): **proTES, the first release after 0.11.0**
   across users that one service client acts for. That needs the gateway
   to name the user in FOCA's `Principal.acting_for` (proTES after 0.10.0,
   [proTES#605](https://github.com/elixir-cloud-aai/proTES/pull/605)).
-  With `cache_unattributed_clients`, such a client is one owner, and
-  **all users behind it share its entries**: turn it on only for clients
-  that act for one user.
+  Tasks of a client that names no user are never cached.
 - **Logs:** the line is read only from the view `FULL`; if proTES doesn't
   get it (for example, with `post_task.max_log_size: 0`), or the TES
   service can't read the log (TESK reads logs from live pods), the task
@@ -418,7 +415,6 @@ Don't set `on_failure: skip` (see [Limits](#limits)).
 | `mutable_image_tags` | list of strings | `["latest"]` | Image tags that are not cached; has an effect only with `require_image_digest: false` |
 | `require_image_digest` | boolean | `true` | Cache only images pinned by digest; turn it off only if image tags other than `mutable_image_tags` never move |
 | `tag_prefix` | string | `cache.` | Prefix of the tags that the plugin reads (`mode`, `network`); callers' tags under it are removed from every task; empty: none are read or removed |
-| `cache_unattributed_clients` | boolean | `false` | Cache service clients that name no user they act for, as one owner per client (see [Limits](#limits)) |
 | `owner_daily_tasks` | integer | `500` | Most tasks per owner and day (UTC) that get the step (at least 1); further tasks run without it (`owner_budget`), so that one owner can't fill the store (see [Data stored](#data-stored)) |
 
 Per backend (`backends.<id>`):

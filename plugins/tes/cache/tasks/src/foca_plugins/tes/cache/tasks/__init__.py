@@ -178,8 +178,6 @@ class TasksConfig(BaseModel):
         tag_prefix: Prefix of the plugin's tags (`<prefix>mode`,
             `<prefix>network`); the caller's own tags under it are read, then
             removed from every task. Empty: no tags are read or removed.
-        cache_unattributed_clients: Whether service clients that name no
-            user they act for are cached, as one owner per client.
         owner_daily_tasks: Most tasks per owner and day (UTC) that get the
             hash step, so that one owner can't fill the plugin's store and
             switch the cache off for all.
@@ -196,7 +194,6 @@ class TasksConfig(BaseModel):
     mutable_image_tags: list[str] = ["latest"]
     require_image_digest: bool = True
     tag_prefix: str = Field(default="cache.", max_length=64)
-    cache_unattributed_clients: bool = False
     owner_daily_tasks: int = Field(default=500, ge=1)
 
     @field_validator("step_image")
@@ -322,11 +319,7 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         """
         if _owner(principal) is None:
             return "no_owner"
-        if (
-            principal.subject_type == "client"
-            and not principal.acting_for
-            and not self.settings.cache_unattributed_clients
-        ):
+        if principal.subject_type == "client" and not principal.acting_for:
             return "unattributed_client"
         if not isinstance(task, dict):
             return "invalid_task"

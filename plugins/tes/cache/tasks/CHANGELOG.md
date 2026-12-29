@@ -18,9 +18,10 @@ docs).
   rewrites tasks into copy tasks, routes or reads the gateway's tasks. The
   settings `gateway_url`, `copy_image`, `copy_command`, `copy_resources`,
   `max_outputs`, `max_inputs`, `immutable_urls`, `probe_etags`,
-  `lineage_locations` and `max_lineage_checks` and the parameter `reuse`
-  are gone; `step_image` is required, and `backends` lists the backends
-  whose tasks get the step. Configurations of the earlier, unreleased
+  `lineage_locations`, `max_lineage_checks` and
+  `cache_unattributed_clients` and the parameter `reuse` are gone;
+  `step_image` is required, and `backends` lists the backends whose tasks
+  get the step. Configurations of the earlier, unreleased
   version are refused (#139, #144).
 - Require FOCA 0.25 (`foca>=0.25.0,<0.26`) and the first proTES release
   after 0.11.0, which runs the `forward` phase for later stages of tasks and
