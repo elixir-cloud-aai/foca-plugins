@@ -402,14 +402,6 @@ for its name). Then:
   found by later tasks through the index, not by the engine's direct
   reads.
 
-**With the job cache:** while `owner_qualified_urls` is on, the
-`lineage_locations` of
-[`tes.cache.tasks`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/cache/tasks/README.md#lineage-locations)
-must not cover, or lie below, a Node's prefix or the logical prefix. The cache
-sees the client's URLs, and takes the two URLs of one object, with and without
-the directory, for two objects: it may return overwritten data as the result of
-an earlier task.
-
 ## Upgrading
 
 ### From 0.1.0

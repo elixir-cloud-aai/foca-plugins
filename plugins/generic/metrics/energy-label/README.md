@@ -307,14 +307,6 @@ and the grades don't know the inputs. Engines that run all steps in one
 image (for example, Snakemake through a WES that uses one image for all
 tasks) put all their tasks into one class.
 
-**Copies of the job cache:** on a hit,
-[`tes.cache.tasks`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/cache/tasks/README.md)
-replaces a task by a small copy task that keeps its tool tags. If its
-`copy_image` is in a trusted namespace (`custom.accounting.reports.images` of
-proTES), copies count as runs of the tool: they get its labels, and as peers
-they make real runs look worse. Use a `copy_image` outside the trusted
-namespaces: copies then get no label and are no peers.
-
 ## Configuration
 
 ```yaml

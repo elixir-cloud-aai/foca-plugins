@@ -6,6 +6,13 @@ sections of the release notes (Breaking changes, Features, Security, Fixes,
 Documentation, Maintenance; empty ones left out), each entry with its issue
 and pull request numbers (see "Releasing" in the docs).
 
+## Unreleased
+
+### Documentation
+
+- Remove the limit about copy tasks of the job cache `tes.cache.tasks` from
+  the README: the cache no longer makes any (#139, #144).
+
 ## 0.1.0
 
 The first release of the plugin (experimental): it grades the energy that

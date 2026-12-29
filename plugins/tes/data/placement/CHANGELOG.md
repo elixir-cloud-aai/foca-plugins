@@ -15,6 +15,11 @@ in the docs).
   record nothing in the index: an owner whose budget was used up got no
   further stage (#200, #202).
 
+### Documentation
+
+- Remove the limit with the job cache `tes.cache.tasks` from the README: the
+  cache no longer compares URLs (#139, #144).
+
 ## 0.3.0
 
 Work dirs for engines, and support for FOCA 0.25: with the new setting

@@ -14,12 +14,18 @@ import json
 import time
 from typing import Any
 
-from foca.plugins import Context, Principal, Rejected, Store
+from foca.plugins import (
+    Context,
+    ForwardSnapshot,
+    Principal,
+    Rejected,
+    StageInfo,
+    Store,
+)
 from foca.plugins.base import EmptyModel
 from foca.plugins.config import PluginsConfig
 from foca.plugins.engine import PluginHost
 from foca.plugins.testing import (
-    FakeHttp,
     make_backend,
     make_inbound,
     make_principal,
@@ -30,6 +36,7 @@ import pytest
 from foca_plugins.tes.data.crypt4gh import Crypt4gh, Crypt4ghConfig
 from foca_plugins.tes.metrics.usage import Usage, UsageConfig
 from tests.protes.event import TaskFinished
+from tests.protes.stage import FIRST, NextStage, StageFinished, parse_answer
 
 DIGEST = "@sha256:" + "a" * 64
 CRYPT4GH = Crypt4gh("tes.data.crypt4gh", Crypt4ghConfig(image="decrypt" + DIGEST))
@@ -112,7 +119,6 @@ def test_crypt4gh_and_usage_do_not_chain_across_gateways() -> None:
     assert info.value.status == 422
 
 
-GATEWAY = "https://gw.example.org/ga4gh/tes/v1"
 ALICE = make_principal("alice", token="token-a")  # noqa: S106 (made up)
 OWN_DIR = hashlib.sha256(
     json.dumps(
@@ -124,161 +130,127 @@ OWN_DIR = hashlib.sha256(
 """Alice's owner directory (README of `tes.data.placement`)."""
 
 BWA = "quay.io/biocontainers/bwa" + DIGEST
-COPY_IMAGE = "docker.io/library/busybox" + DIGEST
-
-
-class Gateway:
-    """Gateway with `tes.cache.tasks`, and others, in one pipeline.
-
-    Attributes:
-        http: Fake HTTP client, which serves the earlier tasks.
-        host: Plugin host.
-    """
-
-    def __init__(
-        self, location: str, placement: Mapping[str, Any] | None = None
-    ) -> None:
-        """Load the plugins through their entry points.
-
-        Args:
-            location: `lineage_locations` of the cache.
-            placement: Settings of `tes.data.placement`; without, it's off.
-        """
-        config: dict[str, Any] = {
-            "tes.cache.tasks": {
-                "gateway_url": GATEWAY,
-                "copy_image": COPY_IMAGE,
-                "immutable_urls": [r"https://data\.example\.org/.*"],
-                "lineage_locations": [location],
-            }
-        }
-        if placement is not None:
-            config["tes.data.placement"] = placement
-        self.http = FakeHttp()
-        self.host = PluginHost(
-            PluginsConfig.model_validate(
-                {
-                    "available": {
-                        name: {"config": conf} for name, conf in config.items()
-                    },
-                    "pipeline": [
-                        {"id": f"step-{index}", "plugin": name}
-                        for index, name in enumerate(config)
-                    ],
-                }
-            ),
-            api="tes",
-            http_client=self.http.client,
-        )
-
-    def submit(
-        self, task_id: str, output: str, command: str = "align"
-    ) -> tuple[dict[str, Any], dict[str, Any]]:
-        """Submit a task of alice, which its backend completes.
-
-        Args:
-            task_id: Identifier that the gateway gives the task.
-            output: Output URL.
-            command: Command.
-
-        Returns:
-            The task as forwarded to the backend, and the cache's annotations
-            of the `request` phase.
-        """
-        payload = {
-            "executors": [{"image": BWA, "command": [command]}],
-            "inputs": [{"url": "https://data.example.org/a", "path": "/in/a"}],
-            "outputs": [{"url": output, "path": "/out/b"}],
-            "tags": {"biotools_id": "bwa"},
-        }
-        self.http.add(
-            "GET",
-            f"{GATEWAY}/tasks/{task_id}?view=BASIC",
-            json={**payload, "id": task_id, "state": "COMPLETE"},
-        )
-        run = self.host.start(
-            make_inbound(copy.deepcopy(payload)), ALICE, request_id=task_id
-        )
-        run.request()
-        for attempt in run.attempts([make_backend("a")]):
-            forwarded = copy.deepcopy(attempt.outbound.payload)
-            attempt.succeeded(
-                make_response(client_payload={"id": task_id}), remote_id=task_id
-            )
-            break
-        return forwarded, dict(run.executions[0].annotations)
-
-
-PLACEMENT = {
-    "prefix": "s3://work/",
-    "nodes": {"node": {"prefix": "s3://node/"}},
-    "owner_qualified_urls": True,
+STEP_IMAGE = "docker.io/elixircloud/hashstep" + DIGEST
+CACHED: dict[str, Any] = {
+    "executors": [{"image": BWA, "command": ["align"]}],
+    "inputs": [{"url": "s3://node/r/a", "path": "/in/a"}],
+    "outputs": [{"url": "s3://node/r/b", "path": "/out/b"}],
+    "resources": {"ram_gb": 1},
 }
+PLACED_URLS = [f"s3://node/{OWN_DIR}/r/a", f"s3://node/{OWN_DIR}/r/b"]
+"""URLs of `CACHED` as `tes.data.placement` changes them."""
 
 
-@pytest.fixture
-def gateways() -> Iterator[list[Gateway]]:
-    """Collect gateways, to close them after the test.
+@pytest.fixture(params=["cache first", "placement first"])
+def cached(request: pytest.FixtureRequest) -> Iterator[PluginHost]:
+    """Load `tes.cache.tasks` and `tes.data.placement`, in both orders.
+
+    Args:
+        request: Fixture request, with the order.
 
     Yields:
-        List to add gateways to.
+        Plugin host whose pipeline runs both.
     """
-    created: list[Gateway] = []
-    yield created
-    for item in created:
-        item.host.close()
+    config: dict[str, Any] = {
+        "tes.cache.tasks": {"step_image": STEP_IMAGE, "backends": {"a": {}}},
+        "tes.data.placement": {
+            "prefix": "s3://work/",
+            "nodes": {"node": {"prefix": "s3://node/"}},
+        },
+    }
+    order = list(config) if request.param == "cache first" else list(config)[::-1]
+    host = PluginHost(
+        PluginsConfig.model_validate(
+            {
+                "available": {name: {"config": conf} for name, conf in config.items()},
+                "pipeline": [
+                    {"id": name.split(".")[1], "plugin": name} for name in order
+                ],
+            }
+        ),
+        api="tes",
+    )
+    yield host
+    host.close()
 
 
-def test_cache_misses_overwrites_by_owner_qualified_urls(
-    gateways: list[Gateway],
-) -> None:
-    """A known limit: the cache takes two URLs of one object for two objects.
-
-    So `lineage_locations` must not cover a Node's prefix while
-    `owner_qualified_urls` is on (see the READMEs of both plugins).
+def urls(payload: Mapping[str, Any]) -> list[str]:
+    """Get the URLs of a task's files with an address.
 
     Args:
-        gateways: Gateways to close.
+        payload: Task.
+
+    Returns:
+        URLs of its inputs, then its outputs.
     """
-    gateways.append(gateway_ := Gateway("s3://node", PLACEMENT))
-    first, _ = gateway_.submit("t1", "s3://node/r/b")
-    second, _ = gateway_.submit("t2", f"s3://node/{OWN_DIR}/r/b", "other")
-    # one object: the second task overwrites the first one's output
-    assert first["outputs"] == second["outputs"]
-    assert first["outputs"][0]["url"] == f"s3://node/{OWN_DIR}/r/b"
-    _, annotations = gateway_.submit("t3", "s3://node/new/b")
-    assert annotations["cache"] == "hit"
+    files = [*payload["inputs"], *payload["outputs"]]
+    return [item["url"] for item in files if "url" in item]
 
 
-def test_cache_sees_overwrites_by_the_same_url(gateways: list[Gateway]) -> None:
-    """Overwrites of a Node's object by the same URL are seen.
+def test_refused_hash_step_keeps_placement(cached: PluginHost) -> None:
+    """A task refused with the hash step is sent without it, but placed.
 
     Args:
-        gateways: Gateways to close.
+        cached: Plugin host with the cache and the data placement.
     """
-    gateways.append(gateway_ := Gateway("s3://node", PLACEMENT))
-    gateway_.submit("t1", "s3://node/r/b")
-    gateway_.submit("t2", "s3://node/r/b", "other")
-    _, annotations = gateway_.submit("t3", "s3://node/new/b")
-    assert annotations["cache"] == "miss"
-    assert annotations["reason"] == "stale_outputs"
+    run = cached.start(make_inbound(copy.deepcopy(CACHED)), ALICE, request_id="t1")
+    run.task_id = "t1"
+    run.request()
+    sent = []
+    for attempt in run.attempts([make_backend("a")]):
+        sent.append(copy.deepcopy(attempt.outbound.payload))
+        if attempt.retry_of is None:
+            attempt.failed("http_413")
+        else:
+            attempt.succeeded(make_response(), remote_id="remote-1")
+    images = [[item["image"] for item in task["executors"]] for task in sent]
+    assert images == [[STEP_IMAGE, BWA], [BWA]]
+    assert [urls(task) for task in sent] == [PLACED_URLS, PLACED_URLS]
 
 
-def test_cache_reuses_only_outside_the_nodes(gateways: list[Gateway]) -> None:
-    """With locations outside the Nodes, as documented, only those are reused.
+def test_rerun_without_hash_step_keeps_placement(cached: PluginHost) -> None:
+    """The rerun of the safety rule is placed as the first stage was.
+
+    With proTES' own event and check of the answer, and FOCA's `forward` phase
+    of later stages, from a stored snapshot, as proTES runs it.
 
     Args:
-        gateways: Gateways to close.
+        cached: Plugin host with the cache and the data placement.
     """
-    gateways.append(gateway_ := Gateway("s3://results", PLACEMENT))
-    gateway_.submit("t1", "s3://node/r/b")
-    _, annotations = gateway_.submit("t2", "s3://results/r/b")
-    assert annotations["cache"] == "miss"
-    assert annotations["reason"] == "unverifiable"
-    forwarded, annotations = gateway_.submit("t3", "s3://node/new/b")
-    assert annotations["cache"] == "hit"
-    assert forwarded["inputs"][0]["url"] == "s3://results/r/b"
-    assert forwarded["outputs"][0]["url"] == f"s3://node/{OWN_DIR}/new/b"
+    backend = make_backend("a")
+    run = cached.start(make_inbound(copy.deepcopy(CACHED)), ALICE, request_id="t1")
+    run.task_id = "t1"
+    run.request()
+    for attempt in run.attempts([backend]):
+        first = copy.deepcopy(attempt.outbound.payload)
+        attempt.succeeded(make_response(), remote_id="remote-1")
+    assert [item["image"] for item in first["executors"]] == [STEP_IMAGE, BWA]
+    snapshot = run.forward_snapshot().model_dump_json()
+    remote = {"state": "SYSTEM_ERROR", "executors": first["executors"], "logs": []}
+    event = StageFinished(
+        task_id="t1",
+        user_id="alice",
+        acting_for=None,
+        backend=backend.url,
+        stage=FIRST,
+        number=0,
+        task=CACHED,
+        remote=remote,
+        full=True,
+        plugins=("tes.cache.tasks", "tes.data.placement"),
+    )
+    cache: Any = cached.plugins["tes.cache.tasks"].instance
+    answer = cache.on_stage_finished(event, cached.store("tes.cache.tasks"))
+    stage = parse_answer(answer, event.remote)
+    assert stage == NextStage(name="normal", task=CACHED)
+    outbound = cached.forward_stage(
+        ForwardSnapshot.model_validate_json(snapshot),
+        backend,
+        stage.task,
+        StageInfo(name=stage.name, number=1),
+    )
+    assert [item["image"] for item in outbound.payload["executors"]] == [BWA]
+    assert urls(outbound.payload) == PLACED_URLS
 
 
 def finished(
@@ -286,7 +258,6 @@ def finished(
     user_id: str,
     task: Mapping[str, Any],
     energy_kwh: float,
-    trusted: tuple[str, ...] = ("quay.io/biocontainers/", "docker.io/library/"),
 ) -> TaskFinished:
     """Build proTES' event of a completed task, with its own class.
 
@@ -295,7 +266,6 @@ def finished(
         user_id: Owner.
         task: Task as forwarded.
         energy_kwh: Energy of the footprint.
-        trusted: Trusted namespaces (`custom.accounting.reports.images`).
 
     Returns:
         Event, with the tool as proTES derives it from tags and image.
@@ -321,14 +291,14 @@ def finished(
         end_time=datetime(2026, 12, 1, 13, tzinfo=UTC),
         run_seconds=3600.0,
         resources={"cpu_cores": 4, "ram_gb": 8.0},
-        plugins=["tes.cache.tasks"],
+        plugins=[],
         footprint={
             "estimate": "allocation-based",
             "parameters": {"pue": 1.0},
             "energy_kwh": energy_kwh,
             "g_co2e": energy_kwh * 100,
         },
-        tool=tool if repository.startswith(trusted) else None,
+        tool=tool,
     )
 
 
@@ -369,39 +339,3 @@ def test_energy_labels_take_protes_events(plugin_id: str) -> None:
     assert note["class"] == "https://bio.tools/bwa"
     assert note["requested_energy"]["grade"] == note["co2e"]["grade"] == "A"
     assert note["requested_energy"]["peers"] == 5
-
-
-@pytest.mark.parametrize("plugin_id", LABELS)
-def test_energy_labels_count_copy_tasks_of_the_cache(
-    plugin_id: str, gateways: list[Gateway]
-) -> None:
-    """A known limit: copies keep the tool tags and count as runs of the tool.
-
-    Unless `copy_image` is outside the trusted namespaces: then proTES'
-    events have no tool, and copies are neither graded nor peers.
-
-    Args:
-        plugin_id: Energy label plugin.
-        gateways: Gateways to close.
-    """
-    gateways.append(gateway_ := Gateway("s3://results"))
-    real, _ = gateway_.submit("t1", "s3://results/1/b")
-    copied, annotations = gateway_.submit("t2", "s3://results/2/b")
-    assert annotations["cache"] == "hit"
-    assert copied["executors"][0]["image"] == COPY_IMAGE
-    assert copied["tags"]["biotools_id"] == real["tags"]["biotools_id"]
-
-    plugin, store = label(plugin_id)
-    for index in range(5):
-        event = finished(f"c{index}", f"user{index}", copied, 0.001)
-        plugin.on_task_finished(event, store)
-    note = plugin.on_task_finished(finished("t", "alice", real, 1.0), store)
-    assert note["requested_energy"]["grade"] == "G"
-
-    plugin, store = label(plugin_id)
-    trusted = ("quay.io/biocontainers/",)
-    for index in range(5):
-        event = finished(f"c{index}", f"user{index}", copied, 0.001, trusted)
-        assert plugin.on_task_finished(event, store) is None
-    event = finished("t", "alice", real, 1.0, trusted)
-    assert plugin.on_task_finished(event, store) is None

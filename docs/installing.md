@@ -45,8 +45,8 @@ releases.
 The column "Now" shows the extras on `dev`, for the next release train;
 those of `foca-plugins` 0.8.0 are the same.
 `wes.workflow.trs`, `wes.workflow.git`, `wes.routing.workflow-type` and
-`tes.cache.tasks` are in no extra yet, as they are not released yet. With
-its first release, each joins the extras of its group and subgroup and
+`tes.cache.tasks` (which needs FOCA 0.25) are in no extra yet, as they are not
+released yet. With its first release, each joins the extras of its group and subgroup and
 `[experimental]`: for example, `wes.workflow.trs` and
 `wes.workflow.git` join `[wes]`, `[wes-workflow]` and `[experimental]`, and
 `wes.routing.workflow-type` joins `[wes]`, `[wes-routing]` and

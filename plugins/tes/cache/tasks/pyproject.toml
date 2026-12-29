@@ -13,7 +13,7 @@ name = "foca-plugin-tes-cache-tasks"
 # SemVer, bumped in the release pull request (tag
 # `foca-plugin-tes-cache-tasks-v<version>`; see "Releasing" in the docs)
 version = "0.1.0"
-description = "FOCA gateway plugin that reuses the outputs of an owner's identical earlier TES tasks"
+description = "FOCA gateway plugin that counts an owner's TES tasks that repeat earlier ones, by a hash of their inputs"
 readme = "README.md"
 # FOCA's `requires-python` (plugins run in the environments of FOCA apps)
 requires-python = ">=3.11"
@@ -37,9 +37,12 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    # The FOCA minors that CI tests (`foca.plugins`, API version 1), the same
-    # for all plugins; see "New FOCA versions" in the docs ("Releasing")
-    "foca>=0.24.0,<0.26",
+    # The FOCA minors that CI tests (`foca.plugins`, API version 1); see "New
+    # FOCA versions" in the docs ("Releasing"). FOCA 0.25 added the retry of
+    # refused tasks and the `forward` phase of later stages, which the plugin
+    # needs so as never to cost a task; so it can't be installed with proTES
+    # 0.11.0, which has neither
+    "foca>=0.25.0,<0.26",
     "pydantic>=2.7,<3",
 ]
 
