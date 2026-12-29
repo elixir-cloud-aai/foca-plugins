@@ -6,7 +6,19 @@ sections of the release notes (Breaking changes, Features, Security, Fixes,
 Documentation, Maintenance; empty ones left out), each entry with its issue
 and pull request numbers (see "Releasing" in the docs).
 
-## Unreleased
+## 0.1.0
+
+The first release of the plugin (experimental): it measures what TES tasks
+use, not only what they request, from inside the task, on any TES backend
+that runs an executor's `command` as its argv, without changes to TES or the
+backends. It changes the tasks (an extra volume, a wrapper around each
+executor's command, and a setup and a summary executor), so offer it only as
+a named preset that clients choose. The values are reported by the task, not
+verified. proTES reads them from 0.11.0 on
+([proTES#636](https://github.com/elixir-cloud-aai/proTES/pull/636)); the
+image of 0.11.0 doesn't contain the plugin, so install it in a derived
+image. Set `image` to the collector image of the same version by digest
+(README, "The collector image").
 
 ### Features
 
@@ -21,6 +33,8 @@ and pull request numbers (see "Releasing" in the docs).
 
 - Link the changelog by absolute URL in the README, so that the link works on
   PyPI (#193, #195).
+- Say in the README how to look up and verify the collector image, and which
+  proTES version reads the measured values (#199).
 
 ### Maintenance
 

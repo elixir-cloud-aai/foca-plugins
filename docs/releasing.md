@@ -196,16 +196,17 @@ the pending publisher of `foca-plugins`.
 
 Some packages have an image: `tes.data.crypt4gh` has the decryption image
 of its executor (`plugins/tes/data/crypt4gh/image/Dockerfile`), published
-as `docker.io/elixircloud/foca-plugin-tes-data-crypt4gh-decrypt`, and
-`tes.cache.tasks` the image of its hash step
-(`plugins/tes/cache/tasks/image/Dockerfile`), which will be published as
-`docker.io/elixircloud/foca-plugin-tes-cache-tasks-hashstep` with the
-plugin's first release (not released yet), and `tes.metrics.usage` the
-image of its collector (`plugins/tes/metrics/usage/image/Dockerfile`, a
-static Go binary), which will be published as
-`docker.io/elixircloud/foca-plugin-tes-metrics-usage-collector` with the
-plugin's first release, for `linux/amd64` and `linux/arm64`. A
-package's image is released with the package, from its tag, and tagged
+as `docker.io/elixircloud/foca-plugin-tes-data-crypt4gh-decrypt`,
+`tes.metrics.usage` the image of its collector
+(`plugins/tes/metrics/usage/image/Dockerfile`, a static Go binary),
+published as
+`docker.io/elixircloud/foca-plugin-tes-metrics-usage-collector` for
+`linux/amd64` and `linux/arm64`, and `tes.cache.tasks` the image of its hash
+step (`plugins/tes/cache/tasks/image/Dockerfile`), which will be published
+as `docker.io/elixircloud/foca-plugin-tes-cache-tasks-hashstep` with the
+plugin's first release (not released yet).
+
+A package's image is released with the package, from its tag, and tagged
 with the package's version only, exactly as on PyPI (e.g., `1.2.0` or
 `1.2.0rc1`; there is no `latest`, as the plugin's settings name the image
 of the installed version, best by digest). The image is built from

@@ -1520,7 +1520,7 @@ requires-dist = [
 
 [[package]]
 name = "foca-plugins"
-version = "0.7.0"
+version = "0.8.0"
 source = { editable = "meta" }
 dependencies = [
     { name = "foca" },
@@ -1534,6 +1534,7 @@ experimental = [
     { name = "foca-plugin-tes-data-crypt4gh" },
     { name = "foca-plugin-tes-data-placement" },
     { name = "foca-plugin-tes-metrics-energy-label" },
+    { name = "foca-plugin-tes-metrics-usage" },
     { name = "foca-plugin-tes-routing-carbon" },
     { name = "foca-plugin-tes-routing-distance" },
 ]
@@ -1553,6 +1554,7 @@ tes = [
     { name = "foca-plugin-tes-data-crypt4gh" },
     { name = "foca-plugin-tes-data-placement" },
     { name = "foca-plugin-tes-metrics-energy-label" },
+    { name = "foca-plugin-tes-metrics-usage" },
     { name = "foca-plugin-tes-routing-carbon" },
     { name = "foca-plugin-tes-routing-distance" },
 ]
@@ -1562,6 +1564,7 @@ tes-data = [
 ]
 tes-metrics = [
     { name = "foca-plugin-tes-metrics-energy-label" },
+    { name = "foca-plugin-tes-metrics-usage" },
 ]
 tes-routing = [
     { name = "foca-plugin-tes-routing-carbon" },
@@ -1589,6 +1592,9 @@ requires-dist = [
     { name = "foca-plugin-tes-metrics-energy-label", marker = "extra == 'experimental'", editable = "plugins/tes/metrics/energy-label" },
     { name = "foca-plugin-tes-metrics-energy-label", marker = "extra == 'tes'", editable = "plugins/tes/metrics/energy-label" },
     { name = "foca-plugin-tes-metrics-energy-label", marker = "extra == 'tes-metrics'", editable = "plugins/tes/metrics/energy-label" },
+    { name = "foca-plugin-tes-metrics-usage", marker = "extra == 'experimental'", editable = "plugins/tes/metrics/usage" },
+    { name = "foca-plugin-tes-metrics-usage", marker = "extra == 'tes'", editable = "plugins/tes/metrics/usage" },
+    { name = "foca-plugin-tes-metrics-usage", marker = "extra == 'tes-metrics'", editable = "plugins/tes/metrics/usage" },
     { name = "foca-plugin-tes-routing-carbon", marker = "extra == 'experimental'", editable = "plugins/tes/routing/carbon" },
     { name = "foca-plugin-tes-routing-carbon", marker = "extra == 'tes'", editable = "plugins/tes/routing/carbon" },
     { name = "foca-plugin-tes-routing-carbon", marker = "extra == 'tes-routing'", editable = "plugins/tes/routing/carbon" },
