@@ -7,6 +7,14 @@ Features, Security, Fixes, Documentation, Maintenance; empty ones left
 out), each entry with its issue and pull request numbers (see "Releasing"
 in the docs).
 
+## Unreleased
+
+### Fixes
+
+- Don't check the write budget for later stages of a task (FOCA 0.25), which
+  record nothing in the index: an owner whose budget was used up got no
+  further stage (#200).
+
 ## 0.3.0
 
 Work dirs for engines, and support for FOCA 0.25: with the new setting

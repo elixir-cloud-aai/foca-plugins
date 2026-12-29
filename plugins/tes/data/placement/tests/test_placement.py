@@ -19,6 +19,7 @@ from foca.plugins import (
     Principal,
     Rejected,
     StoreError,
+    model,
 )
 from foca.plugins.base import check_plugin_class
 from foca.plugins.config import PluginsConfig
@@ -609,6 +610,35 @@ def test_write_budget_is_enforced() -> None:
         )
     assert info.value.code == 422
     submit(h, fi(), make_task(outputs=["s3://fi-work/c"]), BOB)  # own budget
+
+
+@pytest.mark.skipif(
+    not hasattr(PluginHarness, "run_forward_stage"),
+    reason="FOCA 0.24 has no later stages",
+)
+def test_write_budget_is_not_checked_for_later_stages() -> None:
+    """A later stage runs with a used-up budget, and records nothing (#200)."""
+    h = harness(max_writes_per_owner=1)
+    outbound = h.run_forward_stage(
+        model.StageInfo(name="normal", number=1),
+        make_task(["s3://work/a"], ["s3://fi-work/a", "s3://fi-work/b"]),
+        fi(),
+        make_inbound(make_task(outputs=["s3://fi-work/a"])),  # uses up the budget
+        ALICE,
+    )
+    assert urls(outbound.payload) == ["s3://fi-work/a"]
+    assert urls(outbound.payload, "outputs") == ["s3://fi-work/a", "s3://fi-work/b"]
+    store = h.host.store(PLUGIN_ID)
+    key = store.key_for("writes", "https://issuer.example.org", "user", "alice", "")
+    assert store.get(key) == 1
+    # the output of the later stage only isn't in the index (default Node)
+    assert urls(forward(h, fi(), make_task(["s3://work/b"]))) == [
+        "https://cz.example.org/work/b"
+    ]
+    # the first stage of a new task is still refused
+    with pytest.raises(PipelineRejected, match="budget") as info:
+        h.run_forward(fi(), make_inbound(make_task(outputs=["s3://fi-work/c"])), ALICE)
+    assert info.value.code == 422
 
 
 def test_write_budget_is_taken_once_per_request(host: PluginHost) -> None:
