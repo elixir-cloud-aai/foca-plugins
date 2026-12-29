@@ -13,7 +13,7 @@ in the docs).
 
 - Don't check the write budget for later stages of a task (FOCA 0.25), which
   record nothing in the index: an owner whose budget was used up got no
-  further stage (#200).
+  further stage (#200, #202).
 
 ## 0.3.0
 
