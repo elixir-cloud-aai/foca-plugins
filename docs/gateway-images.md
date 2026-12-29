@@ -30,9 +30,10 @@ scanner findings to all deployments. Add every other plugin yourself, as
 described below, even if it is part of a [release
 train](installing.md#release-trains-the-meta-distribution).
 
-For example, the image of proTES 0.10.0 has `generic.routing.random`, which
-its default pipeline uses, and `tes.routing.distance`, which you must enable;
-it doesn't have `tes.data.crypt4gh`. [Step 1](#1-pin-the-base-image) shows
+For example, the image of proTES 0.11.0 has `generic.routing.random`, which
+its default pipeline uses, and `tes.routing.distance`, `generic.routing.carbon`,
+`tes.routing.carbon` and `tes.data.placement`, which you must enable; it
+doesn't have `tes.data.crypt4gh`. [Step 1](#1-pin-the-base-image) shows
 how to list the plugins of an image.
 
 ## Before you start
@@ -42,14 +43,14 @@ You need Docker with Buildx, the [GitHub CLI](https://cli.github.com/)
 [Trivy](https://trivy.dev/), Git, jq, and a registry that you can push to.
 
 The recipe uses the files of proTES' [example for plugin
-images](https://github.com/elixir-cloud-aai/proTES/tree/v0.10.0/examples/plugin-image):
+images](https://github.com/elixir-cloud-aai/proTES/tree/v0.11.0/examples/plugin-image):
 a `Dockerfile` and the scripts `resolve.sh` and `download.sh`. Copy them, from
 the release that you build on, into a directory of your own, and keep that
 directory in version control:
 
 ```bash
-git clone --depth 1 --branch v0.10.0 https://github.com/elixir-cloud-aai/proTES.git
-git -C proTES rev-parse HEAD  # must print ac2a5a106fbb713e007332faecd9339aa0a6fb4e
+git clone --depth 1 --branch v0.11.0 https://github.com/elixir-cloud-aai/proTES.git
+git -C proTES rev-parse HEAD  # must print 016d89db246b67f2830951cc9b8d18cd434e5eb9
 cp -r proTES/examples/plugin-image gateway-image
 cd gateway-image
 ```
@@ -63,7 +64,7 @@ these variables; replace the registry with yours:
 
 ```bash
 export IMAGE=registry.example.org/protes-plugins  # your image, without a tag
-export VERSION=0.10.0-1  # its version: that of the base image, and a build number
+export VERSION=0.11.0-1  # its version: that of the base image, and a build number
 ```
 
 ??? note "Other gateway apps"
@@ -79,9 +80,9 @@ export VERSION=0.10.0-1  # its version: that of the base image, and a build numb
 Look up the digest of the release image, and put it into the reference:
 
 ```bash
-docker buildx imagetools inspect docker.io/elixircloud/protes:0.10.0 \
+docker buildx imagetools inspect docker.io/elixircloud/protes:0.11.0 \
   --format '{{ json .Manifest }}' | jq -r .digest
-export BASE_IMAGE=docker.io/elixircloud/protes:0.10.0@sha256:<digest>
+export BASE_IMAGE=docker.io/elixircloud/protes:0.11.0@sha256:<digest>
 ```
 
 Check that the app's release workflow built and signed it:
@@ -89,7 +90,7 @@ Check that the app's release workflow built and signed it:
 ```bash
 cosign verify "$BASE_IMAGE" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity https://github.com/elixir-cloud-aai/protes/.github/workflows/release.yml@refs/tags/v0.10.0
+  --certificate-identity https://github.com/elixir-cloud-aai/protes/.github/workflows/release.yml@refs/tags/v0.11.0
 ```
 
 Only then run it, for example, to list its plugins (FOCA's own, `foca.*`, are
@@ -107,7 +108,7 @@ for plugin in entry_points(group="foca.plugins"):
 List the plugins that you want in `plugins.in`, for example:
 
 ```text
-foca-plugin-tes-data-crypt4gh==0.1.1
+foca-plugin-tes-data-crypt4gh==0.2.1
 ```
 
 Then resolve them against the base image:
@@ -123,8 +124,8 @@ image adds. Commit `plugins.in` and `plugins.txt`.
 The packages of the base image are never changed. If a plugin needs another
 version of one of them, `resolve.sh` fails. Usually this is FOCA, as each
 plugin release supports certain FOCA minor versions only: for example,
-`foca-plugin-tes-data-crypt4gh` 0.2.0 needs FOCA 0.24, but the image of
-proTES 0.10.0 has FOCA 0.23. Choose an older release of the plugin, or a newer one
+`foca-plugin-tes-cache-tasks` 0.1.0 needs FOCA 0.25, but the image of
+proTES 0.11.0 has FOCA 0.24. Choose an older release of the plugin, or a newer one
 of the app. To find the newest release that fits, leave out the version in
 `plugins.in`, then pin the version that `resolve.sh` found.
 
@@ -139,10 +140,10 @@ resolved, not that these came from the plugin's project. So check the build
 provenance of each wheel, for example, of a plugin of this repository:
 
 ```bash
-gh attestation verify wheels/foca_plugin_tes_data_crypt4gh-0.1.1-py3-none-any.whl \
+gh attestation verify wheels/foca_plugin_tes_data_crypt4gh-0.2.1-py3-none-any.whl \
   --repo elixir-cloud-aai/foca-plugins \
   --signer-workflow elixir-cloud-aai/foca-plugins/.github/workflows/release.yml \
-  --source-ref refs/tags/foca-plugin-tes-data-crypt4gh-v0.1.1
+  --source-ref refs/tags/foca-plugin-tes-data-crypt4gh-v0.2.1
 ```
 
 Check wheels of other projects as these document.
@@ -305,10 +306,10 @@ roll back to, with their signatures, in the registry.
 
 ## What is tested
 
-We ran steps 1 to 7 on 2026-12-26, on `linux/amd64`, with
-proTES 0.10.0 and `foca-plugin-tes-data-crypt4gh` 0.1.1, against a local
-registry, signing with a key pair. The scan found two vulnerabilities, both
-in the base image. The gateway started with the plugin enabled, and the
+We ran steps 1 to 7 on 2026-12-29, on `linux/amd64`, with
+proTES 0.11.0 and `foca-plugin-tes-data-crypt4gh` 0.2.1, against a local
+registry, signing with a key pair. The scan found no vulnerabilities in the
+image or its base image. The gateway started with the plugin enabled, and the
 release image without the plugin refused to start. proTES' CI also tests the
 `Dockerfile` and the scripts, with a test plugin.
 
