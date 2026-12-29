@@ -618,9 +618,11 @@ def test_write_budget_is_enforced() -> None:
 )
 def test_write_budget_is_not_checked_for_later_stages() -> None:
     """A later stage runs with a used-up budget, and records nothing (#200)."""
-    h = harness(max_writes_per_owner=1)
+    # untyped, as FOCA 0.24 has neither `run_forward_stage` nor `StageInfo`
+    h: Any = harness(max_writes_per_owner=1)
+    foca_model: Any = model
     outbound = h.run_forward_stage(
-        model.StageInfo(name="normal", number=1),
+        foca_model.StageInfo(name="normal", number=1),
         make_task(["s3://work/a"], ["s3://fi-work/a", "s3://fi-work/b"]),
         fi(),
         make_inbound(make_task(outputs=["s3://fi-work/a"])),  # uses up the budget
