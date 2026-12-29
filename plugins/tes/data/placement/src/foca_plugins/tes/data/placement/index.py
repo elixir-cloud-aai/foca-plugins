@@ -1224,9 +1224,9 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
         index = self._index(ctx)
         here = outbound.backend.labels.get(self.settings.node_label)
         counts = {"index": 0, "default": 0, "remote": 0}
-        replaced: dict[str, set[str]] = {}
-        for output_node, output_path, _ in written:
-            replaced.setdefault(output_path, set()).add(output_node)
+        replaced: dict[str, list[tuple[str, bool]]] = {}
+        for output_node, output_path, directory in written:
+            replaced.setdefault(output_path, []).append((output_node, directory))
         read_at: dict[str, list[str]] = {}
         for item, path in logical:
             source = "index"
@@ -1251,11 +1251,15 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
                 source = "default"
             counts[source] += 1
             if not later and any(
-                replaced.get(covering, set()) - {node} for covering in enclosing(path)
+                output_node != node and (level == 0 or directory)
+                for level, covering in enumerate(enclosing(path))
+                for output_node, directory in replaced.get(covering, ())
             ):
                 # `response` records an output at another Node there, so that
                 # the index names that Node, also if the task fails without
-                # writing it. Only these: the state's size is limited
+                # writing it (file outputs don't cover paths below them, cf.
+                # `LocationIndex.node()`). Only these: the state's size is
+                # limited
                 read_at[path] = [node, source]
             if here is not None and node != here:
                 counts["remote"] += 1

@@ -669,6 +669,7 @@ def test_later_stage_reads_inputs_where_the_first_did(
 
     The accepted first stage recorded the output, which it never wrote if it
     failed: the index alone would send the later stage to the wrong Node.
+    `run_forward_stage` runs the first stage, too, and keeps its state.
 
     Args:
         known: Whether the index knows the input, or the default Node has it.
@@ -688,6 +689,35 @@ def test_later_stage_reads_inputs_where_the_first_did(
         ALICE,
     )
     assert urls(outbound.payload) == ["https://cz.example.org/work/run/x"]
+
+
+@pytest.mark.parametrize(
+    ("written", "kept"),
+    [("run/x", True), ("run/x/", True), ("run/", True), ("run", False)],
+)
+def test_only_directory_outputs_cover_paths_below(written: str, kept: bool) -> None:
+    """An input is kept only if the output's index entry replaces its own.
+
+    As in the index, a file output has an entry for its own path only.
+
+    Args:
+        written: Path of the task's output, at the Node `fi`.
+        kept: Whether the output replaces the input `run/x`.
+    """
+    h = harness()
+    plugin = h.plugin.instance
+    assert isinstance(plugin, Placement)
+    task = make_task(["s3://work/run/x"], [f"s3://fi-work/{written}"])
+    ctx = make_context(store=h.store)
+    plugin.on_forward(make_outbound(copy.deepcopy(task)), ctx)
+    assert ("located" in ctx.state) is kept
+    # what `response` records: the index names the output's Node if it covers
+    plugin.on_response(make_response(), ctx)
+    plugin.on_forward(
+        outbound := make_outbound(copy.deepcopy(task)), make_context(store=h.store)
+    )
+    node = "s3://fi-work/" if kept else "https://cz.example.org/work/"
+    assert urls(outbound.payload) == [f"{node}run/x"]
 
 
 @pytest.mark.parametrize("directory", [True, False])
