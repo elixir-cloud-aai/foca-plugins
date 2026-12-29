@@ -106,7 +106,7 @@ otherwise inputs with more files than fit are skipped by the step
 at a backend without `default_ram_gb` gets no step.
 
 **Size.** The step adds an executor and an inline input of a few hundred
-bytes per input path. proTES limits inline content (128 KiB per task) and
+bytes per input path. proTES limits inline content (128 KiB per input) and
 TESK keeps a task in a Kubernetes annotation (256 KiB per job); the
 per-backend `max_task_bytes` keeps tasks with the step below that.
 
@@ -139,9 +139,10 @@ names, as it can't know which ones a plugin would hide. So the plugin names
 all logs of tasks without the step then; with the view `FULL`, it leaves the
 answer to other plugins.
 
-The line is valid only with the task's nonce, which the owner never sees
-(the request file is added per attempt), so a user's command can't print
-a line that counts; standard output and error of the step's log are both
+The line is read only from the step's own log, the first executor's, so a
+user's command can't print a line that counts. The nonce only ties the line
+to this run of the task: it is no secret, as the user's command can read the
+request file. Standard output and error of the step's log are both
 searched, as TES services may mix them, and all lines with the nonce must
 agree.
 
@@ -155,7 +156,9 @@ executor after the step's, in any task log), the plugin asks proTES to
 run the owner's task once more without the step, at the same backend
 (next stage `normal`). A command that started but left no such proof
 then runs twice, as when an engine retries a failed task; tasks that
-declare network use get no step. `CANCELED` and `PREEMPTED` tasks aren't
+declare network use get no step. That the step finished isn't taken as proof
+(#139 asks for proof of the user's command): what failed afterwards may
+still be due to the step, such as its time. `CANCELED` and `PREEMPTED` tasks aren't
 run again: someone ended them on purpose, or the backend will.
 
 proTES runs the `forward` phase of the task's pipeline for the rerun
@@ -283,7 +286,8 @@ there first.
 - Afterwards, Poiesis' own time limit for a task (3600 s by default)
   still counts the step's time. A task that ends within the limit only
   without the step fails with it, after the user's command started, so
-  the safety rule doesn't run it again: the user loses the result.
+  the safety rule doesn't run it again if Poiesis logged the command's
+  executor: the user loses the result.
   `max_bytes` bounds the step's work (hashing 5 GB took 26 s on
   Poiesis in the test). Operators of Poiesis backends set the time
   limit with room for the step (Claude's proposal); a step that cuts

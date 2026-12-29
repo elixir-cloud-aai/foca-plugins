@@ -12,7 +12,7 @@ in the docs).
 ### Documentation
 
 - Remove the limit with the job cache `tes.cache.tasks` from the README: the
-  cache no longer compares URLs (#139).
+  cache no longer compares URLs (#139, #144).
 
 ## 0.3.0
 

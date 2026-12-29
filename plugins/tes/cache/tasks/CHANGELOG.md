@@ -21,15 +21,15 @@ docs).
   `lineage_locations` and `max_lineage_checks` and the parameter `reuse`
   are gone; `step_image` is required, and `backends` lists the backends
   whose tasks get the step. Configurations of the earlier, unreleased
-  version are refused (#139).
+  version are refused (#139, #144).
 - Require FOCA 0.25 (`foca>=0.25.0,<0.26`) and the first proTES release
   after 0.11.0, which runs the `forward` phase for later stages of tasks and
-  lets plugins ask for a retry of refused tasks (#139).
+  lets plugins ask for a retry of refused tasks (#139, #144).
 
 ### Features
 
 - Add the plugin `tes.cache.tasks`: an owner-scoped job cache for TES
-  gateways (#107, #112, #123, #124, #125, #128, #130, #131, #132, #139).
+  gateways (#107, #112, #123, #124, #125, #128, #130, #131, #132, #139, #144).
 - Add the hash step, a program for a TES task's first executor that hashes
   the inputs that the TES service downloaded and prints one line with their
   combined hash, and its image `foca-plugin-tes-cache-tasks-hashstep`
@@ -37,20 +37,20 @@ docs).
 - Run a failed task once more without the hash step if nothing proves that
   the user's command started, and send a task that a backend refuses with
   the step to the same backend once more without it; both keep the changes
-  of other plugins (#139).
+  of other plugins (#139, #144).
 
 ### Security
 
 - Tasks with an input, output, output path prefix or volume at, below or
   above `/.tes-cache`, `/usr`, `/lib`, `/lib64`, `/bin`, `/sbin` or `/etc`
   get no hash step, as they could replace the step's request, program or
-  interpreter (#139).
+  interpreter (#139, #144).
 - Each owner's tasks get the hash step only up to `owner_daily_tasks` (500)
   a day, so that one owner can't fill the plugin's store and switch the cache
-  off for all (#139).
+  off for all (#139, #144).
 - The step's `max_entries` is derived from the task's requested memory, so
   that the step skips inputs with more files than fit instead of running
-  out of the task's memory (#139).
+  out of the task's memory (#139, #144).
 
 ### Documentation
 

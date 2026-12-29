@@ -20,7 +20,7 @@ any task.
 | Capabilities | `task-result-caching` |
 | Maturity | experimental |
 | Data transfers | none |
-| Data stored | per owner and pre-key, hashes of input bytes with task identifiers, backends and run times; per task, the hash step's nonce; daily counters (see [Data stored](#data-stored)) |
+| Data stored | per owner and pre-key, hashes of input bytes with task identifiers and run times; per task, the hash step's nonce; daily counters (see [Data stored](#data-stored)) |
 | FOCA | 0.25 (`>=0.25.0,<0.26`) |
 | Gateway | proTES, the first release after 0.11.0 or later (see [Gateway](#gateway)) |
 
@@ -179,6 +179,7 @@ Codes only, in the gateway's provenance records: `cache` (`hashed`,
 | `task_too_large` | `response` | The task with the step is larger than the backend's `max_task_bytes` |
 | `refused` | `response` | The backend refused the task with the step, and accepted it without |
 | `owner_budget` | `response` | The owner's tasks with the step today (UTC) reached `owner_daily_tasks` |
+| `not_forwarded` | `response` | The plugin's `forward` hook left no result (for example, it failed with `on_failure: skip`) |
 | `store_error` | `response` | The step's record or the owner's budget couldn't be stored |
 
 The reasons of the phase `request` can also come up in `response`, if a
@@ -282,8 +283,8 @@ tasks): **proTES, the first release after 0.11.0**
   so it is never sent again. `max_task_bytes` keeps the known cause, too
   large tasks, away: some backends answer them with a server error. Don't
   set it above the gateway's own limit for inline contents (proTES'
-  `custom.controllers.post_task.max_inline_content`, 128 KiB by default): a
-  task that is too large only with the step's request file isn't sent to
+  `custom.controllers.post_task.max_inline_content`, 128 KiB per input by
+  default): a task whose request file for the step exceeds it isn't sent to
   the backend at all.
 - **Owner scope:** tasks are never compared across owners, also not
   across users that one service client acts for. That needs the gateway
@@ -297,17 +298,23 @@ tasks): **proTES, the first release after 0.11.0**
   service can't read the log (TESK reads logs from live pods), the task
   isn't counted (`no_line`), and the safety rule decides only from the
   logs it got.
-- **If the rerun can't be sent**, the task ends as its first stage did, with
-  a system log that says so: if it is being canceled, if another plugin
-  rejects the stage (for example, `tes.data.placement` up to 0.3.0 for owners
+- **If the rerun can't be sent**, the owner gets no result, and may see the
+  step's log. A task that is being canceled ends as `CANCELED`. If the
+  backend refuses the rerun, or its answer leaves open whether it has it,
+  the task ends as `SYSTEM_ERROR` (in the second case, the rerun may still
+  run, untracked). The task ends as its first stage did, with a system log
+  that says so, if another plugin rejects the stage (for example, `tes.data.placement` up to 0.3.0 for owners
   whose write budget is used up,
   [#200](https://github.com/elixir-cloud-aai/foca-plugins/issues/200)), or if
   proTES has no snapshot of the `forward` phase, as another plugin's state
-  holds a signed URL or the states are too large. The owner may then see the
-  step's log.
+  holds a signed URL or the states are too large.
 - **The safety rule** runs a task twice if its command started but left
   no proof (no exit code, time or output), as an engine retries a failed
-  task; tasks that declare network use get no step.
+  task; tasks that declare network use get no step. This also applies if
+  the step itself finished: a backend that logs an executor only once it
+  ended (Poiesis) leaves no proof if it loses the pod of a running command,
+  or if the command's image can't be pulled. The task then runs again from
+  the start.
 - **Records:** the step's record lives `cache_ttl` (7 days): a task that
   runs longer, or whose record the store lost or can't read when it
   finishes, isn't counted, and **the safety rule doesn't apply**: if the
@@ -339,8 +346,9 @@ tasks): **proTES, the first release after 0.11.0**
 - **Other plugins with a hook of finished stages:** proTES takes the first
   answer other than `None`, by plugin ID. Don't combine the plugin with
   [`tes.metrics.usage`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/metrics/usage/README.md#stage-hook-in-protes)
-  in one pipeline: for tasks with the step, that plugin can't hide the logs
-  of its own executors.
+  in one pipeline: for tasks with the step, and for all tasks if proTES
+  doesn't get the view `FULL`, that plugin can't hide the logs of its own
+  executors.
 - **Source backend:** FOCA doesn't tell hooks which attempt they serve.
   With `on_failure: skip` on the step, an attempt whose `forward` hook
   timed out is sent without the step, while the record of an earlier
@@ -357,9 +365,9 @@ plugins:
         step_image: docker.io/elixircloud/foca-plugin-tes-cache-tasks-hashstep@sha256:<digest>
         # only backends whose operators agreed, running TES 1.1 or later
         backends:
-          tesk-fi:
+          tes-a:
             default_ram_gb: 4
-          tesk-cz:
+          tes-b:
             image: registry.example.org/mirror/tes-cache-hash@sha256:<digest>
             max_bytes: 5368709120  # 5 GiB
   pipeline:
@@ -395,7 +403,7 @@ Per backend (`backends.<id>`):
 | --- | --- | --- | --- |
 | `image` | string | `step_image` | Image of the step at this backend (for example, a mirror), pinned by digest |
 | `max_bytes` | integer | `10737418240` (10 GiB) | Largest total size of a task's inputs that the step hashes; larger inputs are skipped (`skip=size`) |
-| `max_task_bytes` | integer | `131072` (128 KiB) | Largest size of the outgoing task with the step, as compact JSON (at least 1024); larger tasks get no step. proTES allows 128 KiB of inline content per task, and TESK keeps the whole task in a Kubernetes annotation (256 KiB for all of a job's annotations) |
+| `max_task_bytes` | integer | `131072` (128 KiB) | Largest size of the outgoing task with the step, as compact JSON (at least 1024); larger tasks get no step. proTES allows 128 KiB of inline content per input (the step's request file is one), and TESK keeps the whole task in a Kubernetes annotation (256 KiB for all of a job's annotations) |
 | `default_ram_gb` | number | none | Memory that the backend gives tasks that request none, in GB; without it, such tasks get no step |
 
 The plugin has no parameters.

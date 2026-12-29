@@ -527,6 +527,93 @@ def test_no_step_at_backend(
     assert h.store.get(h.store.key_for(STEP_KEY, "t1")) is None
 
 
+def test_backend_settings_take_effect() -> None:
+    """The step gets the backend's limits, not the defaults."""
+    settings = {"max_bytes": 1234, "max_task_bytes": 2000}
+    h = harness(backends={"a": settings}, step_memory_share=0.25, step_entry_bytes=4096)
+    sent = submit(h, make_task())
+    request = json.loads(sent.payload["inputs"][-1]["content"])
+    assert request["max_bytes"] == 1234
+    assert request["max_entries"] == (250_000_000 - 32 * 1024**2) // 4096
+    large = submit(h, make_task(description="x" * 2000), task_id="t2")
+    assert large.annotations["response"]["reason"] == "task_too_large"
+
+
+@pytest.mark.parametrize(
+    ("config", "image", "reason"),
+    [
+        ({"require_image_digest": False}, "tool:1", None),
+        ({"require_image_digest": False}, "tool:latest", "mutable_image_tag"),
+        (
+            {"require_image_digest": False, "mutable_image_tags": ["edge"]},
+            "tool:edge",
+            "mutable_image_tag",
+        ),
+        (
+            {"require_image_digest": False, "mutable_image_tags": ["edge"]},
+            "tool:latest",
+            None,
+        ),
+    ],
+)
+def test_image_settings_take_effect(
+    config: dict[str, Any], image: str, reason: str | None
+) -> None:
+    """The settings for images without digest decide which can be cached."""
+    task = make_task(executors=[{"image": image, "command": ["x"]}])
+    sent = submit(harness(**config), task)
+    assert sent.annotations["request"].get("reason") == reason
+    assert (sent.nonce is None) is (reason is not None)
+
+
+def test_retention(monkeypatch: pytest.MonkeyPatch) -> None:
+    """What is stored per task and owner expires as documented.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    ttls: list[tuple[str, Any]] = []
+    for name in ("set", "increment"):
+        original = getattr(Store, name)
+
+        def spy(
+            self: Store, key: str, *args: Any, original: Any = original, **kwargs: Any
+        ) -> Any:
+            """Note the key and TTL, then call the store."""
+            ttls.append((key, kwargs.get("ttl")))
+            return original(self, key, *args, **kwargs)
+
+        monkeypatch.setattr(Store, name, spy)
+    h = harness(cache_ttl=1000)
+    stage(h, finished(submit(h, make_task())))
+    step = h.store.key_for(STEP_KEY, "t1")
+    kept = dict(ttls)
+    assert kept[step] == 1000
+    assert kept[h.store.get(step)["entry"]] == 1000
+    assert kept[h.store.key_for(DONE_KEY, "t1")] == 1000
+    day = datetime.now(UTC).date().isoformat()
+    owner = ["https://login.example.org", "user", "alice", ""]
+    assert kept[h.store.key_for(BUDGET_KEY, *owner, day)] == tasks_module.BUDGET_TTL
+
+
+def test_forward_skipped() -> None:
+    """A task whose `forward` hook left no result is annotated as such."""
+    plugin = Tasks(PLUGIN_ID, TasksConfig.model_validate(CONFIG))
+    ctx = Context(
+        api="tes",
+        plugin_id=PLUGIN_ID,
+        principal=alice(),
+        params=TasksParams(),
+        original=make_task(),
+        deadline=time.monotonic() + 5,
+        state={"mode": "default"},
+        task_id="t1",
+        store=as_store(FailingStore()),
+    )
+    plugin.on_response(make_response(), ctx)
+    assert ctx.annotations == {"cache": "skipped", "reason": "not_forwarded"}
+
+
 def test_tes_version_labels() -> None:
     """Only labels that say TES 1.0 keep the step away."""
     assert _tes_1_0("1.0") and _tes_1_0("v1.0.1")
@@ -759,6 +846,13 @@ def test_counted_once() -> None:
     assert report(h, "hashed") == 1
     # nor is a task its own repeat
     assert report(h, "repeats") is None
+    # nor does its entry become the newest again
+    second = submit(h, make_task(), task_id="t2")
+    line = f"TESCACHE1 {second.nonce} in={OTHER} stop=0"
+    stage(h, finished(second, task_id="t2", line=line))
+    stage(h, event)
+    entry = h.store.get(h.store.get(h.store.key_for(STEP_KEY, "t1"))["entry"])
+    assert [item["t"] for item in entry] == ["t2", "t1"]
 
 
 def test_other_inputs_not_a_repeat() -> None:
@@ -803,9 +897,11 @@ def test_failed_after_start_counted_not_stored() -> None:
     assert [item["t"] for item in entry] == ["t1"]
 
 
-@pytest.mark.parametrize("resources", [{"ram_gb": 1}, {"cpu_cores": float("inf")}])
+@pytest.mark.parametrize(
+    "resources", [{"ram_gb": 1}, {"cpu_cores": float("inf")}, {"cpu_cores": 1e308}]
+)
 def test_repeat_without_cores(resources: dict[str, Any]) -> None:
-    """Without (finite) requested cores, only the run time is counted."""
+    """Without (finite) requested core-seconds, only the run time is counted."""
     h = harness()
     stage(h, finished(submit(h, make_task(), task_id="t1"), task_id="t1"))
     second = submit(h, make_task(), task_id="t2")

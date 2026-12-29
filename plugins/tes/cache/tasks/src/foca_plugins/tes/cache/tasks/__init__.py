@@ -572,6 +572,8 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         seconds = run_seconds(remote)
         cores = _cores(event.task)
         core_seconds = seconds * cores if seconds is not None and cores else None
+        if core_seconds is not None and not math.isfinite(core_seconds):
+            core_seconds = None  # an absurd number of cores
         counts: list[tuple[str, int]] = [("hashed", 1)]
         if repeat:
             counts.append(("repeats", 1))

@@ -11,7 +11,7 @@ and pull request numbers (see "Releasing" in the docs).
 ### Documentation
 
 - Name `tes.cache.tasks` in the README as a plugin that also defines the hook
-  `on_stage_finished`, and so can't be combined with this one (#139).
+  `on_stage_finished`, and so can't be combined with this one (#139, #144).
 
 ## 0.1.0
 

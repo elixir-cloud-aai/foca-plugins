@@ -12,7 +12,7 @@ docs).
 ### Documentation
 
 - Remove the limit about copy tasks of the job cache `tes.cache.tasks` from
-  the README: the cache no longer makes any (#139).
+  the README: the cache no longer makes any (#139, #144).
 
 ## 0.1.0
 
