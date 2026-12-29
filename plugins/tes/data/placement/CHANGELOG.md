@@ -14,6 +14,10 @@ in the docs).
 - Don't check the write budget for later stages of a task (FOCA 0.25), which
   record nothing in the index: an owner whose budget was used up got no
   further stage (#200, #202).
+- Read an input that the task's own output replaces (the same logical path,
+  or a directory output around it) in later stages (FOCA 0.25) where the
+  first stage read it: a rerun could be sent to the output's Node, where the
+  failed first stage had written nothing (#199, #204).
 
 ### Documentation
 
