@@ -46,9 +46,9 @@ classifiers = [
     # <<< template only
 ]
 dependencies = [
-    # The plugin API of FOCA 0.19 to 0.23 (`foca.plugins`, API version 1);
-    # raise the upper bound once CI has tested the next minor version
-    "foca>=0.19.0,<0.24",
+    # The FOCA minors that CI tests (`foca.plugins`, API version 1), the same
+    # for all plugins; see "New FOCA versions" in the docs ("Releasing")
+    "foca>=0.24.0,<0.26",
     "pydantic>=2.7,<3",
 ]
 

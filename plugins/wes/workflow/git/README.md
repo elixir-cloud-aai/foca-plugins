@@ -20,7 +20,7 @@ that every WES backend can run it.
 | Maturity | experimental |
 | Data transfers | the hosts at `allowed_hosts` (for `github.com`, `codeload.github.com`): repository and ref (see [Data transfers](#data-transfers)) |
 | Data stored | none |
-| FOCA | FOCA's `dev` branch, until FOCA releases the WES run requests of the plugin API (`>=0.22.1.dev0,<0.24`; see [FOCA versions](#foca-versions)) |
+| FOCA | 0.24 and 0.25 (`>=0.24.0,<0.26`; see [FOCA versions](#foca-versions)) |
 
 ## What it does
 
@@ -150,14 +150,10 @@ would need credentials per client).
 ## FOCA versions
 
 The plugin needs the WES run requests of FOCA's plugin API
-(`foca.plugins.wes`, `Attachment`), which are on FOCA's `dev` branch and in
-no FOCA release yet. Until then, the repository's development environment
-installs FOCA from `dev` (`[tool.uv.sources]` in the root
-`pyproject.toml`), and CI tests the plugin with FOCA's `dev` branch only.
-Meanwhile, the dependency audit (pip-audit) skips FOCA, as it can't audit
-Git sources.
-The plugin can't be released before FOCA releases these features; its lower
-bound will then become that release.
+(`foca.plugins.wes`, `Attachment`), which FOCA releases from 0.23.0
+on. Like all plugins of the repository, it supports FOCA 0.24 and 0.25
+(`foca>=0.24.0,<0.26`); CI tests it with FOCA 0.24.0, FOCA 0.25.0 and
+FOCA's `dev` branch.
 
 ## Installation
 
@@ -167,4 +163,4 @@ pip install foca-plugin-wes-workflow-git
 
 ## Changelog
 
-See [`CHANGELOG.md`](CHANGELOG.md).
+See [`CHANGELOG.md`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/wes/workflow/git/CHANGELOG.md).

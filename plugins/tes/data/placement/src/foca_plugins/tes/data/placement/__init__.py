@@ -13,6 +13,12 @@ Node's storage (`outputs[].url` below a Node's physical prefix) are noted.
 `response` (the accepted attempt): those outputs are recorded in the index,
 under their logical URL. The task as stored and returned by the gateway
 keeps its logical URLs, as `forward` changes only the copy for the backend.
+By default, every URL in the work dir or at a Node is mapped into the
+caller's own directory at the Node (`owner_segment()`), tasks without an
+owner that use them are refused (403), and other spellings of URLs at a
+storage host are refused (400). With `owner_qualified_urls`, URLs may name
+the caller's own directory, which then isn't mapped into it again;
+`shared_work_dir` keeps one shared layout.
 
 The TES variant of the API-independent part in `index.py` (settings,
 mapping, index, abstract plugin). Part of federated data placement
@@ -38,6 +44,7 @@ from foca_plugins.tes.data.placement.index import (
     LookupBudgetExceeded,
     NodeStorage,
     StorageMap,
+    owner_segment,
     unsafe_path,
 )
 
@@ -53,6 +60,7 @@ __all__ = [
     "PlacementConfig",
     "PlacementParams",
     "StorageMap",
+    "owner_segment",
     "unsafe_path",
 ]
 
@@ -81,7 +89,10 @@ class Placement(LocationIndexPlugin):
         "Maps a logical work dir (a URL prefix) to the storage of each Node:"
         " logical input URLs are rewritten to the Node that holds the object,"
         " by a location index of the caller's earlier outputs at Nodes, or to"
-        " a default Node; the task as returned keeps its logical URLs."
+        " a default Node; the task as returned keeps its logical URLs. Each"
+        " owner's objects are kept in a directory of its own at each Node;"
+        " tasks without an owner that use the work dir are refused (403), as"
+        " are other spellings of URLs at a storage host (400)."
     )
 
     def inputs(self, payload: Any) -> list[MutableMapping[str, Any]]:
@@ -96,7 +107,7 @@ class Placement(LocationIndexPlugin):
         """
         return _items(payload, "inputs")
 
-    def outputs(self, payload: Any) -> list[Mapping[str, Any]]:
+    def outputs(self, payload: Any) -> list[MutableMapping[str, Any]]:
         """Get the outputs of a TES task that have URLs.
 
         Args:
@@ -105,7 +116,7 @@ class Placement(LocationIndexPlugin):
         Returns:
             Outputs (`outputs[]`) whose `url` is a string.
         """
-        return list(_items(payload, "outputs"))  # a list of the wider type
+        return _items(payload, "outputs")
 
     def is_directory(self, item: Mapping[str, Any]) -> bool:
         """Check whether a TES output is a directory.

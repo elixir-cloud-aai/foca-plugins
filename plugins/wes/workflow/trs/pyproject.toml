@@ -37,11 +37,10 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    # The WES run requests of FOCA's plugin API (`foca.plugins.wes`,
-    # `Attachment`), on FOCA's `dev` branch (0.22.1.dev...) until FOCA
-    # releases them: raise the lower bound to that release, and the upper
-    # bound once CI has tested the next minor version
-    "foca>=0.22.1.dev0,<0.24",
+    # The FOCA minors that CI tests (the WES run requests of the plugin API,
+    # `foca.plugins.wes`, are released from FOCA 0.23.0 on), the same for all
+    # plugins; see "New FOCA versions" in the docs ("Releasing")
+    "foca>=0.24.0,<0.26",
     "pydantic>=2.7,<3",
 ]
 

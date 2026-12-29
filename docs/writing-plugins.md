@@ -54,8 +54,9 @@ and fill in the TODOs. Commit `uv.lock` with it.
   The plugin's own package (`.../<name>/`) has one, and a `py.typed`.
 
 `python -m scripts.checks check` (a pre-commit hook and part of CI's
-`lint` job) checks these conventions, and that each package ships the
-repository's `LICENSE`.
+`lint` job) checks these conventions, that each package ships the
+repository's `LICENSE`, and that READMEs have no relative links, which are
+dead on PyPI: use full URLs.
 
 ## Package contents
 
@@ -77,7 +78,8 @@ plugins/<group>/<subgroup>/<name>/
 - **Shared code:** plugins don't depend on each other. Helpers that
   several plugins need are copied into each of them, identical (for
   example, `attach.py` of the `wes.workflow` plugins, `ranking.py` and
-  `live.py` of the carbon routing plugins); `tests/test_shared_modules.py`
+  `live.py` of the carbon routing plugins, `grading.py` of the energy label
+  plugins); `tests/test_shared_modules.py`
   names the copies and checks that they stay the same (and copies of their
   tests, apart from the import path), so change all copies together.
 - **README:** keep the summary between the `summary` markers: the [plugin
@@ -105,6 +107,23 @@ instance serves all requests from several threads; idempotent `setup()`):
   verification (a semgrep rule refuses it).
 - **Settings models** forbid unknown fields (`extra="forbid"`), so that
   typos in configurations fail at startup.
+
+### Gateway hooks
+
+Besides FOCA's pipeline hooks, a gateway app may call hooks of its own on
+the plugins that it loads. proTES calls `on_task_finished(event, store)`
+once a task finished and `on_stage_finished(event, store)` once a stage of
+a task finished (see "Finished tasks" and "Finished stages" in [proTES'
+plugin docs](https://github.com/elixir-cloud-aai/proTES/blob/dev/docs/plugins.md)).
+FOCA doesn't check these hooks, so:
+
+- read the event's attributes defensively (`getattr`, type checks), as it
+  is the app's plain data, and say in the README which attributes and
+  which app version the plugin needs;
+- a plugin that only uses such hooks still needs a pipeline hook (FOCA
+  refuses plugins without one): define an `on_request` that does nothing,
+  as the energy label plugins do;
+- list the hooks in the README's "Phases" row next to the pipeline phases.
 
 ## Tests and checks
 
@@ -143,27 +162,38 @@ page](https://foca.readthedocs.io/en/latest/plugins/#testing-plugins).
 ## Compatibility
 
 CI tests each plugin with the lowest and highest Python versions that FOCA
-supports and the default one (3.11, 3.13, 3.15), and with the lowest
-supported FOCA version, 0.19.0, the first release with the plugin store
-(`ctx.store`; the lower bound of every plugin, `foca>=0.19.0`; 0.18.0, the
-first release with the plugin API, is no longer supported), the later FOCA
-releases up to the newest, 0.20.0, 0.21.0, 0.22.0 and 0.23.0 (the upper
-bounds are `<0.24`), and FOCA's `dev` branch, from Git, so that changes of the plugin API show before FOCA releases them. The
-development environment has the newest FOCA release (`uv.lock`), or FOCA's
-`dev` branch while a plugin needs features that FOCA hasn't released yet
-(`[tool.uv.sources]` in the root `pyproject.toml`, locked to a commit).
+supports and the default one (3.11, 3.13, 3.15). All plugins, the
+template and the meta distribution support the same FOCA minor versions,
+now 0.24 and 0.25: `foca>=0.24.0,<0.26`. CI tests each plugin with
+the first releases of the lowest and the newest of them, 0.24.0 and
+0.25.0, and with FOCA's `dev` branch, from Git, so that changes of the
+plugin API show before FOCA releases them. [New FOCA
+versions](releasing.md#new-foca-versions) says when the bounds change;
+older FOCA versions are served by older plugin releases. The development
+environment has the newest FOCA release, from PyPI (`uv.lock`).
 
-CI skips the checks of the FOCA releases that a plugin's `foca`
-requirement excludes (`python -m scripts.packages foca`, step "Check FOCA
-version"); every plugin is tested with FOCA's `dev` branch:
-a plugin that needs an unreleased feature of FOCA requires
-`foca>=<next patch version>.dev0` (e.g., `foca>=0.22.1.dev0,<0.24`, as
-`wes.workflow.trs`, `wes.workflow.git` and `wes.routing.workflow-type`
-do, or `foca>=0.23.1.dev5,<0.24`, as `tes.data.placement` does), so that
-CI tests it with
-FOCA's `dev` branch only, and reports its coverage from there. Such a
-plugin can't be released before FOCA releases the feature: then raise its
-lower bound to that release, and remove the Git source.
+CI skips the checks of a FOCA release if a plugin's `foca` requirement
+excludes it (`python -m scripts.packages foca`, steps "Check FOCA
+version" and "Install newest FOCA release"); every plugin is tested with
+FOCA's `dev` branch. So a plugin that needs FOCA 0.25 requires
+`foca>=0.25.0,<0.26` and is tested with that release and with `dev`. A
+plugin that needs an unreleased feature of FOCA requires
+`foca>=<next patch version>.dev0` (for example,
+`foca>=0.25.1.dev0,<0.26`), so that CI tests it with FOCA's `dev` branch
+only, and reports its coverage from the `dev` entry. As PyPI has no such
+version, the whole workspace then takes FOCA from Git: add this to the
+root `pyproject.toml` and re-lock (`uv lock`, which records the commit in
+`uv.lock`; `uv lock --upgrade-package foca` moves it to a newer one):
+
+```toml
+[tool.uv.sources]
+foca = { git = "https://github.com/elixir-cloud-aai/foca", branch = "dev" }
+```
+
+Meanwhile, the dependency audit (pip-audit) skips FOCA, as it can't audit
+Git sources, and the plugin can't be released. Once FOCA has released the
+feature, raise the plugin's lower bound to that release, remove the Git
+source and re-lock (`uv lock`).
 
 ## Changes and releases
 

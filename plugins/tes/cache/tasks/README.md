@@ -21,11 +21,11 @@ any task.
 | Maturity | experimental |
 | Data transfers | none |
 | Data stored | per owner and pre-key, hashes of input bytes with task identifiers, backends and run times; per task, the hash step's nonce; daily counters (see [Data stored](#data-stored)) |
-| FOCA | 0.19, 0.20, 0.21, 0.22, 0.23 (`>=0.19.0,<0.24`) |
+| FOCA | 0.24 and 0.25 (`>=0.24.0,<0.26`) |
 | Gateway | proTES with the hook of finished stages (after 0.10.0, [proTES#614](https://github.com/elixir-cloud-aai/proTES/pull/614)) |
 
 The design, its limits and the tests that shaped it are in
-[`DESIGN.md`](DESIGN.md).
+[`DESIGN.md`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/cache/tasks/DESIGN.md).
 
 ## What it does
 
@@ -224,7 +224,7 @@ output makes the next step miss, where a copy would have kept the bytes.
   The plugin can't send the same task to the same backend once more
   without the step: FOCA's plugin API has no hook for it yet
   ([foca#874](https://github.com/elixir-cloud-aai/foca/issues/874); see
-  [`DESIGN.md`](DESIGN.md)). `max_task_bytes` keeps the known cause, too
+  [`DESIGN.md`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/cache/tasks/DESIGN.md)). `max_task_bytes` keeps the known cause, too
   large tasks, away; with one candidate, a refusal reaches the client as a
   failure.
 - **Owner scope:** tasks are never compared across owners, also not
@@ -265,7 +265,7 @@ output makes the next step miss, where a copy would have kept the bytes.
   its work.
 - **Poiesis** ends tasks whose pod is `Pending` for over 300 s, which
   init-container executors are until they're done
-  ([`DESIGN.md`](DESIGN.md), "What TESK and Poiesis allow"): list a
+  ([`DESIGN.md`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/cache/tasks/DESIGN.md), "What TESK and Poiesis allow"): list a
   Poiesis backend only once it runs a version with that fixed.
 - **Resources** are not part of the pre-key: a task whose outputs depend
   on its resources (for example, on the number of cores it finds) is
@@ -279,7 +279,7 @@ output makes the next step miss, where a copy would have kept the bytes.
   stages, so such a rerun lacks their changes and may fail. Don't combine
   the plugin with them until
   [proTES#617](https://github.com/elixir-cloud-aai/proTES/issues/617) runs
-  the `forward` phase for later stages (see [`DESIGN.md`](DESIGN.md)).
+  the `forward` phase for later stages (see [`DESIGN.md`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/cache/tasks/DESIGN.md)).
 - **Source backend:** FOCA doesn't tell hooks which attempt they serve.
   With `on_failure: skip` on the step, an attempt whose `forward` hook
   timed out is sent without the step, while the record of an earlier
@@ -352,7 +352,7 @@ and sent):
 The plugin comes with a small program for TES executors, the **hash
 step**, and its image
 (`docker.io/elixircloud/foca-plugin-tes-cache-tasks-hashstep:<version>`,
-from [`image/Dockerfile`](image/Dockerfile)). It runs as a task's first
+from [`image/Dockerfile`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/cache/tasks/image/Dockerfile)). It runs as a task's first
 executor, after the TES service downloaded the inputs and before the
 user's command, so that the TES service, not the gateway, reads the files
 and tells the gateway only one hash of all of them.
@@ -500,4 +500,4 @@ plugins/tes/cache/tasks/image/smoke.sh foca-plugin-tes-cache-tasks-hashstep:dev
 
 ## Changelog
 
-See [`CHANGELOG.md`](CHANGELOG.md).
+See [`CHANGELOG.md`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/cache/tasks/CHANGELOG.md).

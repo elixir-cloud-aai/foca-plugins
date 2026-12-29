@@ -20,7 +20,7 @@ are kept or dropped, as the admin configures.
 | Maturity | experimental |
 | Data transfers | none (service infos come from the candidate backends, requested without request data; see [Requests](#requests)) |
 | Data stored | none (the cache is in the memory of each process) |
-| FOCA | FOCA's `dev` branch, until FOCA releases the WES run requests of the plugin API (`>=0.22.1.dev0,<0.24`; see [FOCA versions](#foca-versions)) |
+| FOCA | 0.24 and 0.25 (`>=0.24.0,<0.26`; see [FOCA versions](#foca-versions)) |
 
 ## What it does
 
@@ -71,7 +71,7 @@ the backend's error.
    [Requests](#requests)) count as unreadable, too.
 
 The kept candidates are returned in their order, so that a later route
-step (e.g., [`generic.routing.random`](../../../generic/routing/random/README.md)
+step (e.g., [`generic.routing.random`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/generic/routing/random/README.md)
 or FOCA's `foca.routing.ordered`) or the gateway's failover orders them.
 
 It raises `NotApplicable` (the candidates stay as they are, or the step's
@@ -172,13 +172,10 @@ The plugin has no parameters (`params`).
 ## FOCA versions
 
 The plugin works on WES run requests as FOCA's plugin API defines them
-(`foca.plugins.wes`), which are on FOCA's `dev` branch and in no FOCA
-release yet. Until then, the repository's development environment
-installs FOCA from `dev` (`[tool.uv.sources]` in the root
-`pyproject.toml`), and CI tests the plugin with FOCA's `dev` branch only.
-Meanwhile, the dependency audit (pip-audit) skips FOCA, as it can't audit
-Git sources. The plugin can't be released before FOCA releases these
-features; its lower bound will then become that release.
+(`foca.plugins.wes`), which FOCA releases from 0.23.0 on. Like all
+plugins of the repository, it supports FOCA 0.24 and 0.25
+(`foca>=0.24.0,<0.26`); CI tests it with FOCA 0.24.0, FOCA 0.25.0 and
+FOCA's `dev` branch.
 
 ## Installation
 
@@ -188,4 +185,4 @@ pip install foca-plugin-wes-routing-workflow-type
 
 ## Changelog
 
-See [`CHANGELOG.md`](CHANGELOG.md).
+See [`CHANGELOG.md`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/wes/routing/workflow-type/CHANGELOG.md).

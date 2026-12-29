@@ -1,0 +1,11 @@
+# Build context of the collector image (`image/Dockerfile`, built from this
+# directory). Allowlist: only the files that the image needs, so that local
+# files (e.g., `.env` files, caches) stay out of it
+*
+!collector/go.mod
+!collector/*.go
+collector/*_test.go
+
+# Never local environment files, also if the allowlist grows
+**/.env*
+!**/.env.example

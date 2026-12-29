@@ -12,7 +12,7 @@
 
 # Base image by digest (the same as the decryption image of
 # `tes.data.crypt4gh`; bump both together)
-FROM python:3.13-slim-trixie@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90
+FROM python:3.13-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f
 
 LABEL org.opencontainers.image.title="TES job cache hash step"
 LABEL org.opencontainers.image.description="Hashes the inputs of TES tasks, as a first executor, for the job cache of the FOCA plugin tes.cache.tasks"

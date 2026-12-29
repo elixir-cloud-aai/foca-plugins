@@ -7,6 +7,7 @@ from foca.plugins.testing import make_outbound
 from pydantic import ValidationError
 import pytest
 
+from foca_plugins.tes.data.placement import index as index_module
 from foca_plugins.tes.data.placement.index import (
     MAX_URL_DEPTH,
     InvalidUrl,
@@ -19,6 +20,7 @@ from foca_plugins.tes.data.placement.index import (
     enclosing,
     normalize,
     owner,
+    redact,
     unsafe_path,
 )
 
@@ -120,6 +122,7 @@ def test_config_normalizes_prefixes() -> None:
     assert config.node_label == "node"
     assert config.ttl is None
     assert config.max_urls == 100
+    assert config.max_task_urls == 1000
     assert config.max_lookups == 1000
     assert config.max_writes_per_owner == 1000
     assert config.index_unattributed_clients is False
@@ -188,6 +191,7 @@ def test_check_prefix_allows_dots_in_names() -> None:
         ({"ttl": 0.5}, "greater than or equal to 1"),
         ({"ttl": float("inf")}, "finite number"),
         ({"max_urls": 0}, "greater than or equal to 1"),
+        ({"max_task_urls": 0}, "greater than or equal to 1"),
     ],
 )
 def test_config_refuses_invalid(changes: dict[str, Any], message: str) -> None:
@@ -304,6 +308,41 @@ def test_storage_map_locates_physical_urls() -> None:
     ):
         with pytest.raises(InvalidUrl):
             storage.locate(unsafe)
+
+
+def test_storage_map_nodes_are_read_only() -> None:
+    """The cached prefix hosts can't go stale: the Nodes can't change."""
+    nodes = {"fi": "s3://fi-work/"}
+    storage = StorageMap(prefix="s3://work/", nodes=nodes)
+    nodes["cz"] = "https://cz.example.org/w/"
+    assert dict(storage.nodes) == {"fi": "s3://fi-work/"}
+    with pytest.raises(TypeError):
+        storage.nodes["cz"] = "https://cz.example.org/w/"  # type: ignore[index]
+
+
+def test_spelling_check_reads_prefix_hosts_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The prefixes' hosts and segments are computed once, not per URL.
+
+    Args:
+        monkeypatch: Patches `_client_host` to count its calls.
+    """
+    nodes = {f"n{i}": {"prefix": f"https://n{i}.example.org/w/"} for i in range(8)}
+    storage = StorageMap.from_config(make_config(nodes=nodes))
+    storage.check_spelling("https://other.example.org/x")
+    calls: list[str] = []
+    original = index_module._client_host
+
+    def counting(url: str) -> str | None:
+        calls.append(url)
+        return original(url)
+
+    monkeypatch.setattr(index_module, "_client_host", counting)
+    storage.check_spelling("https://other.example.org/y")
+    assert calls == ["https://other.example.org/y"]
+    with pytest.raises(InvalidUrl):
+        storage.check_spelling("https:n7.example.org/w/x")
 
 
 def test_enclosing_lists_directories() -> None:
@@ -431,7 +470,7 @@ def test_abstract_plugin_needs_subclass() -> None:
     with pytest.raises(NotImplementedError):
         plugin.outputs({})
     with pytest.raises(NotImplementedError):
-        plugin._written(make_outbound({}).payload)
+        plugin._outputs_at_nodes(make_outbound({}).payload)
     assert plugin.is_directory({"type": "DIRECTORY"}) is False
 
 
@@ -455,3 +494,40 @@ def test_store_errors_propagate_from_index() -> None:
 
     with pytest.raises(StoreError):
         LocationIndex(Failing(), OWNER, ["fi"]).node("a")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("url", "shown"),
+    [
+        ("s3://work/a?X-Amz-Signature=SECRET", "s3://work/a"),
+        (
+            "https://alice:SECRET@host.org:8443/a/../b?s=SECRET",
+            "https://host.org:8443/a/../b",
+        ),
+        ("https://host.org/a#SECRET?x", "https://host.org/a"),
+        ("https://host.org?SECRET", "https://host.org"),
+        ("https://[bad/a?SECRET", "https://[bad/a"),
+        ("relative/a?SECRET", "relative/a"),
+        ("https://a:p#SECRET@host.org/x", "https://host.org/x"),
+        ("https://a:p?SECRET@host.org/x", "https://host.org/x"),
+        ("https://host.org/w/a%3FX-Amz-Signature%3DSECRET", "https://host.org/w/a"),
+        ("s3://work/a\tSECRET", "s3://work/a"),
+        ("s3://work/a\\SECRET", "s3://work/a"),
+        (" https://host.org/a b", ""),
+        ("\n\t s3://work/a?SECRET", ""),
+        ("s3://work/a\x01SECRET", "s3://work/a"),
+        ("https:u:SECRET@host.org/a", "https://host.org/a"),
+        ("HTTPS:///u:SECRET@host.org/a", "HTTPS://host.org/a"),
+        ("file:///u:p@x/a", "file:///u:p@x/a"),
+        ("file:u:SECRET@x/a", "file:x/a"),
+        ("s3:u:SECRET@bucket/a", "s3:bucket/a"),
+    ],
+)
+def test_redact(url: str, shown: str) -> None:
+    """URLs in messages lose user info, and all from the first unsafe char.
+
+    Args:
+        url: URL.
+        shown: Redacted URL.
+    """
+    assert redact(url) == shown

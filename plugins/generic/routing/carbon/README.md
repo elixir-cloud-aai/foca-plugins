@@ -23,7 +23,7 @@ resources instead.
 | Maturity | experimental |
 | Data transfers | none by default; with `live`, grid zones to Wattnet (see [Data transfers](#data-transfers)) |
 | Data stored | none (no plugin store) |
-| FOCA | 0.19, 0.20, 0.21, 0.22, 0.23 (`>=0.19.0,<0.24`); WES gateways need 0.23 |
+| FOCA | 0.24 and 0.25 (`>=0.24.0,<0.26`) |
 
 ## What it does
 
@@ -59,7 +59,7 @@ resources instead.
 
 It raises `NotApplicable` (so that the step's next alternative routes, e.g.,
 FOCA's `foca.routing.ordered` or
-[`generic.routing.random`](../random/README.md)) if no candidate has a
+[`generic.routing.random`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/generic/routing/random/README.md)) if no candidate has a
 known carbon intensity. It never rejects a request.
 
 Annotations: `cores` and `memory_gb` (the workload compared),
@@ -226,8 +226,12 @@ of some countries) in 15-minute steps, with flow tracing of imports.
 - **Rate limits:** Wattnet's Free level allows 60 requests per minute
   (bursts of 20), counted per account, so for all processes and gateways
   that use it together. A refresh sends one request per zone in each
-  process. With many workers or zones, raise `request_interval` (for
-  example, to 10 s for 8 workers) or `refresh_interval`.
+  process and in each plugin: with both `generic.routing.carbon` and
+  `tes.routing.carbon` on `live`, each has its own refresh, token and
+  requests, so requests count per process and per plugin (twice as many
+  with both on the same account). With many workers, zones or both
+  plugins, raise `request_interval` (for example, to 10 s for 8 workers,
+  20 s for 8 workers with both plugins) or `refresh_interval`.
 - **Requests** go through FOCA's guarded HTTP client: `https` only, to
   public addresses, without redirects, within `live.wattnet.timeout`
   (10 s).
@@ -363,8 +367,7 @@ To leave the default routing as it is and let clients opt in per request,
 define the carbon routing as a preset and let clients choose presets
 (FOCA's `plugins.presets` and `plugins.client_pipelines`). Clients choose
 it with the reserved tag `gateway.pipeline` of the request, for APIs whose
-requests carry tags (e.g., TES tasks and WES runs; WES gateways, and
-with them WES presets, need FOCA 0.23 or later). Presets can also set a
+requests carry tags (e.g., TES tasks and WES runs). Presets can also set a
 reference workload that fits the requests that choose them:
 
 ```yaml
@@ -469,4 +472,4 @@ in step.
 
 ## Changelog
 
-See [`CHANGELOG.md`](CHANGELOG.md).
+See [`CHANGELOG.md`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/generic/routing/carbon/CHANGELOG.md).

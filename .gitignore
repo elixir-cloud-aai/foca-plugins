@@ -227,6 +227,7 @@ tags
 
 # Monorepo: `build/`, `dist/` and `*.egg-info/` (above) match in every
 # package directory as well; caches of ruff and of a project-local uv cache
-# (`UV_CACHE_DIR=.uv-cache`)
+# (`UV_CACHE_DIR=.uv-cache`); the Go build cache of CI's job `collector`
 .ruff_cache/
 .uv-cache/
+.go-cache/

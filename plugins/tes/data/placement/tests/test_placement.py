@@ -40,9 +40,13 @@ from foca_plugins.tes.data.placement import (
     PlacementConfig,
     PlacementParams,
 )
+from foca_plugins.tes.data.placement.index import UNSAFE_MESSAGE
 
 PLUGIN_ID = "tes.data.placement"
 CONFIG: dict[str, Any] = {
+    # the shared layout keeps the URLs of these tests readable; the per-owner
+    # layout (the default) is tested in `test_owner_dirs.py`
+    "shared_work_dir": True,
     "prefix": "s3://work/",
     "nodes": {
         "fi": {"prefix": "s3://fi-work/"},
@@ -320,13 +324,41 @@ def test_directory_outputs_cover_their_files() -> None:
 
 
 def test_latest_write_wins() -> None:
-    """An object written again at another Node is found there."""
+    """An object recorded again at another Node is found there."""
     h = harness()
     submit(h, fi(), make_task(outputs=["s3://fi-work/x"]))
     submit(h, cz(), make_task(outputs=["https://cz.example.org/work/x"]))
     assert urls(forward(h, fi(), make_task(["s3://work/x"]))) == [
         "https://cz.example.org/work/x"
     ]
+
+
+def test_concurrent_writes_follow_acceptance_order() -> None:
+    """Writes of one path at two Nodes are indexed in acceptance order.
+
+    FOCA's gateway pipelines run when a task is created, not when it ends,
+    so the index follows the order in which backends accept the tasks, not
+    the order in which they write (documented under "Limits").
+    """
+    for accepted_last in ("fi", "cz"):
+        h = harness()
+        attempts = {}
+        # both tasks are forwarded (submitted) before either is accepted
+        for backend, url in (
+            (fi(), "s3://fi-work/x"),
+            (cz(), "https://cz.example.org/work/x"),
+        ):
+            run = h.start(make_inbound(make_task(outputs=[url])), ALICE)
+            run.request()
+            attempts[backend.labels["node"]] = next(iter(run.attempts([backend])))
+        accepted_first = "cz" if accepted_last == "fi" else "fi"
+        # `succeeded()` is the backend's acceptance: the `response` phase
+        attempts[accepted_first].succeeded(make_response(), remote_id="t1")
+        attempts[accepted_last].succeeded(make_response(), remote_id="t2")
+        expected = {"fi": "s3://fi-work/x", "cz": "https://cz.example.org/work/x"}
+        assert urls(forward(h, fi(), make_task(["s3://work/x"]))) == [
+            expected[accepted_last]
+        ]
 
 
 def test_unknown_inputs_go_to_default_node() -> None:
@@ -429,6 +461,12 @@ def test_unsafe_logical_inputs_are_rejected(url: str) -> None:
     with pytest.raises(PipelineRejected, match="Input URL") as info:
         h.run_forward(fi(), make_inbound(make_task([url])), ALICE)
     assert info.value.code == 400
+    assert str(info.value).endswith(UNSAFE_MESSAGE)
+    assert UNSAFE_MESSAGE == (
+        "paths in the logical work dir or at a Node's storage must not have"
+        " dot segments, backslashes, percent-encoding ('%'), '?', '#',"
+        " whitespace or control characters"
+    )
 
 
 @pytest.mark.parametrize(
@@ -452,6 +490,75 @@ def test_unsafe_inputs_at_nodes_are_rejected() -> None:
     with pytest.raises(PipelineRejected, match="Input URL") as info:
         h.run_forward(fi(), make_inbound(make_task(["s3://fi-work/../x"])), ALICE)
     assert info.value.code == 400
+
+
+@pytest.mark.parametrize(
+    ("inputs", "outputs", "shown", "default_node"),
+    [
+        (
+            ["s3://work/a?X-Amz-Signature=SECRET"],
+            [],
+            "Input URL 's3://work/a':",
+            "cz",
+        ),
+        (
+            ["s3://fi-work/../x?X-Amz-Signature=SECRET"],
+            [],
+            "Input URL 's3://fi-work/../x':",
+            "cz",
+        ),
+        (
+            [],
+            ["s3://fi-work/x?X-Amz-Signature=SECRET"],
+            "Output URL 's3://fi-work/x':",
+            "cz",
+        ),
+        (
+            [],
+            ["s3://work/x#SECRET"],
+            "Output URL 's3://work/x':",
+            "cz",
+        ),
+        (
+            ["s3://work/a%3FX-Amz-Signature%3DSECRET"],
+            [],
+            "Input URL 's3://work/a':",
+            "cz",
+        ),
+        (
+            ["s3://work/a\tSECRET"],
+            [],
+            "Input URL 's3://work/a':",
+            "cz",
+        ),
+        (
+            ["s3://work/x"],
+            [],
+            "Input URL 's3://work/x' is in the logical work dir, but its"
+            " location is unknown",
+            None,
+        ),
+    ],
+)
+def test_rejections_show_no_queries(
+    inputs: list[str], outputs: list[str], shown: str, default_node: str | None
+) -> None:
+    """Rejection messages show URLs without query, fragment or user info.
+
+    Failure records keep the message, so a presigned URL's signature must
+    not end up there (regression test, foca-plugins#146).
+
+    Args:
+        inputs: Input URLs.
+        outputs: Output URLs.
+        shown: Start of the expected message.
+        default_node: Default Node.
+    """
+    h = harness(default_node=default_node)
+    with pytest.raises(PipelineRejected) as info:
+        h.run_forward(fi(), make_inbound(make_task(inputs, outputs)), ALICE)
+    assert shown in str(info.value)
+    assert "SECRET" not in str(info.value)
 
 
 def test_typed_directory_outputs_cover_their_files() -> None:

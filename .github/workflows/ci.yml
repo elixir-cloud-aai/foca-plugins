@@ -3,20 +3,23 @@
 # distributions), the tests of each affected plugin (ruff, mypy, pytest at
 # 100% coverage, ast-grep, pip-audit) over the supported Python and FOCA
 # versions, the tests of the repository's scripts, the docs, and smoke
-# tests and scans of the images of `tes.data.crypt4gh`'s decryption executor
-# and of `tes.cache.tasks`' hash step.
+# tests and scans of the images of `tes.data.crypt4gh`'s decryption executor,
+# of `tes.cache.tasks`' hash step and of `tes.metrics.usage`'s collector, and
+# the collector's Go tests.
 # The gate `passed` ("CI passed") is the only required check. No `paths:`
 # filters, so that the gate always reports; jobs are skipped with `if:`
-# instead (and the gate allows that skip). Runs also when a pull request is edited, so that
-# the title check follows the title; all jobs run then, as a run that
-# skipped the tests would report "CI passed" for the commit
+# instead (and the gate allows that skip). Not on edits of a pull request
+# (`edited`: title, description or base branch), which would test the same
+# commit again; `pr-title.yml` checks renamed titles. After a change of the
+# base branch, push a commit (or close and reopen the pull request) to run
+# CI against the new base
 
 name: CI
 on:
   push:
     branches: [dev]
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened]
     branches: [dev]
 
 permissions:
@@ -27,40 +30,38 @@ env:
   # this version; update it by hand, with `uv.lock` re-locked by the same
   # version, as in `release.yml`)
   UV_VERSION: "0.12.13"
+  # The first releases of the lowest and the newest FOCA minor version that
+  # the plugins support (`foca>=0.24.0,<0.26`), tested by the job `test`; see
+  # "New FOCA versions" in `docs/releasing.md`
+  FOCA_LOWEST: "0.24.0"
+  FOCA_NEWEST: "0.25.0"
 
-# Cancel superseded runs of a pull request; runs for pushes get their own
-# group, so that queued runs for successive pushes are not dropped. Runs for
-# edits that leave the title unchanged (e.g. of the description, also by
-# bots) share a group of their own, so that they cancel each other but not
-# the run for the pull request's commit
+# Cancel superseded runs of a pull request (the newest run decides, see the
+# gate `passed`); runs for pushes get their own group, so that queued runs
+# for successive pushes are not dropped
 concurrency:
   group: >-
     ${{ github.workflow }}-${{
-      github.event_name == 'push' && github.sha ||
-      github.event.action == 'edited' && !github.event.changes.title &&
-        format('{0}-edited', github.ref) ||
-      github.ref }}
+      github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # Pull request titles become the commit messages on `dev` (squash merges):
   # Conventional Commits, at most 50 characters (shared action of
   # elixir-cloud-aai/.github, pinned to the commit of a release). Skipped on
-  # pushes and for Dependabot, whose titles can't be configured to pass,
-  # unless someone else edits the title
+  # pushes and for Dependabot, whose titles can't be configured to pass;
+  # `pr-title.yml` checks titles when they are renamed
   title:
     name: PR title
     if: >-
-      github.event_name == 'pull_request' && (
-        github.event.pull_request.user.login != 'dependabot[bot]' ||
-        github.event.changes.title &&
-        github.event.sender.login != 'dependabot[bot]')
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     steps:
       - name: Check PR title
-        uses: elixir-cloud-aai/.github/actions/pr-title@31f22fccc1f3c597ed7c1d1f75b2f85522155348 # v1.1.0
+        uses: elixir-cloud-aai/.github/actions/pr-title@dcd7fa1486ed33b3d7f680d00510de71bfbfb82e # v1.3.0
 
   # Maps the changed files to the plugins that they affect
   # (`python -m scripts.packages changed`, see there for the rules): a
@@ -113,7 +114,7 @@ jobs:
       # is not up to date (it is never updated in CI)
       # The uv version's checksum is verified by the action
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
       - name: Install dependencies
@@ -147,15 +148,13 @@ jobs:
   # One entry per affected plugin, Python version and FOCA version. Python:
   # the lowest and highest versions that FOCA declares and tests (3.11 and
   # 3.15, its `requires-python` and classifiers), and the default (3.13, the
-  # newest in its security phase), which reports coverage with the entry
-  # marked `coverage`; all gate, as in FOCA. FOCA: the lowest supported
-  # version (0.19.0, the first with the plugin store), the other releases
-  # up to the newest (0.20.0, 0.21.0, 0.22.0) and FOCA's `dev` branch, so
-  # that changes of the plugin API show before FOCA releases them (raise
-  # the lowest version with the plugins' lower bounds, also in the step
-  # `Check FOCA version`, and the newest with their upper bounds). Entries
-  # with a FOCA version that a plugin's `foca` requirement excludes skip the
-  # checks
+  # newest in its security phase), which reports coverage (from the lowest
+  # FOCA release); all gate, as in FOCA. FOCA: the lowest and the newest
+  # release that the plugins support (`FOCA_LOWEST` and `FOCA_NEWEST`), in
+  # one entry (`releases`), one after the other, as the setup of an entry
+  # takes longer than its tests; and FOCA's `dev` branch, so that changes of
+  # the plugin API show before FOCA releases them. The checks are skipped for
+  # a release that a plugin's `foca` requirement excludes
   test:
     name: Test (${{ matrix.package.name }}, Python ${{ matrix.python-version }}, FOCA ${{ matrix.foca }})
     needs: changes
@@ -167,22 +166,7 @@ jobs:
       matrix:
         package: ${{ fromJSON(needs.changes.outputs.packages) }}
         python-version: ["3.11", "3.13", "3.15"]
-        foca: ["0.19.0", "0.20.0", "0.21.0", "0.22.0", "0.23.0", dev]
-        include:
-          - foca: "0.19.0"
-            foca-spec: "foca==0.19.0"
-            # The entry that reports coverage (with the default Python)
-            coverage: true
-          - foca: "0.20.0"
-            foca-spec: "foca==0.20.0"
-          - foca: "0.21.0"
-            foca-spec: "foca==0.21.0"
-          - foca: "0.22.0"
-            foca-spec: "foca==0.22.0"
-          - foca: "0.23.0"
-            foca-spec: "foca==0.23.0"
-          - foca: dev
-            foca-spec: "foca @ git+https://github.com/elixir-cloud-aai/foca@dev"
+        foca: [releases, dev]
     env:
       PACKAGE: ${{ matrix.package.path }}
       NAME: ${{ matrix.package.name }}
@@ -197,16 +181,19 @@ jobs:
           python-version: ${{ matrix.python-version }}
       # Only this plugin and its dependencies (from `uv.lock`), so that it
       # can't rely on those of other plugins, then the FOCA version of the
-      # entry, which replaces the locked one (for `dev`, its current head,
-      # from Git)
+      # entry, which replaces the locked one (the lowest release, or the
+      # current head of `dev`, from Git)
       # The uv version's checksum is verified by the action
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
       - name: Install dependencies
         env:
-          FOCA_SPEC: ${{ matrix.foca-spec }}
+          FOCA_SPEC: >-
+            ${{ matrix.foca == 'dev'
+              && 'foca @ git+https://github.com/elixir-cloud-aai/foca@dev'
+              || format('foca=={0}', env.FOCA_LOWEST) }}
         run: |
           uv sync --locked --package "${NAME}" --group dev --python "$(which python)"
           uv pip install --reinstall-package foca "${FOCA_SPEC}"
@@ -214,14 +201,15 @@ jobs:
       # Whether the plugin's `foca` requirement allows the installed FOCA
       # release (the further steps run only then, so that, e.g., a plugin
       # that needs FOCA's `dev` branch skips the releases; the `dev` entry
-      # always runs, so that no plugin skips all), and the oldest version
-      # of the matrix (if not, the `dev` entry reports coverage)
+      # always runs, so that no plugin skips all), and the lowest release
+      # (if not, the `dev` entry reports coverage)
       - name: Check FOCA version
         id: foca
+        shell: bash # with `pipefail`, so that a failing check fails the job
         env:
           DEV: ${{ matrix.foca == 'dev' && '--dev' || '' }}
         run: |
-          python -m scripts.packages foca "${PACKAGE}" 0.19.0 ${DEV:+"${DEV}"} | tee -a "$GITHUB_OUTPUT"
+          python -m scripts.packages foca "${PACKAGE}" "${FOCA_LOWEST}" ${DEV:+"${DEV}"} | tee -a "$GITHUB_OUTPUT"
       - name: Lint
         if: ${{ steps.foca.outputs.supported == 'true' }}
         run: |
@@ -245,15 +233,15 @@ jobs:
       # only on pushes to this repository: pull requests from forks and
       # Dependabot get no access to the Codecov token, and forks have none
       # (their CI passes on the tests and the coverage threshold alone).
-      # Plugins that don't support the oldest FOCA version report from the
+      # Plugins that don't support the lowest FOCA release report from the
       # entry of FOCA's `dev` branch
       - name: Submit report to Codecov
         if: >-
           ${{ matrix.python-version == '3.13' &&
             steps.foca.outputs.supported == 'true' && (
-              matrix.coverage && steps.foca.outputs.oldest == 'true' ||
+              matrix.foca == 'releases' && steps.foca.outputs.oldest == 'true' ||
               matrix.foca == 'dev' && steps.foca.outputs.oldest != 'true') }}
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./coverage.xml
@@ -268,6 +256,23 @@ jobs:
             --no-hashes --format requirements-txt -o "${RUNNER_TEMP}/requirements.txt"
           pip-audit --requirement "${RUNNER_TEMP}/requirements.txt" --no-deps \
             --disable-pip --progress-spinner off
+      # The newest FOCA release, in the environment of the lowest one; only
+      # the checks that depend on FOCA
+      - name: Install newest FOCA release
+        id: newest
+        if: ${{ matrix.foca == 'releases' && env.FOCA_NEWEST != env.FOCA_LOWEST }}
+        shell: bash # with `pipefail`, as above
+        run: |
+          uv pip install --reinstall-package foca "foca==${FOCA_NEWEST}"
+          python -m scripts.packages foca "${PACKAGE}" "${FOCA_LOWEST}" | tee -a "$GITHUB_OUTPUT"
+      - name: Check types (newest FOCA release)
+        if: ${{ steps.newest.outputs.supported == 'true' }}
+        run: python -m scripts.packages mypy "${PACKAGE}"
+      - name: Run tests (newest FOCA release)
+        if: ${{ steps.newest.outputs.supported == 'true' }}
+        run: |
+          coverage run --source "${PACKAGE}/src" -m pytest "${PACKAGE}"
+          coverage report
   # The tests of the repository's own scripts (`scripts/`) and docs hooks
   # (`docs/hooks.py`), at 100% coverage
   scripts:
@@ -285,7 +290,7 @@ jobs:
           python-version: "3.13"
       # The uv version's checksum is verified by the action
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
       - name: Install dependencies
@@ -312,7 +317,7 @@ jobs:
           python-version: "3.13"
       # The uv version's checksum is verified by the action
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
       - name: Install dependencies
@@ -363,7 +368,7 @@ jobs:
             --requirement plugins/tes/data/crypt4gh/image/requirements.txt \
             --require-hashes --disable-pip --progress-spinner off
       - name: Scan image
-        uses: elixir-cloud-aai/.github/actions/scan-image@31f22fccc1f3c597ed7c1d1f75b2f85522155348 # v1.1.0
+        uses: elixir-cloud-aai/.github/actions/scan-image@dcd7fa1486ed33b3d7f680d00510de71bfbfb82e # v1.3.0
         with:
           image: ${{ env.IMAGE }}
           category: crypt4gh-decrypt-image
@@ -398,13 +403,108 @@ jobs:
       - name: Run smoke test
         run: plugins/tes/cache/tasks/image/smoke.sh "${IMAGE}"
       - name: Scan image
-        uses: elixir-cloud-aai/.github/actions/scan-image@31f22fccc1f3c597ed7c1d1f75b2f85522155348 # v1.1.0
+        uses: elixir-cloud-aai/.github/actions/scan-image@dcd7fa1486ed33b3d7f680d00510de71bfbfb82e # v1.3.0
         with:
           image: ${{ env.IMAGE }}
           category: cache-hashstep-image
           upload: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
           # The plugin of the image (cf. `IMAGES` in `scripts/release.py`)
           fail: ${{ contains(fromJSON(needs.changes.outputs.packages).*.name, 'foca-plugin-tes-cache-tasks') }}
+  # The collector of `tes.metrics.usage` (`plugins/tes/metrics/usage/
+  # collector/`, Go, standard library only): formatting, `go vet` and the
+  # tests with the race detector, at 95% statement coverage or more, in the
+  # Go image of the collector image's build stage (its only Go version,
+  # pinned by digest in `image/Dockerfile` and bumped by Dependabot), as the
+  # runner's user, with the caches in the workspace. Some error paths (e.g.,
+  # of prctl or wait4) can't be produced in a test, hence not 100%. Always
+  # runs (a minute or two), so that the gate needs no rule for a skip
+  collector:
+    name: Test collector
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run checks and tests
+        run: |
+          # The single-quoted `$` are literal: in the sed pattern, and in the
+          # script that the container's shell runs
+          # shellcheck disable=SC2016
+          go_image="$(sed -n 's/^FROM --platform=\$BUILDPLATFORM \(golang:[^ ]*\) AS build$/\1/p' \
+            plugins/tes/metrics/usage/image/Dockerfile)"
+          if [[ ! "${go_image}" =~ ^golang:[^@]+@sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::No Go image by digest in plugins/tes/metrics/usage/image/Dockerfile"
+              exit 1
+          fi
+          mkdir -p .go-cache
+          docker run --rm --user "$(id -u):$(id -g)" --network none \
+            -v "${PWD}:/src" -w /src/plugins/tes/metrics/usage/collector \
+            -e HOME=/tmp -e GOCACHE=/src/.go-cache/build -e GOTOOLCHAIN=local \
+            -e GOFLAGS=-mod=readonly -e GOPROXY=off \
+            "${go_image}" sh -euc '
+              unformatted="$(gofmt -l .)"
+              if [ -n "${unformatted}" ]; then
+                echo "::error::Not formatted with gofmt: ${unformatted}"
+                exit 1
+              fi
+              go vet ./...
+              go test -count=1 -race -coverprofile=/tmp/cover.out ./...
+              total="$(go tool cover -func=/tmp/cover.out | sed -n "s/^total:.*\t\([0-9.]*\)%$/\1/p")"
+              echo "Coverage: ${total}%"
+              awk -v total="${total}" "BEGIN { exit !(total >= 95) }" || {
+                echo "::error::Coverage ${total}% is below 95%"
+                exit 1
+              }
+              # The other platform of the released image too: vetted, its
+              # tests compiled, and the binary built statically (the tests
+              # and the smoke test run only on the runner'"'"'s platform)
+              GOARCH=arm64 go vet ./...
+              GOARCH=arm64 go test -c -o /tmp/collector-arm64.test .
+              for arch in amd64 arm64; do
+                CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" \
+                  go build -trimpath -o "/tmp/tes-usage-${arch}" .
+                go version -m "/tmp/tes-usage-${arch}" | grep -q "GOARCH=${arch}$"
+                go version -m "/tmp/tes-usage-${arch}" | grep -q "CGO_ENABLED=0$"
+              done
+            '
+  # The image of `tes.metrics.usage`'s collector
+  # (`plugins/tes/metrics/usage/image/`), as the job `smoke` does for the
+  # decryption image: built, not pushed (the release workflow publishes it,
+  # multi-platform, on the plugin's tag; here for the runner's platform
+  # only), run as the plugin's executors run it (`image/smoke.sh`), and
+  # scanned with Trivy; fails on findings with a fix only if the plugin is
+  # affected. No dependencies of its own to audit (standard library only;
+  # Trivy checks the Go version of the binary). Always runs
+  smoke-usage:
+    name: Smoke test (usage collector)
+    needs: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write # upload SARIF to code scanning
+    env:
+      IMAGE: foca-plugin-tes-metrics-usage-collector:ci
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build image
+        run: docker build -f image/Dockerfile -t "${IMAGE}" .
+        working-directory: plugins/tes/metrics/usage
+      - name: Run smoke test
+        run: plugins/tes/metrics/usage/image/smoke.sh "${IMAGE}"
+      - name: Scan image
+        uses: elixir-cloud-aai/.github/actions/scan-image@dcd7fa1486ed33b3d7f680d00510de71bfbfb82e # v1.3.0
+        with:
+          image: ${{ env.IMAGE }}
+          category: usage-collector-image
+          upload: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
+          # The plugin of the image (cf. `IMAGES` in `scripts/release.py`)
+          fail: ${{ contains(fromJSON(needs.changes.outputs.packages).*.name, 'foca-plugin-tes-metrics-usage') }}
   # The end-to-end test of `tes.data.crypt4gh`
   # (`plugins/tes/data/crypt4gh/e2e/check.sh`): proTES (a release image, with
   # the plugin of this commit) sends tasks with Crypt4GH inputs, served over
@@ -432,7 +532,7 @@ jobs:
           python-version: "3.13"
       # The uv version's checksum is verified by the action
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
       # Shows the logs of proTES and Funnel if it fails, and removes the stack
@@ -442,13 +542,18 @@ jobs:
   # where that is intended: `test` if no plugin is affected (the matrix would
   # be empty), `e2e` if `tes.data.crypt4gh` isn't, `title` on pushes and for
   # Dependabot. Any other result (failure, cancelled, or an unintended skip)
-  # fails it. Add every new job to `needs`
+  # fails it. A run superseded by a newer run for the same commit
+  # (`concurrency`, e.g. after closing and reopening a pull request) fails
+  # here too, but only until the newer run reports: GitHub starts the newer
+  # run only once this one has completed, so its "CI passed" is the newest
+  # check run of that name on the commit, and the newest one counts. Add
+  # every new job to `needs`
   passed:
     name: CI passed
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: always()
-    needs: [title, changes, lint, test, scripts, docs, smoke, smoke-cache, e2e]
+    needs: [title, changes, lint, test, scripts, docs, smoke, smoke-cache, collector, smoke-usage, e2e]
     steps:
       - name: Check results of all jobs
         env:

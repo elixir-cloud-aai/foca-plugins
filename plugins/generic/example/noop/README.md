@@ -17,7 +17,7 @@ and is **not published**.
 | Maturity | experimental |
 | Data transfers | none |
 | Data stored | none (no plugin store) |
-| FOCA | 0.19, 0.20, 0.21, 0.22, 0.23 (`>=0.19.0,<0.24`) |
+| FOCA | 0.24 and 0.25 (`>=0.24.0,<0.26`) |
 
 ## What it does
 
@@ -77,4 +77,4 @@ uv run coverage report
 
 ## Changelog
 
-See [`CHANGELOG.md`](CHANGELOG.md).
+See [`CHANGELOG.md`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/generic/example/noop/CHANGELOG.md).

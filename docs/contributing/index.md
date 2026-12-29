@@ -40,7 +40,13 @@ the tests of the plugins that a pull request affects: changes of a plugin's
 directory affect that plugin; those of the meta distribution and of shared
 files (the root `pyproject.toml`, `uv.lock`, workflows, scripts, rules)
 affect all plugins; those of the docs affect none. The gate `CI passed` is
-the only required check.
+the only required check. CI runs when a pull request is opened, reopened or
+gets new commits, not when its title, description or base branch is
+edited (`PR title (renamed)` checks a renamed title, but not as a required
+check). After a change of the base branch, or after fixing a title that
+failed the job `PR title` of CI, push a commit or close and reopen the
+pull request. A run superseded by a newer run for the same commit fails
+its gate, until the newer run reports: the newest `CI passed` counts.
 
 When you change dependencies, run `uv lock` (or `uv sync`) and commit
 `uv.lock`; CI fails if it is not up to date. Project-specific rules are in
@@ -57,7 +63,17 @@ hooks. Update these pinned tools by hand from time to time, as it doesn't:
   bumps only the action `astral-sh/setup-uv`);
 - the build backend (`build-constraint-dependencies` in the root
   `pyproject.toml`);
-- cffconvert (`ci.yml`, job `lint`).
+- cffconvert (`ci.yml`, job `lint`);
+- new minor and major versions of FOCA (see [New FOCA
+  versions](../releasing.md#new-foca-versions); Dependabot bumps only its
+  patch versions);
+- crypt4gh (the `dev` group in the root `pyproject.toml`, and
+  `plugins/tes/data/crypt4gh/image/requirements.in`, which says how to
+  compile the image's `requirements.txt`); versions without wheels for
+  Python 3.15 need the separate limit for it in the `dev` group;
+- the minor version of Go of the collector of `tes.metrics.usage` (the
+  `golang` image of `plugins/tes/metrics/usage/image/Dockerfile`;
+  Dependabot bumps only its patch versions).
 
 twine, the release workflow's other tool, is locked in `uv.lock`
 (dependency group `release`), so Dependabot updates it.
@@ -67,7 +83,9 @@ twine, the release workflow's other tool, is locked in `uv.lock`
 `tes.data.crypt4gh` changes what a TES backend runs, so it also has an
 end-to-end test against a real backend
 (`plugins/tes/data/crypt4gh/e2e/check.sh`, see the plugin's README):
-proTES, from a release image with the plugin of the checkout installed,
+proTES, from a release image with the plugin of the checkout installed
+(for now with a newer FOCA installed over the image's, see
+`plugins/tes/data/crypt4gh/e2e/Dockerfile.protes`),
 sends tasks with Crypt4GH inputs, served over HTTP, to Funnel, which runs
 their executors as containers through the Docker socket of the host, in
 Docker Compose. CI runs it in the job `e2e` ("End-to-end test") whenever the
@@ -140,9 +158,10 @@ is published: the plugins (`plugins/`) and the meta distribution (`meta/`).
 The repository is cited with the metadata in
 [`CITATION.cff`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/CITATION.cff)
 ([Citation File Format](https://citation-file-format.github.io/)), which
-GitHub ("Cite this repository") uses. It has no version, as each
-distribution has its own. Its authors follow the [citation metadata rule of
-the contributing
+GitHub ("Cite this repository") uses. Its version and release date are
+those of the release train, the meta distribution `foca-plugins` (each
+distribution has its own version; see [Releasing](../releasing.md)). Its
+authors follow the [citation metadata rule of the contributing
 guide](https://github.com/elixir-cloud-aai/.github/blob/main/CONTRIBUTING.md#citation-metadata).
 CI validates the file (`cffconvert --validate`).
 
@@ -187,3 +206,24 @@ following is checked by pre-commit and CI; the rest is checked in reviews.
   [pip-audit](https://github.com/pypa/pip-audit) (known vulnerabilities of
   each plugin's dependencies, in CI), and the package conventions
   (`python -m scripts.checks check`).
+
+### Go guidelines
+
+The collector of `tes.metrics.usage` (`plugins/tes/metrics/usage/collector/`)
+is written in Go, with the standard library only. CI (job `collector`) runs,
+in the `golang` image of the plugin's `image/Dockerfile` (the collector's
+only Go version; CI reads it from the `FROM` line of the build stage):
+
+```bash
+cd plugins/tes/metrics/usage/collector
+gofmt -l .        # prints nothing
+go vet ./...
+go test -race -coverprofile=/tmp/cover.out ./...
+go tool cover -func=/tmp/cover.out   # total at 95% or more
+```
+
+Coverage must stay at 95% or more of the collector's statements, not 100%
+as for Python: a few error paths (of `prctl`, of an interrupted `wait4`, of
+reads after a successful open) can't be produced in a test. The collector
+reports the plugin's version (`version` in `record.go`): bump both
+together (a test of the plugin checks it).

@@ -13,7 +13,7 @@
 # The successor of the image of `protes-middleware-crypt4gh`
 
 # Base image by digest
-FROM python:3.13-slim-trixie@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90
+FROM python:3.13-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f
 
 LABEL org.opencontainers.image.title="Crypt4GH decryption executor"
 LABEL org.opencontainers.image.description="Decrypts the Crypt4GH inputs of TES tasks, as the executor that the FOCA plugin tes.data.crypt4gh adds"

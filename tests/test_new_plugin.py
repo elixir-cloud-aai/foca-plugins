@@ -81,6 +81,7 @@ def test_create(repo: Path) -> None:
     assert not (target / "tests" / "test_noop.py").exists()
     readme = (target / "README.md").read_text()
     assert readme.startswith("# generic.identity.owner-tags\n")
+    assert "/blob/dev/plugins/generic/identity/owner-tags/CHANGELOG.md)" in readme
     changelog = (target / "CHANGELOG.md").read_text()
     assert "`foca-plugin-generic-identity-owner-tags-v<version>`" in changelog
 

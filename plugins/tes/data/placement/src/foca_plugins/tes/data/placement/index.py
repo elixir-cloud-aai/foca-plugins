@@ -10,12 +10,31 @@ where the input and output URLs of their API's requests are (e.g.,
 The index records, per owner and logical URL, the Node whose storage holds
 the object, and nothing else: no credentials, no physical URLs (they follow
 from the settings), no request data.
+
+By default, each owner's objects are kept below a sub-prefix of its own at
+each Node (`owner_segment()`): every URL in the logical work dir or at a
+Node's storage is mapped into the caller's sub-prefix, so that the tasks of
+one owner never name the objects of another, and tasks without an owner
+that use the work dir are refused. With `owner_qualified_urls`, URLs may
+name the caller's own sub-prefix (not another's), which engines then can
+use as their work dir. `shared_work_dir` keeps one shared layout for all
+owners (single-tenant deployments only).
 """
 
 from collections.abc import Iterable, Mapping, MutableMapping
+import contextlib
 from dataclasses import dataclass, field
+from functools import cached_property
+import hashlib
+import ipaddress
+import json
+import logging
 import re
+import socket
+from types import MappingProxyType
 from typing import Any, ClassVar
+import unicodedata
+from urllib.parse import unquote, urlsplit
 
 from foca.plugins import (
     BackendResponse,
@@ -30,6 +49,8 @@ from foca.plugins import (
 )
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+logger = logging.getLogger(__name__)
+
 LOCATION_KEY = "location"
 """First part of the keys of index entries (cf. `Store.key_for()`)."""
 
@@ -41,6 +62,9 @@ MAX_URL_DEPTH = 32
 """Most store reads per URL: the URL and its nearest enclosing directories,
 up to the logical prefix (directory outputs are recorded once, by their
 URL)."""
+
+OWNER_SEGMENT_LENGTH = 32
+"""Hex digits of the owners' sub-prefixes (128 bits of SHA-256)."""
 
 NODE_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 """Names of Nodes (they appear in annotations)."""
@@ -55,8 +79,8 @@ def unsafe_path(path: str) -> bool:
     A path is unsafe if it has percent-encoding (`%`: encoded and plain
     spellings of one path would get different index entries, and encoded
     dots or slashes could leave the prefix), a dot segment (`.` or `..`,
-    also with path parameters such as `..;`), a backslash, `?`, `#` or
-    whitespace.
+    also with path parameters such as `..;`), a backslash, `?`, `#`,
+    whitespace or a control character.
 
     Args:
         path: Path below a prefix, as in the URL.
@@ -66,7 +90,7 @@ def unsafe_path(path: str) -> bool:
     """
     if any(char in path for char in "%?#\\"):
         return True
-    if any(char.isspace() for char in path):
+    if any(char.isspace() or char < " " or char == "\x7f" for char in path):
         return True
     return any(part.split(";")[0] in (".", "..") for part in path.split("/"))
 
@@ -105,20 +129,30 @@ class LocationIndexConfig(BaseModel):
     Attributes:
         prefix: Logical prefix of the work dir that engines use, e.g.,
             `s3://work/`; URLs below it are logical. It may equal the
-            prefix of one Node (e.g., the central storage, where engines
-            stage inputs), which then maps to itself.
+            prefix of one Node (e.g., a central storage). With owner
+            directories (the default), that Node maps the logical prefix
+            into each owner's directory below the same prefix
+            (`s3://work/<owner>/...`), not to itself: tools and engines
+            that write or read its storage outside the gateway (e.g.,
+            staged inputs, an engine's own reads of its work dir) must use
+            the owner's directory, or `shared_work_dir` (single tenant
+            only).
         nodes: Storage of each Node, by Node name (e.g., `node-a`).
         node_label: Label of backends whose value names their Node (cf.
             the backends' `labels`); only for annotations.
         default_node: Node whose storage holds the logical objects that the
-            index doesn't know (e.g., inputs staged by the engine, objects
-            whose entries expired); without, tasks that read such objects
-            are rejected.
+            index doesn't know (e.g., objects whose entries expired, or
+            inputs staged in the owner's directory at that Node); without,
+            tasks that read such objects are rejected.
         ttl: Seconds that index entries are kept; at most the operator's
             `max_ttl` of the plugin store, which is also the default (FOCA
             caps it).
         max_urls: Most logical inputs, and most outputs at Nodes, per
             request; requests with more are rejected.
+        max_task_urls: Most input and output URLs per request in total,
+            wherever they point; requests with more are rejected before
+            any other check, which bounds the cost of the spelling check
+            (cf. `StorageMap.check_spelling()`) that every URL gets.
         max_lookups: Most store reads per request (per attempt) for
             logical inputs; requests that need more are rejected.
         max_writes_per_owner: Most index entries that one owner writes per
@@ -131,8 +165,29 @@ class LocationIndexConfig(BaseModel):
             `max_ttl`, which caps the budgets' lifetime (checked per call:
             with a longer window, `forward` fails).
         index_unattributed_clients: Whether service clients that name no
-            user they act for get an index; all users behind such a client
-            would share it, and could redirect each other's reads.
+            user they act for get an index (and, unless `shared_work_dir`,
+            a sub-prefix); all users behind such a client would share it,
+            and could redirect each other's reads and read each other's
+            objects.
+        shared_work_dir: Whether all owners share one layout below each
+            Node's prefix, as in version 0.1.0 (single-tenant deployments
+            only: where backends can access a Node's storage, any owner's
+            tasks can then read, overwrite or delete the objects of
+            others); by default, each owner gets a sub-prefix of its own,
+            and tasks without an owner that use the work dir are refused.
+        owner_qualified_urls: Whether input URLs in the work dir or at a
+            Node, and output URLs at a Node (outputs in the work dir but no
+            Node's storage are rejected anyway), may name the caller's own
+            directory (`<prefix><owner>/...`):
+            such URLs keep it, rather than being mapped into it again
+            (`<prefix><owner>/<owner>/...`), so that engines whose work dir
+            is the owner's directory can stage files and read outputs
+            there themselves. Outputs are recorded under their paths
+            without the directory (one index entry); at a Node whose
+            prefix is the logical prefix, logical inputs with the
+            directory are read at that Node, without index lookup.
+            Another owner's directory is still mapped into the caller's.
+            Needs owner directories (not `shared_work_dir`).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -143,10 +198,13 @@ class LocationIndexConfig(BaseModel):
     default_node: str | None = None
     ttl: float | None = Field(default=None, ge=1, allow_inf_nan=False)
     max_urls: int = Field(default=100, ge=1, le=10_000)
+    max_task_urls: int = Field(default=1000, ge=1, le=100_000)
     max_lookups: int = Field(default=1000, ge=1, le=100_000)
     max_writes_per_owner: int = Field(default=1000, ge=1, le=10_000_000)
     budget_window: float = Field(default=86_400, ge=1, allow_inf_nan=False)
     index_unattributed_clients: bool = False
+    shared_work_dir: bool = False
+    owner_qualified_urls: bool = False
 
     @field_validator("prefix")
     @classmethod
@@ -192,8 +250,14 @@ class LocationIndexConfig(BaseModel):
 
         Raises:
             ValueError: Prefixes overlap (other than a Node's prefix equal
-                to the logical one), or the default Node isn't configured.
+                to the logical one), the default Node isn't configured, or
+                `owner_qualified_urls` is on with `shared_work_dir`.
         """
+        if self.owner_qualified_urls and self.shared_work_dir:
+            raise ValueError(
+                "owner_qualified_urls needs owner directories: turn off"
+                " shared_work_dir, or owner_qualified_urls"
+            )
         if self.default_node is not None and self.default_node not in self.nodes:
             raise ValueError(f"default_node {self.default_node!r} is not in nodes")
         identity = [n for n, s in self.nodes.items() if s.prefix == self.prefix]
@@ -329,13 +393,225 @@ def _below(normal: str, prefix: str) -> str | None:
     return path
 
 
+def redact(url: str) -> str:
+    """Shorten a URL to what a message may show.
+
+    Rejection messages end up in failure records, so they must not hold
+    credentials, for example the signature in a presigned URL's query.
+
+    Args:
+        url: URL from a client.
+
+    Returns:
+        The URL with `://` after a special scheme as clients may read it
+        (cf. `_whatwg_scheme()`), without user information, and cut before
+        its first `?`, `#`, `%`, backslash, whitespace or control character
+        (a query, a fragment, or one that is percent-encoded or follows
+        whitespace): scheme, host, port and the path up to there; empty if
+        the URL starts with whitespace or a control character (cf.
+        `shown()`).
+    """
+    url = _whatwg_scheme(url, _SPECIAL_SCHEMES)
+    scheme, separator, rest = url.partition("://")
+    if separator:
+        authority, slash, path = rest.partition("/")
+        url = f"{scheme}://{authority.rpartition('@')[2]}{slash}{path}"
+    else:  # e.g., `file:u:p@host/x`
+        url = _OPAQUE_USER.sub(r"\1", url, count=1)
+    return _REDACTED.split(url, maxsplit=1)[0]
+
+
+_REDACTED = re.compile(r"[?#%\\\s\x00-\x1f\x7f]")
+"""Characters of a URL from which messages leave it out."""
+
+
+def shown(url: str) -> str:
+    """Name a URL in a rejection message.
+
+    Args:
+        url: URL from a client.
+
+    Returns:
+        The redacted URL (cf. `redact()`), quoted, or a description if
+        nothing of it may be shown.
+    """
+    redacted = redact(url)
+    if redacted:
+        return repr(redacted)
+    return "(it starts with whitespace or a control character)"
+
+
+_OPAQUE_USER = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*:)[^/]*@")
+"""User information after a scheme without `//`."""
+
+
+_QUERY_OR_FRAGMENT = re.compile(r"[?#]")
+"""Start of the query or fragment of a URL."""
+
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+"""Control characters, which URL parsers remove or strip (e.g., tab)."""
+
+_SCHEME_SLASHES = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*):[/\\]*")
+"""A scheme and the slashes or backslashes after it, in any number."""
+
+
+_SPECIAL_SCHEMES = frozenset({"ftp", "http", "https", "ws", "wss"})
+"""Schemes whose URLs WHATWG URL parsers always read with a host."""
+
+
+def _whatwg_scheme(url: str, schemes: frozenset[str]) -> str:
+    """Read a scheme followed by any number of slashes as `<scheme>://`.
+
+    WHATWG URL parsers read `https:host`, `https:/host` and
+    `https:///host` as `https://host`, and curl reads `http:/host` so,
+    too. Only for hierarchical schemes (the special ones, and those of
+    storage prefixes); never for `file`, where `file:///path` has no
+    host, nor for opaque URLs such as `urn:` or `mailto:`.
+
+    Args:
+        url: URL.
+        schemes: Lowercase schemes to read so.
+
+    Returns:
+        The URL with `://` after its scheme, or as it is.
+    """
+    match = _SCHEME_SLASHES.match(url)
+    if match is None:
+        return url
+    scheme = match.group(1).lower()
+    if scheme == "file" or scheme not in schemes:
+        return url
+    return f"{match.group(1)}://{url[match.end() :]}"
+
+
+_LEGACY_IPV4 = re.compile(r"[0-9a-fx.]+")
+"""Hosts that may be IPv4 addresses in a form that `inet_aton` accepts."""
+
+_MAX_DECODINGS = 4
+"""Most rounds of percent-decoding of paths at storage hosts."""
+
+
+def _client_host(url: str) -> str | None:
+    """Get the host of a URL as clients may read it.
+
+    Parsed as Python's `urllib.parse.urlsplit` does, with percent-encoded
+    unreserved characters decoded, NFKC-normalized, case-folded,
+    IDNA-encoded (as clients resolve internationalized names), without
+    trailing dots, and IP addresses in their canonical form (also IPv4
+    addresses in the forms that `inet_aton` accepts, e.g., `3221225985`).
+    Scheme and port don't count: a storage may be reachable at one host
+    through several of them.
+
+    Args:
+        url: URL.
+
+    Returns:
+        Host, or `None` if the URL has no scheme or host, or can't be
+        parsed.
+    """
+    try:
+        parts = urlsplit(url)
+    except ValueError:  # e.g., unbalanced brackets: clients refuse it, too
+        return None
+    if not parts.scheme or not parts.hostname:
+        return None
+    host = parts.hostname
+    if ":" in host:
+        # an IPv6 address: its zone ID goes before any decoding, so that a
+        # bare `%` (`[2001:db8::1%32]`) isn't decoded into the address
+        host = host.partition("%")[0]
+    host = _ENCODED.sub(_decode_unreserved, host)
+    host = unicodedata.normalize("NFKC", host).casefold()
+    if not host.isascii():
+        # kept as it is if it can't be encoded: compared as such
+        with contextlib.suppress(UnicodeError):
+            host = host.encode("idna").decode("ascii")
+    return _canonical_ip(host.rstrip("."))
+
+
+def _canonical_ip(host: str) -> str:
+    """Get the canonical form of a host that is an IP address.
+
+    Args:
+        host: Host, lowercase, without brackets.
+
+    Returns:
+        The IP address in its canonical form (IPv6 addresses without a
+        zone ID, e.g., `%25eth0`, which clients may accept; IPv4-mapped
+        IPv6 addresses, e.g., `::ffff:10.0.0.5`, as the IPv4 address), or
+        the host as it is.
+    """
+    with contextlib.suppress(ValueError):
+        address = ipaddress.ip_address(host.partition("%")[0] if ":" in host else host)
+        if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+            return str(address.ipv4_mapped)
+        return str(address)
+    if _LEGACY_IPV4.fullmatch(host):
+        with contextlib.suppress(OSError):
+            return str(ipaddress.IPv4Address(socket.inet_aton(host)))
+    return host
+
+
+def _split_origin(url: str) -> tuple[str, str]:
+    """Split a URL into its origin and path, without query or fragment.
+
+    Args:
+        url: URL with a scheme.
+
+    Returns:
+        `<scheme>://<authority>` as spelled, and the path after its first
+        `/`.
+    """
+    scheme, _, rest = url.partition("://")
+    authority, _, path = _QUERY_OR_FRAGMENT.split(rest, maxsplit=1)[0].partition("/")
+    return f"{scheme}://{authority}", path
+
+
+def _segments(path: str) -> list[str]:
+    """Get the segments of a path as servers may resolve it.
+
+    Percent-decoded up to `_MAX_DECODINGS` times, backslashes read as
+    slashes, segments cut at `;` (path parameters), empty and `.` segments
+    dropped and `..` segments resolved.
+
+    Args:
+        path: Path, without query or fragment.
+
+    Returns:
+        Segments.
+    """
+    for _ in range(_MAX_DECODINGS):
+        decoded = unquote(path)
+        if decoded == path:
+            break
+        path = decoded
+    resolved: list[str] = []
+    for segment in path.replace("\\", "/").split("/"):
+        name = segment.split(";")[0]
+        if name == "..":
+            if resolved:
+                resolved.pop()
+        elif name not in ("", "."):
+            resolved.append(name)
+    return resolved
+
+
 class InvalidUrl(ValueError):
     """A URL can't be mapped safely (e.g., it has dot segments)."""
 
 
+SPELLING_MESSAGE = (
+    "URLs must have no control characters or leading or trailing spaces, and"
+    " URLs at the host of a Node's storage or of the logical work dir must be"
+    " spelled as its prefix (scheme, host and port as in the prefix, no user"
+    " information) if their path could resolve to the prefix or below"
+)
+"""Message of `InvalidUrl` for other spellings of URLs at storage hosts."""
+
 UNSAFE_MESSAGE = (
-    "paths in the work dir must not have dot segments, backslashes, '?',"
-    " '#', whitespace or double percent-encoding"
+    "paths in the logical work dir or at a Node's storage must not have dot"
+    " segments, backslashes, percent-encoding ('%'), '?', '#', whitespace or"
+    " control characters"
 )
 """Message of `InvalidUrl` for unsafe paths."""
 
@@ -355,6 +631,14 @@ class StorageMap:
 
     prefix: str
     nodes: Mapping[str, str] = field(hash=False)
+
+    def __post_init__(self) -> None:
+        """Keep a read-only copy of the Nodes' prefixes.
+
+        The spelling check caches the prefixes' hosts (`_prefix_hosts`),
+        so the mapping must not change afterwards.
+        """
+        object.__setattr__(self, "nodes", MappingProxyType(dict(self.nodes)))
 
     @classmethod
     def from_config(cls, config: LocationIndexConfig) -> "StorageMap":
@@ -388,17 +672,113 @@ class StorageMap:
         """
         return _below(normalize(url), self.prefix)
 
-    def physical(self, path: str, node: str) -> str:
+    def physical(self, path: str, node: str, segment: str | None = None) -> str:
         """Get the physical URL of a logical path at a Node.
 
         Args:
             path: Path below the logical prefix (cf. `relative()`).
             node: Name of a configured Node.
+            segment: Sub-prefix of the owner (cf. `owner_segment()`), if
+                the work dir isn't shared.
 
         Returns:
             Physical URL.
         """
-        return f"{self.nodes[node]}{path}"
+        if segment is None:
+            return f"{self.nodes[node]}{path}"
+        return f"{self.nodes[node]}{segment}/{path}"
+
+    def check_spelling(self, url: str) -> None:
+        """Check a URL that is neither logical nor at a Node.
+
+        Storage clients may read other spellings of a URL (e.g., with user
+        information, another scheme or port, a trailing dot of the host, a
+        tab, `//` or `/./` in the path) as a URL below a prefix, which would
+        bypass the mapping. A URL at the host of a prefix, as clients may
+        read it (cf. `_client_host()`), must not have a path that resolves
+        to the prefix or below it (cf. `_segments()`): only `relative()` and
+        `locate()` may match those.
+
+        Args:
+            url: URL that neither `relative()` nor `locate()` matched.
+
+        Raises:
+            InvalidUrl: The URL has control characters or leading or trailing
+                spaces, or is at the host of the logical prefix or of a
+                Node's prefix with a path that resolves to the prefix or
+                below.
+        """
+        if _CONTROL.search(url) or url != url.strip(" "):
+            raise InvalidUrl(SPELLING_MESSAGE)
+        # as Python reads it, and as WHATWG URL parsers do (backslashes as
+        # slashes; a scheme followed by any number of slashes as `://`)
+        slashes = url.replace("\\", "/")
+        whatwg = _whatwg_scheme(slashes, self._hierarchical)
+        for reading in dict.fromkeys((url, slashes, whatwg)):
+            self._check_reading(reading)
+
+    def _check_reading(self, url: str) -> None:
+        """Check one reading of a URL that is neither logical nor at a Node.
+
+        Args:
+            url: URL as a client may read it.
+
+        Raises:
+            InvalidUrl: The URL is at the host of the logical prefix or of a
+                Node's prefix, with a path that resolves to the prefix or
+                below.
+        """
+        host = _client_host(url)
+        if host is None:
+            return
+        below = self._prefix_hosts.get(host)
+        if not below:
+            return
+        segments = _segments(_split_origin(url)[1])
+        if any(segments[: len(prefix)] == prefix for prefix in below):
+            raise InvalidUrl(SPELLING_MESSAGE)
+
+    @cached_property
+    def _hierarchical(self) -> frozenset[str]:
+        """Get the schemes that the spelling check reads with a host.
+
+        Returns:
+            The special schemes of WHATWG URL parsers and the schemes of
+            the prefixes (e.g., `s3`), lowercase.
+        """
+        prefixes = (self.prefix, *self.nodes.values())
+        return _SPECIAL_SCHEMES | {p.partition(":")[0] for p in prefixes}
+
+    @cached_property
+    def _prefix_hosts(self) -> dict[str | None, list[list[str]]]:
+        """Get the hosts of the prefixes, as clients may read them.
+
+        Computed once per mapping (frozen, so it can't go stale), so that
+        the spelling check of each URL costs one parse of the URL, not one
+        per prefix.
+
+        Returns:
+            The segments of the paths of the prefixes (cf. `_segments()`),
+            by their host (cf. `_client_host()`; `None` for prefixes
+            without one, which no URL's host matches).
+        """
+        hosts: dict[str | None, list[list[str]]] = {}
+        for prefix in dict.fromkeys((self.prefix, *self.nodes.values())):
+            segments = _segments(_split_origin(prefix)[1])
+            hosts.setdefault(_client_host(prefix), []).append(segments)
+        return hosts
+
+    @cached_property
+    def identity_node(self) -> str | None:
+        """Get the Node whose prefix is the logical prefix, if any.
+
+        Returns:
+            Name of the Node (e.g., a central storage), or `None`.
+        """
+        for name, prefix in self.nodes.items():
+            if prefix == self.prefix:
+                return name
+        return None
 
     def locate(self, url: str) -> tuple[str, str] | None:
         """Get the Node and logical path of a physical URL.
@@ -469,6 +849,51 @@ def owner(
         principal.subject,
         principal.acting_for or "",
     )
+
+
+def owner_segment(owner: tuple[str, ...]) -> str:
+    """Get the sub-prefix of an owner's objects at each Node.
+
+    A fixed function of the owner (no secret), so that tools that stage
+    inputs for an owner can compute it, and so that it survives changes of
+    the store's key: the first `OWNER_SEGMENT_LENGTH` hex digits of the
+    SHA-256 of the owner as a compact JSON array (UTF-8, no spaces), e.g.,
+    `["https://issuer.example.org","user","alice",""]`. Isolation doesn't
+    depend on it being secret: every URL in the work dir or at a Node is
+    mapped into the caller's own sub-prefix.
+
+    Args:
+        owner: Owner (cf. `owner()`).
+
+    Returns:
+        Lowercase hex digits; no subject appears in object paths.
+    """
+    encoded = json.dumps(list(owner), separators=(",", ":"), ensure_ascii=False)
+    digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+    return digest[:OWNER_SEGMENT_LENGTH]
+
+
+def unqualified(path: str, segment: str) -> str | None:
+    """Get a path without the owner's directory that it starts with.
+
+    The directory must be the first segment, spelled exactly as
+    `owner_segment()` gives it (paths below a prefix are compared as
+    spelled, and have no percent-encoding or dot segments, cf.
+    `unsafe_path()`); only one is removed.
+
+    Args:
+        path: Path below the logical prefix or a Node's prefix.
+        segment: Sub-prefix of the caller (cf. `owner_segment()`).
+
+    Returns:
+        The path below the owner's directory (empty for the directory
+        itself), or `None` if the path doesn't start with it.
+    """
+    if path == segment:
+        return ""
+    if path.startswith(f"{segment}/"):
+        return path[len(segment) + 1 :]
+    return None
 
 
 class LocationIndex:
@@ -610,7 +1035,7 @@ class LocationIndex:
         return node, value.get(DIRECTORY_KEY) is True
 
     def record(self, path: str, node: str, directory: bool = False) -> None:
-        """Record the Node of a logical object (the latest write wins).
+        """Record the Node of a logical object (the latest record wins).
 
         Args:
             path: Path below the logical prefix; a trailing `/` marks a
@@ -640,8 +1065,16 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
     `forward` (per attempt): rewrites the URL of each logical input to the
     physical URL at the Node that the index names for it (or the default
     Node); records the outputs below a Node's prefix for the `response`
-    phase. `response` (the accepted attempt): records those outputs in the
-    index.
+    phase. Unless `shared_work_dir`, every URL in the work dir or at a Node
+    is mapped into the caller's directory (`owner_segment()`), and tasks
+    without an owner that use them are refused (403); URLs elsewhere get
+    the spelling check (`StorageMap.check_spelling()`, 400).
+
+    `response` (the accepted attempt): records those outputs in the index.
+    FOCA has no hook for the end of a task, so the index follows the order
+    in which backends accept tasks: of two tasks that write one path at
+    different Nodes, it names the Node of the one accepted last, even if the
+    other writes last.
 
     Attributes:
         settings: Validated admin settings.
@@ -664,11 +1097,21 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
     def setup(self, config: LocationIndexConfig) -> None:
         """Keep the settings; idempotent.
 
+        Warns if the work dir is shared by all owners.
+
         Args:
             config: Validated admin settings.
         """
         self.settings = config
         self.storage = StorageMap.from_config(config)
+        if config.shared_work_dir:
+            logger.warning(
+                "%r: shared_work_dir is on: all owners share one layout below"
+                " each Node's prefix, so where backends can access a Node's"
+                " storage, any owner's tasks can read, overwrite or delete the"
+                " objects of others; use it for single-tenant deployments only",
+                self.id,
+            )
 
     def inputs(self, payload: Any) -> list[MutableMapping[str, Any]]:
         """Get the inputs of a request that have URLs.
@@ -685,14 +1128,16 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
         """
         raise NotImplementedError
 
-    def outputs(self, payload: Any) -> list[Mapping[str, Any]]:
+    def outputs(self, payload: Any) -> list[MutableMapping[str, Any]]:
         """Get the outputs of a request that have URLs.
 
         Args:
-            payload: Payload of the outbound request.
+            payload: Payload of the outbound request (changeable).
 
         Returns:
-            Outputs, each a mapping whose `url` is a string.
+            Outputs, each a mapping whose `url` is a string; changes to
+            them change the payload (outputs at Nodes are mapped into the
+            owner's sub-prefix).
 
         Raises:
             NotImplementedError: Always; subclasses implement it.
@@ -707,9 +1152,13 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
             ctx: Context of the call.
 
         Raises:
-            Rejected: An input or output URL in the work dir or at a Node
-                is unsafe (400); an output is in the logical work dir, but
-                no Node's storage; an input's location is unknown and
+            Rejected: The request has more than `max_task_urls` input and
+                output URLs in total (422, before any other check); an
+                input or output URL in the work dir or at a Node is unsafe,
+                or another spelling of one (400); the request uses the work
+                dir or a Node's storage, but has no owner, and the work dir
+                isn't shared (403); an output is in the logical work dir,
+                but no Node's storage; an input's location is unknown and
                 there's no default Node; the request has more than
                 `max_urls` logical inputs or outputs at Nodes, needs more
                 than `max_lookups` store reads, or exceeds the owner's
@@ -720,19 +1169,40 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
                 `max_ttl` (the step fails for every task).
         """
         ctx.state.pop("written", None)
-        self._check_window(ctx)
         inputs = self.inputs(outbound.payload)
+        total = len(inputs) + len(self.outputs(outbound.payload))
+        if total > self.settings.max_task_urls:
+            raise Rejected(
+                f"At most {self.settings.max_task_urls} input and output URLs"
+                " per request",
+                status=422,
+            )
+        self._check_window(ctx)
         logical: list[tuple[MutableMapping[str, Any], str]] = []
+        at_nodes: list[tuple[MutableMapping[str, Any], str, str]] = []
         for item in inputs:
             try:
                 path = self.storage.relative(item["url"])
-                if path is None:
-                    self.storage.locate(item["url"])  # unsafe paths at Nodes
+                located = self.storage.locate(item["url"]) if path is None else None
+                if path is None and located is None:
+                    self.storage.check_spelling(item["url"])
             except InvalidUrl as exc:
-                raise Rejected(f"Input URL {item['url']!r}: {exc}") from exc
+                raise Rejected(f"Input URL {shown(item['url'])}: {exc}") from exc
             if path is not None:
                 logical.append((item, path))
-        written = self._written(outbound.payload)
+            elif located is not None:
+                at_nodes.append((item, *located))
+        outputs = self._outputs_at_nodes(outbound.payload)
+        segment = self._segment(ctx, bool(logical or at_nodes or outputs))
+        moved = 0
+        if segment is not None and self.settings.owner_qualified_urls:
+            before = len(logical)
+            qualified = self._unqualify(logical, at_nodes, outputs, segment)
+            # logical inputs read in place at the central Node
+            moved = before - len(logical)
+            if qualified:
+                ctx.record("owner_qualified_urls", qualified)
+        written = self._written(outputs)
         if (
             len(logical) > self.settings.max_urls
             or len(written) > self.settings.max_urls
@@ -757,7 +1227,7 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
                 node = self.settings.default_node
                 if node is None:
                     raise Rejected(
-                        f"Input URL {item['url']!r} is in the logical work dir,"
+                        f"Input URL {shown(item['url'])} is in the logical work dir,"
                         " but its location is unknown",
                         status=422,
                     )
@@ -766,8 +1236,12 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
                 counts["index"] += 1
             if here is not None and node != here:
                 counts["remote"] += 1
-            item["url"] = self.storage.physical(path, node)
-        if logical:
+            item["url"] = self.storage.physical(path, node, segment)
+        if segment is not None:
+            self._isolate([*at_nodes, *outputs], segment)
+        if moved and here is not None and here != self.storage.identity_node:
+            counts["remote"] += moved
+        if logical or moved:
             ctx.record("inputs_from_index", counts["index"])
             ctx.record("inputs_at_default_node", counts["default"])
             if here is not None:
@@ -845,15 +1319,17 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
         """
         return False
 
-    def _written(self, payload: Any) -> list[tuple[str, str, bool]]:
+    def _outputs_at_nodes(
+        self, payload: Any
+    ) -> list[tuple[MutableMapping[str, Any], str, str]]:
         """Get the outputs that are written to a Node's storage.
 
         Args:
             payload: Payload of the outbound request.
 
         Returns:
-            Node name, logical path and whether it's a directory, of each
-            output below a Node's prefix, without duplicates, in order.
+            Each output below a Node's prefix, with the Node's name and the
+            output's path below the prefix (its logical path), in order.
 
         Raises:
             Rejected: An output's path at a Node, or in the logical work
@@ -861,26 +1337,147 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
                 but no Node's storage (422): it would be written where the
                 index can't find it.
         """
-        found: dict[tuple[str, str], bool] = {}
+        found: list[tuple[MutableMapping[str, Any], str, str]] = []
         for item in self.outputs(payload):
             url = item["url"]
             try:
                 located = self.storage.locate(url)
                 logical = self.storage.relative(url) if located is None else None
+                if located is None and logical is None:
+                    self.storage.check_spelling(url)
             except InvalidUrl as exc:
-                raise Rejected(f"Output URL {url!r}: {exc}") from exc
+                raise Rejected(f"Output URL {shown(url)}: {exc}") from exc
             if logical is not None:
                 raise Rejected(
-                    f"Output URL {url!r} is in the logical work dir; outputs"
+                    f"Output URL {shown(url)} is in the logical work dir; outputs"
                     " must be written to a Node's storage",
                     status=422,
                 )
             if located is not None:
-                node, path = located
-                directory = path.endswith("/") or self.is_directory(item)
-                key = (node, path.rstrip("/"))
-                found[key] = found.get(key, False) or directory
+                found.append((item, *located))
+        return found
+
+    def _written(
+        self, outputs: list[tuple[MutableMapping[str, Any], str, str]]
+    ) -> list[tuple[str, str, bool]]:
+        """Get the index entries of the outputs at Nodes.
+
+        Args:
+            outputs: Outputs at Nodes, each with its Node and path (cf.
+                `_outputs_at_nodes()`).
+
+        Returns:
+            Node name, logical path and whether it's a directory, of each
+            output, without duplicates, in order.
+        """
+        found: dict[tuple[str, str], bool] = {}
+        for item, node, path in outputs:
+            directory = (
+                path.endswith("/")
+                or item["url"].endswith("/")
+                or self.is_directory(item)
+            )
+            key = (node, path.rstrip("/"))
+            found[key] = found.get(key, False) or directory
         return [(node, path, directory) for (node, path), directory in found.items()]
+
+    def _segment(self, ctx: Context, used: bool) -> str | None:
+        """Get the sub-prefix of the caller's objects.
+
+        Args:
+            ctx: Context of the call.
+            used: Whether the request has URLs in the work dir or at a
+                Node's storage.
+
+        Returns:
+            Sub-prefix (cf. `owner_segment()`), or `None` if the work dir is
+            shared or the request doesn't use it.
+
+        Raises:
+            Rejected: The request uses the work dir, which isn't shared,
+                but has no owner (403): its objects would belong to nobody.
+        """
+        if self.settings.shared_work_dir or not used:
+            return None
+        parts = owner(
+            ctx.principal,
+            unattributed_clients=self.settings.index_unattributed_clients,
+        )
+        if parts is None:
+            raise Rejected(
+                "Tasks that use the logical work dir or a Node's storage need"
+                " an owner: an identified user, or a service client that names"
+                " the user it acts for",
+                status=403,
+            )
+        return owner_segment(parts)
+
+    def _unqualify(
+        self,
+        logical: list[tuple[MutableMapping[str, Any], str]],
+        at_nodes: list[tuple[MutableMapping[str, Any], str, str]],
+        outputs: list[tuple[MutableMapping[str, Any], str, str]],
+        segment: str,
+    ) -> int:
+        """Remove the caller's own directory from the paths of URLs.
+
+        For `owner_qualified_urls`: a URL that names the caller's directory
+        (`<prefix><owner>/...`) has the same path as the URL without it, so
+        that it is mapped into the directory once, and outputs share their
+        index entries with the plain URLs. A logical input that names the
+        directory, where a Node's prefix is the logical prefix (a central
+        Node), names that Node's object: it moves to the inputs at Nodes,
+        without index lookup, so that files that an engine staged there
+        itself are read there. Other owners' directories stay in the paths
+        (cf. `unqualified()`).
+
+        Args:
+            logical: Logical inputs, each with its path (changed in place).
+            at_nodes: Inputs at Nodes, each with its Node and path (changed
+                in place).
+            outputs: Outputs at Nodes, each with its Node and path (changed
+                in place).
+            segment: Sub-prefix of the caller.
+
+        Returns:
+            Number of URLs that named the caller's directory.
+        """
+        count = 0
+        for entries in (at_nodes, outputs):
+            for position, (item, node, path) in enumerate(entries):
+                plain = unqualified(path, segment)
+                if plain is not None:
+                    entries[position] = (item, node, plain)
+                    count += 1
+        central = self.storage.identity_node
+        plain_logical: list[tuple[MutableMapping[str, Any], str]] = []
+        for item, path in logical:
+            plain = unqualified(path, segment)
+            if plain is None:
+                plain_logical.append((item, path))
+                continue
+            count += 1
+            if central is None:
+                plain_logical.append((item, plain))
+            else:
+                at_nodes.append((item, central, plain))
+        logical[:] = plain_logical
+        return count
+
+    def _isolate(
+        self,
+        items: list[tuple[MutableMapping[str, Any], str, str]],
+        segment: str,
+    ) -> None:
+        """Map inputs and outputs at Nodes into the owner's sub-prefix.
+
+        Args:
+            items: Inputs and outputs at Nodes (changed in place), each with
+                its Node and path below the Node's prefix.
+            segment: Sub-prefix of the owner.
+        """
+        for item, node, path in items:
+            item["url"] = self.storage.physical(path, node, segment)
 
     def _check_window(self, ctx: Context) -> None:
         """Check that the store keeps the write budgets for their window.

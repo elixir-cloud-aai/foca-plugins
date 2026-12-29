@@ -10,6 +10,9 @@ Subgroups, with their plugins as `<subgroup>/<name>/`:
 
 - `example/`: [`noop`](example/noop/), the template of new plugins (never
   published).
+- `metrics/`: [`energy-label`](metrics/energy-label/), grades of the
+  energy that finished tasks requested, against earlier tasks of the same
+  tool.
 - `routing/`: [`random`](routing/random/), routing in random order;
   [`carbon`](routing/carbon/), routing by the estimated carbon
   emissions of a reference workload.

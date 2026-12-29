@@ -6,6 +6,48 @@ changes in the sections of the release notes (Breaking changes, Features,
 Security, Fixes, Documentation, Maintenance; empty ones left out), each
 entry with its issue and pull request numbers (see "Releasing" in the docs).
 
+## 0.2.1
+
+Support for FOCA 0.25: the plugin now installs alongside FOCA 0.24 and
+0.25; it comes with the decryption image
+`elixircloud/foca-plugin-tes-data-crypt4gh-decrypt:0.2.1` on an updated
+base image (set the plugin's `image` to its digest to use it); it changes
+nothing else.
+
+### Maintenance
+
+- Update the base image of the decryption image
+  (`python:3.13-slim-trixie`, new digest) (#190, #191).
+- Support FOCA 0.25 (`foca>=0.24.0,<0.26`), tested against FOCA 0.24.0,
+  FOCA 0.25.0 and FOCA's `dev` branch (#180, #181).
+
+## 0.2.0
+
+Moves to FOCA 0.24: the plugin now requires FOCA 0.24 and no longer
+installs alongside FOCA 0.19 to 0.23 (use 0.1.1 there); it comes with
+the decryption image
+`elixircloud/foca-plugin-tes-data-crypt4gh-decrypt:0.2.0` on an updated
+base image; it changes nothing else.
+
+### Breaking changes
+
+- Require FOCA 0.24 (`foca>=0.24.0,<0.25`): FOCA 0.19 to 0.23 are no
+  longer supported (use 0.1.1 there). From release train 0.5.0 on, all
+  plugins support the current FOCA minor version only; tested against
+  FOCA 0.24.0 and FOCA's `dev` branch (#136, #137, #148, #149).
+
+### Documentation
+
+- Link the changelog, the image's files and the end-to-end test by
+  absolute URL in the README, so that the links work on PyPI (#146, #147).
+
+### Maintenance
+
+- Update the base image of the decryption image
+  (`python:3.13-slim-trixie`, new digest) (#102).
+- Run the end-to-end test on proTES 0.10.0 with FOCA 0.24.0 installed over
+  its FOCA 0.23, until a proTES release is on FOCA 0.24 (#148, #149).
+
 ## 0.1.1
 
 Support for FOCA 0.23: the plugin now installs alongside FOCA 0.19 to

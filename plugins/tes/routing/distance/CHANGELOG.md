@@ -7,7 +7,43 @@ Features, Security, Fixes, Documentation, Maintenance; empty ones left
 out), each entry with its issue and pull request numbers (see "Releasing"
 in the docs).
 
-## Unreleased
+## 0.3.1
+
+Support for FOCA 0.25: the plugin now installs alongside FOCA 0.24 and
+0.25; its code is unchanged, and the README says more about its limits
+together with `tes.data.placement` and about the GeoIP database in a gateway
+image.
+
+### Documentation
+
+- Say in the README that `measure_input_bytes` measures inputs at a
+  Node's prefix at the URL that the client gave, not in the owner
+  directory that `tes.data.placement`, from 0.2.0 on, maps them into: don't
+  combine it with placement (0.1.0, or later versions with their owner
+  directories) (#161, #165).
+- Show in the README only how to add the GeoIP database to a gateway
+  image; the docs page "Gateway images" describes the rest (#105,
+  #179).
+
+### Maintenance
+
+- Support FOCA 0.25 (`foca>=0.24.0,<0.26`), tested against FOCA 0.24.0,
+  FOCA 0.25.0 and FOCA's `dev` branch (#180, #181).
+
+## 0.3.0
+
+The plugin can now record the bytes of each routed task's inputs per
+location (opt-in, `measure_input_bytes`, off by default), so that data
+locality can be measured; with the default settings it routes as 0.2.0
+did. It now requires FOCA 0.24 and no longer installs alongside FOCA
+0.19 to 0.23 (use 0.2.0 there).
+
+### Breaking changes
+
+- Require FOCA 0.24 (`foca>=0.24.0,<0.25`): FOCA 0.19 to 0.23 are no
+  longer supported (use 0.2.0 there). From release train 0.5.0 on, all
+  plugins support the current FOCA minor version only; tested against
+  FOCA 0.24.0 and FOCA's `dev` branch (#136, #137, #148, #149).
 
 ### Features
 
@@ -21,6 +57,19 @@ in the docs).
   `input_bytes`, `located_input_bytes` and `local_input_bytes` (bytes
   within `local_distance_km` of each candidate, in the order returned),
   counts and bytes only (#119, #120).
+
+### Documentation
+
+- Link `generic.routing.random` by absolute URL in the README, so that the
+  link works on PyPI (#136, #137).
+- Warn that `measure_input_bytes` sends `HEAD` requests to URLs that
+  clients choose with the gateway's address, and returns the sizes to the
+  task's owner (#146, #147).
+- Note that FOCA 0.24.0 bounds its resolver threads (#146, #147,
+  #148, #149).
+- Add a limit for pipelines with `tes.data.placement`, where the plugin
+  sees logical URLs (#146, #147).
+- Link the changelog by absolute URL in the README (#146, #147).
 
 ## 0.2.0
 
