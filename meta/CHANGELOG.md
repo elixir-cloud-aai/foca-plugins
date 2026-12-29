@@ -54,18 +54,19 @@ of this train. Pins:
   reports what it used, with the collector image
   `foca-plugin-tes-metrics-usage-collector` 0.1.0 (`linux/amd64` and
   `linux/arm64`); proTES reads the values from 0.11.0 on, if its accounting
-  is enabled (#162, #166, #199, #201).
+  is enabled (#162, #166, #199, #201, #203).
 - Pin `tes.cache.tasks` 0.1.0 in the extras `tes`, `tes-cache` (new) and
   `experimental`: a first executor hashes the inputs of a task at the TES
   service, with the image `foca-plugin-tes-cache-tasks-hashstep` 0.1.0
   (`linux/amd64`), and the plugin counts the tasks that could have been
   copied, with the run time and core-seconds that this would have saved
-  (#107, #112, #139, #140, #144, #199).
+  (#107, #112, #139, #140, #144, #199, #203).
 
 ### Fixes
 
 - Pin `tes.data.placement` 0.3.1, which no longer refuses later stages of
-  accepted tasks if the owner's write budget is used up (#199, #200, #202).
+  accepted tasks if the owner's write budget is used up (#199, #200, #202,
+  #203).
 
 ## 0.7.0
 

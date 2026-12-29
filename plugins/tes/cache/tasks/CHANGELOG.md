@@ -62,7 +62,7 @@ to the tasks of the backends that you list.
 - Link the changelog, the design and the Dockerfile by absolute URL in the
   README, so that the links work on PyPI (#146, #147, #193, #195).
 - Say in the README how to look up and verify the image of the hash step, and
-  which proTES version the plugin needs (#199).
+  which proTES version the plugin needs (#199, #203).
 
 ### Maintenance
 
