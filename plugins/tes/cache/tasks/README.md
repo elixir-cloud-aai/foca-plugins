@@ -21,8 +21,8 @@ any task.
 | Maturity | experimental |
 | Data transfers | none |
 | Data stored | per owner and pre-key, hashes of input bytes with task identifiers, backends and run times; per task, the hash step's nonce; daily counters (see [Data stored](#data-stored)) |
-| FOCA | 0.24 and 0.25 (`>=0.24.0,<0.26`) |
-| Gateway | proTES with the hook of finished stages (after 0.10.0, [proTES#614](https://github.com/elixir-cloud-aai/proTES/pull/614)) |
+| FOCA | 0.25 (`>=0.25.0,<0.26`) |
+| Gateway | proTES, the first release after 0.11.0 or later (see [Gateway](#gateway)) |
 
 The design, its limits and the tests that shaped it are in
 [`DESIGN.md`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/cache/tasks/DESIGN.md).
@@ -46,13 +46,8 @@ The design, its limits and the tests that shaped it are in
    - `cache.network` with any value but `false` (the task declares that it
      uses the network, so its result may depend on what the network
      answers): no hash step (`network`).
-3. Checks that the task can be cached, and computes its parts of the
-   **pre-key**: each executor's image, command, environment, working
-   directory, standard streams and `ignore_error`; the paths and types of
-   inputs, with the SHA-256 of inline contents; the paths, types and path
-   prefixes of outputs; the volumes. Not addresses, names, tags, CPU or
-   memory. Tasks that can't be cached run as they are, without the step
-   (see [Annotations](#annotations) for the reasons):
+3. Checks that the task can be cached. Tasks that can't run as they are,
+   without the step (see [Annotations](#annotations) for the reasons):
    - no input with an address (only inline inputs, as in download tasks
      whose command holds the URL: what is behind it may change);
    - an image without digest (by default; with `require_image_digest:
@@ -69,8 +64,14 @@ The design, its limits and the tests that shaped it are in
      interpreter or libraries, and make it print a hash of its choice. Near
      misses such as `/usr2` are fine.
 
-`forward` (each attempt): adds the hash step if the backend is listed in
-`backends`, and the task fits:
+`forward` (each attempt) checks the task again as it is sent, as later
+plugins may have changed it, and computes its **pre-key**: each executor's
+image, command, environment, working directory, standard streams and
+`ignore_error`; the paths and types of inputs, with the SHA-256 of inline
+contents; the paths, types and path prefixes of outputs; the volumes; the
+backend and the step's version and image. Not addresses, names, tags, CPU
+or memory. It adds the hash step if the backend is listed in `backends`,
+and the task fits:
 
 - the backend's label `tes.version` doesn't say TES 1.0 (`tes_1_0`; list
   only backends that run TES 1.1 or later);
@@ -102,6 +103,17 @@ the gateway's task identifier (`ctx.task_id`) before the task is sent; a
 task whose record can't be stored gets no step (`store_error`). The task
 that the gateway stores, which its owner sees, stays without the step.
 
+**If the backend refuses the task with the step**, FOCA sends it to the same
+backend once more, before any other, and the plugin leaves the step out
+(`refused`); the changes of other plugins are made again. This covers the
+refusals in the gateway's `plugins.defaults.refusal_retry_reasons` (by
+default `http_400`, `http_413` and `http_422`), whatever their cause: the
+gateway can't tell whether it was the step. Tasks without the step aren't
+sent again.
+
+Further stages of a task, such as the one of the safety rule below, get no
+step.
+
 `response`: records whether the accepted task got the step (`cache:
 hashed`) or why not (`cache: skipped`, `reason`).
 
@@ -114,9 +126,11 @@ backend that ran it,
    `SYSTEM_ERROR`) and nothing proves that the user's command started (no
    exit code, start or end time, or output of an executor after the
    step's, in any task log), the plugin asks proTES to run the owner's
-   task once more without the step (stage `normal`, the task as the owner
-   created it, at the same backend), so that a step that couldn't start
-   never reaches the owner as a failure;
+   task once more without the step (stage `normal`, at the same backend),
+   so that a step that couldn't start doesn't reach the owner as a
+   failure. proTES runs the `forward` phase of the task's pipeline for it,
+   so it has the changes of other plugins, for example the owner's
+   directories of `tes.data.placement`;
 2. otherwise, the owner sees all executor logs but the step's, and, if
    the user's command started and proTES got the view `FULL`, the plugin
    searches the step's log (standard output and error, as TES services may
@@ -134,7 +148,9 @@ backend that ran it,
      as without line.
 
 Each task is counted once, also if proTES calls the hook again for the
-same stage. Later stages (`normal`) are left alone.
+same stage. Tasks without the step, and later stages (`normal`), keep all
+their executor logs: without the view `FULL`, proTES would hide them, so
+the plugin names them all.
 
 ### Annotations
 
@@ -161,8 +177,12 @@ Codes only, in the gateway's provenance records: `cache` (`hashed`,
 | `no_ram` | `response` | The task requests no memory, and the backend has no `default_ram_gb` |
 | `step_memory` | `response` | Fewer files and directories fit into the step's share of the task's memory than the task has inputs |
 | `task_too_large` | `response` | The task with the step is larger than the backend's `max_task_bytes` |
+| `refused` | `response` | The backend refused the task with the step, and accepted it without |
 | `owner_budget` | `response` | The owner's tasks with the step today (UTC) reached `owner_daily_tasks` |
 | `store_error` | `response` | The step's record or the owner's budget couldn't be stored |
+
+The reasons of the phase `request` can also come up in `response`, if a
+later plugin changed the task.
 
 ### Report
 
@@ -179,6 +199,15 @@ no personal data), until the store's `max_ttl`:
 | `skipped` | Tasks whose step skipped the inputs (`skip=<reason>`) |
 | `no_line` | Tasks with the step but without a valid line |
 | `reruns` | Tasks that the safety rule ran once more without the step |
+
+With proTES and its MongoDB, read them in the database of the tasks:
+
+```javascript
+db.plugin_store.find(
+  { ns: "foca-plugin-tes-cache-tasks", key: /^report:/ },
+  { _id: 0, key: 1, n: 1 },
+).sort({ key: 1 })
+```
 
 Per task, the store keeps a mark that it was counted (an atomic
 counter), by the task's identifier, for `cache_ttl`. Counters and marks
@@ -211,6 +240,32 @@ output makes the next step miss, where a copy would have kept the bytes.
   client acts for, and gives the hook the backend's finished task as the
   backend reported it.
 
+### Gateway
+
+The plugin needs a gateway that calls `on_stage_finished`, runs the
+`forward` phase for later stages, and has FOCA 0.25 (which retries refused
+tasks): **proTES, the first release after 0.11.0**
+([proTES#661](https://github.com/elixir-cloud-aai/proTES/pull/661)).
+
+- proTES 0.11.0 and earlier can't run it: they need an older FOCA, which the
+  plugin's requirement excludes, so installing both fails. Don't force it:
+  a task refused because of the step would fail, and the rerun of the safety
+  rule would lack the changes of other plugins.
+- When you upgrade from 0.11.0, stop all of its workers before you enable
+  the plugin (see "To the next version" in proTES' upgrade guide): they
+  send later stages without the `forward` phase.
+- proTES starts only with a key secret of the plugin store
+  (`plugins.defaults.store.key_secret`, or the environment variable
+  `FOCA_PLUGINS_STORE_KEY_SECRET`), as the plugin keeps data of several
+  users.
+- Keep `custom.task_stages.max_stages` at 2 (the default) or more, or the
+  safety rule can't run a task again, and
+  `custom.controllers.post_task.max_log_size` above 0,
+  or nothing is counted.
+- On a gateway with FOCA 0.25 but without `on_stage_finished`, don't list
+  any `backends`: tasks would get the step, but nothing would read it, hide
+  its log or run failed tasks again.
+
 ### Limits
 
 - **Counting only.** No task is stopped or copied: the step always exits
@@ -219,14 +274,17 @@ output makes the next step miss, where a copy would have kept the bytes.
   volume at, below or above `/.tes-cache`, `/usr`, `/lib`, `/lib64`,
   `/bin`, `/sbin` or `/etc` get no step and aren't counted (see [What it
   does](#what-it-does) and [Hash step](#hash-step)).
-- **A backend that refuses the task with the step** fails that attempt;
-  the gateway then tries the next candidate, which may get the step too.
-  The plugin can't send the same task to the same backend once more
-  without the step: FOCA's plugin API has no hook for it yet
-  ([foca#874](https://github.com/elixir-cloud-aai/foca/issues/874); see
-  [`DESIGN.md`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/cache/tasks/DESIGN.md)). `max_task_bytes` keeps the known cause, too
-  large tasks, away; with one candidate, a refusal reaches the client as a
-  failure.
+- **Refusals that aren't retried:** a backend that refuses the task with
+  the step for another reason than those of
+  `plugins.defaults.refusal_retry_reasons` (for example `http_503`) fails
+  that attempt, as without the plugin, and the gateway tries the next
+  candidate. A server error leaves open whether the backend has the task,
+  so it is never sent again. `max_task_bytes` keeps the known cause, too
+  large tasks, away: some backends answer them with a server error. Don't
+  set it above the gateway's own limit for inline contents (proTES'
+  `custom.controllers.post_task.max_inline_content`, 128 KiB by default): a
+  task that is too large only with the step's request file isn't sent to
+  the backend at all.
 - **Owner scope:** tasks are never compared across owners, also not
   across users that one service client acts for. That needs the gateway
   to name the user in FOCA's `Principal.acting_for` (proTES after 0.10.0,
@@ -234,22 +292,27 @@ output makes the next step miss, where a copy would have kept the bytes.
   With `cache_unattributed_clients`, such a client is one owner, and
   **all users behind it share its entries**: turn it on only for clients
   that act for one user.
-- **The hook** is proTES' (`on_stage_finished`), not FOCA's: on other
-  gateways, the plugin adds the step but never reads it, and the step's
-  log stays visible. proTES needs `custom.task_stages.max_stages` of at
-  least 2 (the default) for the safety rule.
 - **Logs:** the line is read only from the view `FULL`; if proTES doesn't
   get it (for example, with `post_task.max_log_size: 0`), or the TES
   service can't read the log (TESK reads logs from live pods), the task
   isn't counted (`no_line`), and the safety rule decides only from the
   logs it got.
+- **If the rerun can't be sent**, the task ends as its first stage did, with
+  a system log that says so: if it is being canceled, if another plugin
+  rejects the stage (for example, `tes.data.placement` up to 0.3.0 for owners
+  whose write budget is used up,
+  [#200](https://github.com/elixir-cloud-aai/foca-plugins/issues/200)), or if
+  proTES has no snapshot of the `forward` phase, as another plugin's state
+  holds a signed URL or the states are too large. The owner may then see the
+  step's log.
 - **The safety rule** runs a task twice if its command started but left
   no proof (no exit code, time or output), as an engine retries a failed
   task; tasks that declare network use get no step.
 - **Records:** the step's record lives `cache_ttl` (7 days): a task that
   runs longer, or whose record the store lost or can't read when it
-  finishes, is treated as a task without the step (its log stays
-  visible, and the safety rule doesn't apply). This is an accepted
+  finishes, isn't counted, and **the safety rule doesn't apply**: if the
+  step couldn't start, the owner gets the failure. The step's log is still
+  hidden if the backend lists the task's executors. This is an accepted
   limit: the record is stored before the task is sent, so it needs a
   store failure or a task that runs longer than `cache_ttl`. Set
   `cache_ttl` above the longest run time of tasks.
@@ -261,7 +324,8 @@ output makes the next step miss, where a copy would have kept the bytes.
   `default_ram_gb`. `step_entry_bytes` (2 KiB) is above the measured
   1.5 KiB per entry with paths of 500 bytes; raise it for longer paths.
 - **Time:** the step's time counts against time limits of the TES
-  service (for example, Poiesis' 3600 s by default); `max_bytes` bounds
+  service (for example, Poiesis' 3600 s by default), and is part of the run
+  time in the gateway's usage records and estimates; `max_bytes` bounds
   its work.
 - **Poiesis** ends tasks whose pod is `Pending` for over 300 s, which
   init-container executors are until they're done
@@ -272,14 +336,11 @@ output makes the next step miss, where a copy would have kept the bytes.
   counted as a repeat of the same task with other resources.
 - **Volumes** are part of the pre-key by their paths only (in TES, empty
   directories that a task's executors share).
-- **Other plugins that change tasks in the `forward` phase** (for
-  example, `tes.data.placement`, which resolves logical URLs there): the
-  safety rule sends the owner's task as proTES stored it after the
-  `request` phase, and proTES doesn't run the `forward` phase for later
-  stages, so such a rerun lacks their changes and may fail. Don't combine
-  the plugin with them until
-  [proTES#617](https://github.com/elixir-cloud-aai/proTES/issues/617) runs
-  the `forward` phase for later stages (see [`DESIGN.md`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/cache/tasks/DESIGN.md)).
+- **Other plugins with a hook of finished stages:** proTES takes the first
+  answer other than `None`, by plugin ID. Don't combine the plugin with
+  [`tes.metrics.usage`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/metrics/usage/README.md#stage-hook-in-protes)
+  in one pipeline: for tasks with the step, that plugin can't hide the logs
+  of its own executors.
 - **Source backend:** FOCA doesn't tell hooks which attempt they serve.
   With `on_failure: skip` on the step, an attempt whose `forward` hook
   timed out is sent without the step, while the record of an earlier
@@ -431,8 +492,8 @@ does without the plugin.
 
 ## Data stored
 
-In FOCA's plugin store, keyed by hashes (HMACs if the operator set
-`plugins.defaults.store.key_secret`) of the owner's identity and the
+In FOCA's plugin store, keyed by hashes (HMACs with the store's key secret,
+which proTES requires, see [Gateway](#gateway)) of the owner's identity and the
 pre-key, or of the task identifier:
 
 - per owner and pre-key, for `cache_ttl`: up to `entry_tasks` items, each
@@ -448,8 +509,11 @@ pre-key, or of the task identifier:
 
 No task payloads, task URLs, file names, hashes of single files or
 tokens are stored (the step's record holds the backend's URL). The
-entries are personal data (they belong to an identifiable owner): set
-the key secret, and a `max_ttl` of the store that fits your retention.
+entries are personal data (they belong to an identifiable owner): set a
+`max_ttl` of the store that fits your retention.
+
+Between the stages of a task, proTES also stores the plugin's state with it:
+the `cache.mode`, and that the task got the step; nothing of the task.
 
 **Size.** Each task with the step adds about 0.9 KB as FOCA counts it
 (its record, about 0.45 KB; its mark, about 0.15 KB; a new entry,

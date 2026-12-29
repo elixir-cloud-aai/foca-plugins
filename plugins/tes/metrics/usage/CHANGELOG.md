@@ -6,6 +6,13 @@ sections of the release notes (Breaking changes, Features, Security, Fixes,
 Documentation, Maintenance; empty ones left out), each entry with its issue
 and pull request numbers (see "Releasing" in the docs).
 
+## Unreleased
+
+### Documentation
+
+- Name `tes.cache.tasks` in the README as a plugin that also defines the hook
+  `on_stage_finished`, and so can't be combined with this one (#139).
+
 ## 0.1.0
 
 The first release of the plugin (experimental): it measures what TES tasks

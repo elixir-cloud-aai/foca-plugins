@@ -20,9 +20,11 @@ docs).
   `max_outputs`, `max_inputs`, `immutable_urls`, `probe_etags`,
   `lineage_locations` and `max_lineage_checks` and the parameter `reuse`
   are gone; `step_image` is required, and `backends` lists the backends
-  whose tasks get the step. It needs proTES' hook of finished stages
-  (proTES#614). Configurations of the earlier, unreleased
+  whose tasks get the step. Configurations of the earlier, unreleased
   version are refused (#139).
+- Require FOCA 0.25 (`foca>=0.25.0,<0.26`) and the first proTES release
+  after 0.11.0, which runs the `forward` phase for later stages of tasks and
+  lets plugins ask for a retry of refused tasks (#139).
 
 ### Features
 
@@ -32,6 +34,10 @@ docs).
   the inputs that the TES service downloaded and prints one line with their
   combined hash, and its image `foca-plugin-tes-cache-tasks-hashstep`
   (#138, #140).
+- Run a failed task once more without the hash step if nothing proves that
+  the user's command started, and send a task that a backend refuses with
+  the step to the same backend once more without it; both keep the changes
+  of other plugins (#139).
 
 ### Security
 
@@ -55,6 +61,3 @@ docs).
 
 - Update the base image of the hash step image
   (`python:3.13-slim-trixie`, new digest) (#190, #191).
-- Require FOCA 0.24 or 0.25 (`foca>=0.24.0,<0.26`), as all plugins do;
-  tested against FOCA 0.24.0, FOCA 0.25.0 and FOCA's `dev` branch (#136,
-  #137, #148, #149, #180, #181).

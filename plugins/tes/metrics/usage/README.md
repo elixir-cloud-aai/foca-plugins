@@ -284,10 +284,10 @@ first answer other than "finish"; errors, timeouts and invalid answers
 count as "finish". So the hiding of the added executors' logs fails, and
 the untrimmed logs are stored, if another plugin with this hook answers
 first, or if the hook fails. Don't combine this plugin with another plugin
-that defines the hook in the same preset (none in this repository does
-yet), and don't let clients depend on the hiding: they should take a failed
-task's exit code from the last executor log with a non-null `exit_code`,
-not from `logs[0].logs[0]`.
+that defines the hook in the same preset (such as `tes.cache.tasks`), and
+don't let clients depend on the hiding: they should take a failed task's
+exit code from the last executor log with a non-null `exit_code`, not from
+`logs[0].logs[0]`.
 
 ### With `tes.data.crypt4gh`
 

@@ -115,8 +115,7 @@ per-backend `max_task_bytes` keeps tasks with the step below that.
 FOCA's plugin API has no phase after a task finished (`response` runs
 when a backend accepted it). proTES calls a hook of its plugins, which
 FOCA doesn't define, when a stage of a task finished at its backend
-([proTES#613](https://github.com/elixir-cloud-aai/proTES/issues/613),
-[proTES#614](https://github.com/elixir-cloud-aai/proTES/pull/614)):
+([proTES#613](https://github.com/elixir-cloud-aai/proTES/issues/613)):
 `on_stage_finished(event, store)`, with the owner's task, the finished
 remote task (view `FULL` if proTES got it), the backend's URL and the
 stage. The plugin answers with the executor logs that the owner sees (all
@@ -130,7 +129,15 @@ gateway's task identifier in the `forward` phase (nonce, backend URL,
 image, entry key, mode), and checks that the finished task ran at that
 backend and begins with that image. Records are stored before the task is
 sent, so the hook never misses a step that was sent; a record the store
-can't keep means no step.
+can't keep means no step. If the record is lost or can't be read when the
+task finishes, the plugin neither counts the task nor runs it again: an
+accepted limit. It then still recognises the step by its command and the
+additional executor, only to hide its log.
+
+Without the view `FULL`, proTES shows no executor logs that no plugin
+names, as it can't know which ones a plugin would hide. So the plugin names
+all logs of tasks without the step then; with the view `FULL`, it leaves the
+answer to other plugins.
 
 The line is valid only with the task's nonce, which the owner never sees
 (the request file is added per attempt), so a user's command can't print
@@ -151,24 +158,33 @@ then runs twice, as when an engine retries a failed task; tasks that
 declare network use get no step. `CANCELED` and `PREEMPTED` tasks aren't
 run again: someone ended them on purpose, or the backend will.
 
-The issue also asks to send a task without the step if the backend
-**refuses** it with the step. FOCA's attempts move to the next backend
-after a refusal, a routing step can't list a backend twice, and proTES'
-stages start only after a task finished: no merged API lets a plugin
-resend a refused request to the same backend. The plugin therefore keeps
-tasks below the backend's `max_task_bytes`, the known cause of refusals,
-and the gap is open (an API in FOCA, for example a retry of an attempt
-with a changed payload, or in proTES), now designed in
-[foca#874](https://github.com/elixir-cloud-aai/foca/issues/874); the plugin is
-released only once it uses it.
+proTES runs the `forward` phase of the task's pipeline for the rerun
+([proTES#661](https://github.com/elixir-cloud-aai/proTES/pull/661)), so it
+has the changes that other plugins make there (for example,
+`tes.data.placement` mapping URLs into the owner's directories); this
+plugin adds nothing in later stages (`ctx.stage`). proTES keeps a snapshot
+for it with the plugins' states, and refuses states that hold signed URLs,
+which commands may contain, or that are large. A task without a snapshot
+gets no rerun, so the plugin keeps nothing of the task in its state: it
+computes the pre-key in the `forward` phase.
 
-The rerun is the owner's task as proTES stored it after the `request`
-phase: proTES relays later stages without running the `forward` phase
-again. Changes that other plugins make there (for example,
-`tes.data.placement` resolving logical URLs) are missing from it, so the
-plugin must not be combined with such plugins until proTES can run the
-`forward` phase for later stages
-([proTES#617](https://github.com/elixir-cloud-aai/proTES/issues/617)).
+A backend that **refuses** the task with the step gets it once more without
+the step. The plugin asks FOCA for that when it adds the step
+(`ctx.retry_on_refusal()`,
+[foca#874](https://github.com/elixir-cloud-aai/foca/issues/874)). FOCA then
+builds the request to the same backend anew and runs the `forward` phase
+again, so other plugins' changes are made again, and this plugin leaves the
+step out (`ctx.refusal_retry`) and removes its record. FOCA can't tell why a
+backend refused a task: any refusal of a task with the step for a reason in
+`plugins.defaults.refusal_retry_reasons` (by default 400, 413 and 422) is
+retried, once, which costs one request if the step wasn't the cause. An
+answer that leaves open whether the backend has the task, such as most
+server errors, is never retried. TES services that answer too large tasks
+that way are why `max_task_bytes` stays.
+
+Both need FOCA 0.25 and the first proTES release after 0.11.0. On older
+ones, a refused task would fail and a rerun would lack the changes of other
+plugins, so the plugin requires FOCA 0.25, which proTES 0.11.0 excludes.
 
 ## Counting
 
@@ -335,8 +351,6 @@ Also from the test:
 ## Not in this version
 
 - Stopping tasks and copying earlier outputs (phase 2).
-- Sending a task that a backend refused with the step once more without
-  it (no API for it, see "The safety rule").
 - Hashing outputs (TES has no checksums; a TES specification issue may add
   them).
 - Sharing entries across owners in a group, which would need consent and
