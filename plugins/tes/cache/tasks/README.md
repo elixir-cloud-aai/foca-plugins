@@ -338,7 +338,7 @@ tasks): **proTES, the first release after 0.11.0**
   that nothing counts twice. A task that ran while the earlier one was still
   running does count as a repeat if it finishes after it.
 - **Backends that list no executors** in finished tasks (TES requires them):
-  a task counts as one with the step only if its line is in the first log.
+  a task counts as one with the step only if its line is in the first executor's log of the last attempt.
   Otherwise the owner sees all logs, the step's too, and the safety rule
   doesn't apply, as the plugin can't tell whether the backend refused the
   step and ran the task without it.

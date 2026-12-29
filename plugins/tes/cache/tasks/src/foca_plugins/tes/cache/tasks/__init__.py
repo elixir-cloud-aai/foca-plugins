@@ -52,6 +52,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from foca_plugins.tes.cache.tasks.key import DIGEST, NotCacheable, pre_key, task_parts
 from foca_plugins.tes.cache.tasks.step import (
+    COMMAND,
     STEP_VERSION,
     add_step,
     all_logs,
@@ -753,8 +754,9 @@ def _has_step(remote: Mapping[str, Any], record: Mapping[str, Any]) -> bool:
         record: The task's step (cf. `_step_record()`).
 
     Returns:
-        Whether its first executor runs the step's image; if the remote task
-        lists no executors, whether the step's line is in its log.
+        Whether its first executor runs the step's image, with the step's
+        command if it names one (the owner may use the image too); if the
+        remote task lists no executors, whether the step's line is in its log.
     """
     executors = remote.get("executors")
     if (
@@ -764,7 +766,10 @@ def _has_step(remote: Mapping[str, Any], record: Mapping[str, Any]) -> bool:
     ):
         return find_line(remote, record["nonce"]) is not None
     first = executors[0]
-    return isinstance(first, Mapping) and first.get("image") == record["image"]
+    if not isinstance(first, Mapping) or first.get("image") != record["image"]:
+        return False
+    command = first.get("command")
+    return not command or (isinstance(command, Sequence) and tuple(command) == COMMAND)
 
 
 def _owner(principal: Principal) -> tuple[str, ...] | None:

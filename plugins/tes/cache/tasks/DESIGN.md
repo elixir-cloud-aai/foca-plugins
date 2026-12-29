@@ -129,7 +129,7 @@ The plugin knows a task has its step by the record it stored under the
 gateway's task identifier in the `forward` phase (nonce, backend URL,
 image, entry key, mode), and checks that the finished task ran at that
 backend and begins with that image. If the backend lists no executors, only
-the step's line in the first log proves the step: a record may be left of a
+the step's line in its log proves the step: a record may be left of a
 refused attempt whose task then ran without the step, and running the owner's
 command twice would be worse than no rerun. Records are stored before the task is
 sent, so the hook never misses a step that was sent; a record the store

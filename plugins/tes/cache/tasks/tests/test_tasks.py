@@ -1085,6 +1085,20 @@ def test_no_executors_listed(executors: Any, state: str, record: bool) -> None:
     assert report(h, "reruns") is None
 
 
+def test_owner_uses_the_step_image() -> None:
+    """The owner's executor in the step's image isn't taken for the step.
+
+    With a record left of a refused attempt, its command would run twice.
+    """
+    h = harness()
+    event = plain(finished(submit(h, make_task()), state="EXECUTOR_ERROR"))
+    own = {"image": STEP_IMAGE, "command": ["mine"]}
+    remote = {**event.remote, "executors": [own]}
+    event = StageFinished(**{**event.__dict__, "remote": remote})
+    assert stage(h, event) is None
+    assert report(h, "reruns") is None
+
+
 def test_no_executors_listed_with_line() -> None:
     """The step's line proves the step: it is hidden, and the task counted."""
     h = harness()
@@ -1277,6 +1291,7 @@ def test_has_step() -> None:
     assert not _has_step({"executors": ["x"]}, record)
     assert not _has_step({"executors": [{"image": MIRROR}]}, record)
     assert _has_step({"executors": [{"image": STEP_IMAGE}]}, record)
+    assert not _has_step({"executors": [{"image": STEP_IMAGE, "command": 1}]}, record)
 
 
 def test_store_fails_while_counting(caplog: pytest.LogCaptureFixture) -> None:
