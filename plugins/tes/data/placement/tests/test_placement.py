@@ -8,6 +8,7 @@ entry point, as gateway apps do.
 """
 
 from collections.abc import Iterator
+import copy
 from importlib.metadata import entry_points
 import time
 from typing import Any
@@ -115,10 +116,21 @@ def urls(payload: Any, name: str = "inputs") -> list[str]:
     return [item["url"] for item in payload[name]]
 
 
+class LaterStage(Context):
+    """Context of a later stage, also with FOCA 0.24, which has none.
+
+    Attributes:
+        stage: The stage.
+    """
+
+    stage: Any = "normal"
+
+
 def make_context(
     principal: Principal = ALICE,
     store: Any = None,
     state: dict[str, Any] | None = None,
+    cls: type[Context] = Context,
 ) -> Context:
     """Build the context of a hook call.
 
@@ -126,11 +138,12 @@ def make_context(
         principal: Caller.
         store: Plugin store.
         state: State of the plugin.
+        cls: Class of the context.
 
     Returns:
         Context.
     """
-    return Context(
+    return cls(
         api="tes",
         plugin_id=PLUGIN_ID,
         principal=principal,
@@ -641,6 +654,63 @@ def test_write_budget_is_not_checked_for_later_stages() -> None:
     with pytest.raises(PipelineRejected, match="budget") as info:
         h.run_forward(fi(), make_inbound(make_task(outputs=["s3://fi-work/c"])), ALICE)
     assert info.value.code == 422
+
+
+@pytest.mark.skipif(
+    not hasattr(PluginHarness, "run_forward_stage"),
+    reason="FOCA 0.24 has no later stages",
+)
+@pytest.mark.parametrize("known", [True, False])
+@pytest.mark.parametrize("written", ["run/x", "run/", "run/y"])
+def test_later_stage_reads_inputs_where_the_first_did(
+    known: bool, written: str
+) -> None:
+    """A task that replaces its input reads the old one in later stages, too.
+
+    The accepted first stage recorded the output, which it never wrote if it
+    failed: the index alone would send the later stage to the wrong Node.
+
+    Args:
+        known: Whether the index knows the input, or the default Node has it.
+        written: Path of the task's output, at the Node `fi`: the input,
+            the directory around it, or another file.
+    """
+    h: Any = harness()
+    foca_model: Any = model
+    if known:
+        submit(h, cz(), make_task(outputs=["https://cz.example.org/work/run/x"]))
+    task = make_task(["s3://work/run/x"], [f"s3://fi-work/{written}"])
+    outbound = h.run_forward_stage(
+        foca_model.StageInfo(name="normal", number=1),
+        copy.deepcopy(task),
+        fi(),
+        make_inbound(task),
+        ALICE,
+    )
+    assert urls(outbound.payload) == ["https://cz.example.org/work/run/x"]
+
+
+def test_later_stage_uses_kept_locations() -> None:
+    """Later stages use the first stage's locations, at Nodes that still exist."""
+    h = harness()
+    plugin = h.plugin.instance
+    assert isinstance(plugin, Placement)
+    kept = {"x": ["fi", "index"], "y": ["cz", "default"], "z": ["gone", "index"]}
+    ctx = make_context(store=h.store, state={"located": kept}, cls=LaterStage)
+    task = make_task(["s3://work/x", "s3://work/y", "s3://work/z"])
+    plugin.on_forward(outbound := make_outbound(copy.deepcopy(task)), ctx)
+    assert urls(outbound.payload) == [
+        "s3://fi-work/x",
+        "https://cz.example.org/work/y",
+        "https://cz.example.org/work/z",
+    ]
+    assert ctx.annotations["inputs_from_index"] == 1
+    assert ctx.annotations["inputs_at_default_node"] == 2
+    # the first stage forgets those of an earlier attempt
+    ctx = make_context(store=h.store, state={"located": kept})
+    plugin.on_forward(outbound := make_outbound(task), ctx)
+    assert urls(outbound.payload)[0] == "https://cz.example.org/work/x"
+    assert "located" not in ctx.state
 
 
 def test_write_budget_is_taken_once_per_request(host: PluginHost) -> None:
