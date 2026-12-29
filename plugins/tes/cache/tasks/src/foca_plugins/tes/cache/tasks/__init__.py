@@ -74,6 +74,10 @@ STEP_KEY = "step"
 BUDGET_KEY = "budget"
 """First part of the keys of the owners' daily budgets of tasks."""
 
+MAX_CORES = 10_000
+"""Most requested cores that are taken for real: the counters are shared by all
+owners and bounded, so one absurd request must not fill or falsify them."""
+
 BUDGET_TTL = 86400.0
 """Seconds that an owner's daily budget is kept (its key names the day)."""
 
@@ -572,8 +576,6 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         seconds = run_seconds(remote)
         cores = _cores(event.task)
         core_seconds = seconds * cores if seconds is not None and cores else None
-        if core_seconds is not None and not math.isfinite(core_seconds):
-            core_seconds = None  # an absurd number of cores
         counts: list[tuple[str, int]] = [("hashed", 1)]
         if repeat:
             counts.append(("repeats", 1))
@@ -852,9 +854,10 @@ def _cores(task: Mapping[str, Any]) -> float | None:
         task: TES task.
 
     Returns:
-        Cores, or `None` if it requests none.
+        Cores, or `None` if it requests none, or more than `MAX_CORES`.
     """
-    return _number(_resources(task).get("cpu_cores"))
+    cores = _number(_resources(task).get("cpu_cores"))
+    return cores if cores is not None and cores <= MAX_CORES else None
 
 
 def _entry_items(value: Any) -> list[dict[str, Any]]:

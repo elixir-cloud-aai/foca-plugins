@@ -196,7 +196,7 @@ no personal data), until the store's `max_ttl`:
 | `hashed` | Tasks whose step printed a hash, after the user's command started |
 | `repeats` | Those that could have been copied: an earlier task of the same owner had the same pre-key and hash (not with `cache.mode=refresh`) |
 | `saved_run_seconds` | Run time of the user's executors of the repeats, in seconds (where known) |
-| `saved_core_seconds` | That time multiplied by the requested CPU cores of each repeat (where both are known) |
+| `saved_core_seconds` | That time multiplied by the requested CPU cores of each repeat (where both are known; not for requests of more than 10000 cores) |
 | `skipped` | Tasks whose step skipped the inputs (`skip=<reason>`) |
 | `no_line` | Tasks with the step but without a valid line |
 | `reruns` | Tasks that the safety rule ran once more without the step |

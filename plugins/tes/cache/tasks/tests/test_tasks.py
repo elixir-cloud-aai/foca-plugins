@@ -898,10 +898,17 @@ def test_failed_after_start_counted_not_stored() -> None:
 
 
 @pytest.mark.parametrize(
-    "resources", [{"ram_gb": 1}, {"cpu_cores": float("inf")}, {"cpu_cores": 1e308}]
+    "resources",
+    [
+        {"ram_gb": 1},
+        {"cpu_cores": float("inf")},
+        {"cpu_cores": 1e308},
+        {"cpu_cores": 10**14},
+        {"cpu_cores": 10_001},
+    ],
 )
 def test_repeat_without_cores(resources: dict[str, Any]) -> None:
-    """Without (finite) requested core-seconds, only the run time is counted."""
+    """Without a plausible number of cores, only the run time is counted."""
     h = harness()
     stage(h, finished(submit(h, make_task(), task_id="t1"), task_id="t1"))
     second = submit(h, make_task(), task_id="t2")
@@ -911,6 +918,8 @@ def test_repeat_without_cores(resources: dict[str, Any]) -> None:
     stage(h, StageFinished(**{**event.__dict__, "task": task}))
     assert report(h, "saved_run_seconds") == 600
     assert report(h, "saved_core_seconds") is None
+    entry = h.store.get(h.store.get(h.store.key_for(STEP_KEY, "t2"))["entry"])
+    assert [(item["t"], item["c"]) for item in entry] == [("t2", None)]
 
 
 def test_safety_rule() -> None:
