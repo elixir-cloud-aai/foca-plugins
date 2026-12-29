@@ -8,6 +8,34 @@ release notes (Breaking changes, Features, Security, Fixes, Documentation,
 Maintenance; empty ones left out), each entry with its issue and pull
 request numbers (see "Releasing" in the docs).
 
+## 0.8.0
+
+Release train with `tes.metrics.usage`, which measures the CPU time, peak
+memory and block I/O of TES executors from inside their containers. The
+other pins are those of 0.7.0. The train and all its plugins support FOCA
+0.24 and 0.25 (`foca>=0.24.0,<0.26`), tested against FOCA 0.24.0, FOCA 0.25.0
+and FOCA's `dev` branch. `tes.cache.tasks` and the `wes` plugins are not part
+of this train. Pins:
+
+- `foca-plugin-generic-metrics-energy-label` 0.1.0
+- `foca-plugin-generic-routing-carbon` 0.1.1
+- `foca-plugin-generic-routing-random` 0.3.1
+- `foca-plugin-tes-data-crypt4gh` 0.2.1
+- `foca-plugin-tes-data-placement` 0.3.0
+- `foca-plugin-tes-metrics-energy-label` 0.1.0
+- `foca-plugin-tes-metrics-usage` 0.1.0
+- `foca-plugin-tes-routing-carbon` 0.1.1
+- `foca-plugin-tes-routing-distance` 0.3.1
+
+### Features
+
+- Pin `tes.metrics.usage` 0.1.0 in the extras `tes`, `tes-metrics` and
+  `experimental`: an opt-in preset wraps each executor of a task so that it
+  reports what it used, with the collector image
+  `foca-plugin-tes-metrics-usage-collector` 0.1.0 (`linux/amd64` and
+  `linux/arm64`); proTES reads the values from 0.11.0 on, if its accounting
+  is enabled (#162, #166, #199, #201).
+
 ## 0.7.0
 
 Release train with the energy label plugins and FOCA 0.25: the plugins of

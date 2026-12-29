@@ -46,19 +46,19 @@ Plugins so far, all experimental:
 `generic.routing.random`, `tes.routing.distance`, `tes.data.crypt4gh`,
 `generic.routing.carbon` and `tes.routing.carbon` (route to the backends
 with the lowest estimated carbon emissions first), `tes.data.placement`
-(a logical work dir and location index for TES gateways), and
+(a logical work dir and location index for TES gateways),
 `generic.metrics.energy-label` and `tes.metrics.energy-label` (grade the
 requested energy and CO2e of each finished task against earlier tasks of
-the same tool, for its owner), plus the example `generic.example.noop`,
-the template of new plugins (never published).
+the same tool, for its owner), and `tes.metrics.usage` (measures the CPU
+time, peak memory and block I/O of TES executors from inside their
+containers, opt-in), plus the example `generic.example.noop`, the template
+of new plugins (never published).
 `wes.workflow.trs` and `wes.workflow.git` (run WES workflows from a TRS
 or from Git repositories) and `wes.routing.workflow-type` (route WES runs
 by their workflow type) are not released yet; they join a later train.
 `tes.cache.tasks` (an owner-scoped job cache for TES gateways,
-experimental) and `tes.metrics.usage` (measures the CPU time, peak
-memory and block I/O of TES executors from inside their containers,
-opt-in, experimental) are not released yet either.
-The latest release train is `foca-plugins` 0.7.0.
+experimental) is not released yet either.
+The latest release train is `foca-plugins` 0.8.0.
 <!-- --8<-- [end:status] -->
 
 **Read the [documentation][docs]** for installing plugins, writing them,
@@ -71,7 +71,7 @@ Install plugins into the environment of the gateway app, usually in an
 image derived from the app's image, then enable them in the app's
 configuration (FOCA's `plugins` section): installed is not enabled. Either
 a group or subgroup of a release train, as an extra of the meta
-distribution `foca-plugins` (e.g., `foca-plugins[tes]==0.7.0`), or single
+distribution `foca-plugins` (e.g., `foca-plugins[tes]==0.8.0`), or single
 plugin distributions (`foca-plugin-<group>-<subgroup>-<name>`).
 <!-- --8<-- [end:install] -->
 

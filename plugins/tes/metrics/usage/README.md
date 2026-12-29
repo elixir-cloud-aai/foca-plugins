@@ -28,9 +28,10 @@ preset; values are reported by the task, not verified.
 
 TES 1.1 has no fields for measured usage, so the plugin is a workaround: the
 task measures itself and reports through its own output. The contract that
-it implements (executors, marker lines, the `usage.v1` fields) is the
-design note "Measured usage of TES tasks" of ELIXIR On-Cloud; proTES reads
-the markers into the task's usage record, next to the allocation-based
+it implements (executors, marker lines, the `usage.v1` fields) is described
+below. proTES reads the markers from 0.11.0 on, if its accounting is enabled
+([Measured usage](https://protes.readthedocs.io/en/v0.11.0/configuration/#measured-usage)
+in its docs), into the task's usage record, next to the allocation-based
 estimate, for the task's owner only.
 
 ## What it does
@@ -358,8 +359,25 @@ the pushed digest, attests and signs it (the scan and the smoke test run
 on `linux/amd64` only; CI vets the `linux/arm64` binary and checks that it
 and its tests build), and tags it with the plugin's version, as
 `docker.io/elixircloud/foca-plugin-tes-metrics-usage-collector:<version>`
-(see "Images" in "Releasing" in the docs). Set `config.image` to the digest
-of the version that matches the installed plugin.
+(see "Images" in "Releasing" in the docs; there is no `latest`).
+
+Set `config.image` to the image of the installed plugin version, by the
+digest of its tag (that of the multi-platform index), which this prints:
+
+```bash
+docker buildx imagetools inspect --format '{{ json .Manifest }}' \
+  docker.io/elixircloud/foca-plugin-tes-metrics-usage-collector:<version> | jq -r .digest
+```
+
+Verify the signature and the attestation before you use it:
+
+```bash
+image=docker.io/elixircloud/foca-plugin-tes-metrics-usage-collector@sha256:<digest>
+cosign verify "${image}" \
+  --certificate-identity-regexp '^https://github\.com/elixir-cloud-aai/foca-plugins/\.github/workflows/release\.yml@refs/tags/foca-plugin-tes-metrics-usage-v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+gh attestation verify "oci://${image}" --repo elixir-cloud-aai/foca-plugins
+```
 
 ## Data transfers
 
