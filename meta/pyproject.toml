@@ -30,7 +30,9 @@ classifiers = [
     "Programming Language :: Python :: 3",
 ]
 # The FOCA minors that the train was tested with, the same as for the
-# plugins; see "New FOCA versions" in the docs ("Releasing")
+# plugins; see "New FOCA versions" in the docs ("Releasing"). The extras with
+# `tes.cache.tasks` (`tes`, `tes-cache`, `experimental`) need FOCA 0.25, as
+# that plugin does
 dependencies = ["foca>=0.24.0,<0.26"]
 
 # Extras per group (`<group>`) and subgroup (`<group>-<subgroup>`), plus
@@ -55,16 +57,20 @@ generic-routing = [
     "foca-plugin-generic-routing-random==0.3.1",
 ]
 tes = [
+    "foca-plugin-tes-cache-tasks==0.1.0",
     "foca-plugin-tes-data-crypt4gh==0.2.1",
-    "foca-plugin-tes-data-placement==0.3.0",
+    "foca-plugin-tes-data-placement==0.3.1",
     "foca-plugin-tes-metrics-energy-label==0.1.0",
     "foca-plugin-tes-metrics-usage==0.1.0",
     "foca-plugin-tes-routing-carbon==0.1.1",
     "foca-plugin-tes-routing-distance==0.3.1",
 ]
+tes-cache = [
+    "foca-plugin-tes-cache-tasks==0.1.0",
+]
 tes-data = [
     "foca-plugin-tes-data-crypt4gh==0.2.1",
-    "foca-plugin-tes-data-placement==0.3.0",
+    "foca-plugin-tes-data-placement==0.3.1",
 ]
 tes-metrics = [
     "foca-plugin-tes-metrics-energy-label==0.1.0",
@@ -80,8 +86,9 @@ experimental = [
     "foca-plugin-generic-metrics-energy-label==0.1.0",
     "foca-plugin-generic-routing-carbon==0.1.1",
     "foca-plugin-generic-routing-random==0.3.1",
+    "foca-plugin-tes-cache-tasks==0.1.0",
     "foca-plugin-tes-data-crypt4gh==0.2.1",
-    "foca-plugin-tes-data-placement==0.3.0",
+    "foca-plugin-tes-data-placement==0.3.1",
     "foca-plugin-tes-metrics-energy-label==0.1.0",
     "foca-plugin-tes-metrics-usage==0.1.0",
     "foca-plugin-tes-routing-carbon==0.1.1",
@@ -96,6 +103,7 @@ experimental = [
 foca-plugin-generic-metrics-energy-label = { workspace = true }
 foca-plugin-generic-routing-carbon = { workspace = true }
 foca-plugin-generic-routing-random = { workspace = true }
+foca-plugin-tes-cache-tasks = { workspace = true }
 foca-plugin-tes-data-crypt4gh = { workspace = true }
 foca-plugin-tes-data-placement = { workspace = true }
 foca-plugin-tes-metrics-energy-label = { workspace = true }

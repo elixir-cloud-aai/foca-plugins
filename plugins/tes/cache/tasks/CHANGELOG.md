@@ -7,30 +7,34 @@ Security, Fixes, Documentation, Maintenance; empty ones left out), each
 entry with its issue and pull request numbers (see "Releasing" in the
 docs).
 
-## Unreleased
+## 0.1.0
 
-### Breaking changes
+The first release of the plugin (experimental), the counting stage of a job
+cache for TES gateways: it recognises the tasks of an owner that repeat an
+earlier one, by a hash of their inputs' bytes, and counts them, with the run
+time and core-seconds that a copy would have saved. **It only counts:** it
+reuses no results, and stops or copies no task. The hash is computed at the
+TES service, by a small first executor (the hash step) that the plugin adds
+to the tasks of the backends that you list.
 
-- The plugin recognises a task's inputs by a hash of their bytes, which a
-  first executor (the hash step) computes at the TES service, and only
-  counts the tasks of an owner that could have been copied, with the run
-  time and core-seconds that copying would have saved: it no longer
-  rewrites tasks into copy tasks, routes or reads the gateway's tasks. The
-  settings `gateway_url`, `copy_image`, `copy_command`, `copy_resources`,
-  `max_outputs`, `max_inputs`, `immutable_urls`, `probe_etags`,
-  `lineage_locations`, `max_lineage_checks` and
-  `cache_unattributed_clients` and the parameter `reuse` are gone;
-  `step_image` is required, and `backends` lists the backends whose tasks
-  get the step. Configurations of the earlier, unreleased
-  version are refused (#139, #144).
-- Require FOCA 0.25 (`foca>=0.25.0,<0.26`) and the first proTES release
-  after 0.11.0, which runs the `forward` phase for later stages of tasks and
-  lets plugins ask for a retry of refused tasks (#139, #144).
+- **It needs proTES 0.12.0, which isn't released yet,** and FOCA 0.25. The
+  latest proTES release, 0.11.0, has FOCA 0.24, so the plugin can't be
+  installed with it.
+- **Don't combine it with `tes.metrics.usage` in one pipeline:** proTES
+  takes the answer of only one of them when a task finishes (README,
+  "Limits").
+- Set `step_image` to the image of the hash step of the same version by
+  digest (README, "The image of the step").
 
 ### Features
 
-- Add the plugin `tes.cache.tasks`: an owner-scoped job cache for TES
-  gateways (#107, #112, #123, #124, #125, #128, #130, #131, #132, #139, #144).
+- Add the plugin `tes.cache.tasks`: it adds the hash step to the tasks of the
+  backends in `backends`, compares the hashes of each owner's tasks (image,
+  command, environment, paths and backend must be the same, too), and keeps
+  daily counts of the tasks that could have been copied and of the run time
+  and core-seconds that copying would have saved. Owners opt out with the
+  tag `cache.mode=off`, and declare network use with `cache.network=true`
+  (#107, #112, #123, #124, #125, #128, #130, #131, #132, #139, #144).
 - Add the hash step, a program for a TES task's first executor that hashes
   the inputs that the TES service downloaded and prints one line with their
   combined hash, and its image `foca-plugin-tes-cache-tasks-hashstep`
@@ -57,8 +61,13 @@ docs).
 
 - Link the changelog, the design and the Dockerfile by absolute URL in the
   README, so that the links work on PyPI (#146, #147, #193, #195).
+- Say in the README how to look up and verify the image of the hash step, and
+  which proTES version the plugin needs (#199).
 
 ### Maintenance
 
+- Require FOCA 0.25 (`foca>=0.25.0,<0.26`), which retries refused tasks and
+  runs the `forward` phase for later stages of tasks; tested against FOCA
+  0.25.0 and FOCA's `dev` branch (#139, #144).
 - Update the base image of the hash step image
   (`python:3.13-slim-trixie`, new digest) (#190, #191).

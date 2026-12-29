@@ -193,7 +193,7 @@ answer that leaves open whether the backend has the task, such as most
 server errors, is never retried. TES services that answer too large tasks
 that way are why `max_task_bytes` stays.
 
-Both need FOCA 0.25 and the first proTES release after 0.11.0. On older
+Both need FOCA 0.25 and proTES 0.12.0 (not released yet). On older
 ones, a refused task would fail and a rerun would lack the changes of other
 plugins, so the plugin requires FOCA 0.25, which proTES 0.11.0 excludes.
 

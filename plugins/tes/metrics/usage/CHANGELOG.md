@@ -6,13 +6,6 @@ sections of the release notes (Breaking changes, Features, Security, Fixes,
 Documentation, Maintenance; empty ones left out), each entry with its issue
 and pull request numbers (see "Releasing" in the docs).
 
-## Unreleased
-
-### Documentation
-
-- Name `tes.cache.tasks` in the README as a plugin that also defines the hook
-  `on_stage_finished`, and so can't be combined with this one (#139, #144).
-
 ## 0.1.0
 
 The first release of the plugin (experimental): it measures what TES tasks
@@ -25,7 +18,8 @@ verified. proTES reads them from 0.11.0 on, if its accounting is enabled
 ([proTES#636](https://github.com/elixir-cloud-aai/proTES/pull/636)); the
 image of 0.11.0 doesn't contain the plugin, so install it in a derived
 image. Set `image` to the collector image of the same version by digest
-(README, "The collector image").
+(README, "The collector image"). Don't combine the plugin with
+`tes.cache.tasks` in one pipeline (README, "Stage hook in proTES").
 
 ### Features
 
@@ -42,6 +36,8 @@ image. Set `image` to the collector image of the same version by digest
   PyPI (#193, #195).
 - Say in the README how to look up and verify the collector image, and which
   proTES version reads the measured values (#199, #201).
+- Name `tes.cache.tasks` in the README as a plugin that also defines the hook
+  `on_stage_finished`, and so can't be combined with this one (#139, #144).
 
 ### Maintenance
 
