@@ -142,7 +142,8 @@ order:
 7. Rejects the task (`422`) if its outputs at Nodes exceed what is left of
    the caller's write budget (`max_writes_per_owner` entries per
    `budget_window`). This step only checks the budget; `response` takes
-   it.
+   it. Later stages of a task (FOCA 0.25) aren't checked, as they record
+   nothing (see [Limits](#limits), "Later stages").
 8. Notes the **outputs at Nodes**, with their Node and their path below the
    Node's prefix as given by the client (without the owner directory),
    which is their logical path.
@@ -528,7 +529,8 @@ object may leave its Node).
   enclosing directories, cached per request); paths deeper than 32 levels
   below the prefix are looked up by their 32 nearest levels.
 - **Write budget lockout:** an owner that has used its budget can't
-  submit tasks with outputs at Nodes until its `budget_window` ends.
+  submit tasks with outputs at Nodes until its `budget_window` ends
+  (later stages of its accepted tasks still run).
   Tasks of one owner submitted at the same time can pass the check
   together; those beyond the budget run, but their outputs aren't
   recorded (`budget_exceeded`).
@@ -559,7 +561,9 @@ object may leave its Node).
   a task are mapped into the owner's directory, but not recorded in the
   index, as FOCA has no `response` phase for later stages. Tasks that read
   them by their logical URL go to the `default_node`, or are rejected
-  (`422`) without one. Name all outputs at Nodes in the first stage.
+  (`422`) without one. Name all outputs at Nodes in the first stage. As
+  later stages record nothing, they take nothing from the write budget, and
+  run also if it is used up.
 - **Fail closed:** keep the step's `on_failure` at `fail` (the default):
   with `skip`, a failed step would forward logical URLs unchanged.
 - **Same identity:** a work dir written by one identity (for example a WES

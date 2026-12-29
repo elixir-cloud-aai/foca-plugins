@@ -9,6 +9,12 @@ in the docs).
 
 ## Unreleased
 
+### Fixes
+
+- Don't check the write budget for later stages of a task (FOCA 0.25), which
+  record nothing in the index: an owner whose budget was used up got no
+  further stage (#200, #202).
+
 ### Documentation
 
 - Remove the limit with the job cache `tes.cache.tasks` from the README: the

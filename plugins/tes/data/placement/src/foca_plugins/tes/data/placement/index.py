@@ -1162,7 +1162,8 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
                 there's no default Node; the request has more than
                 `max_urls` logical inputs or outputs at Nodes, needs more
                 than `max_lookups` store reads, or exceeds the owner's
-                `max_writes_per_owner` (422).
+                `max_writes_per_owner` (422; not checked for later stages,
+                which record nothing).
             StoreError: The store failed (the step fails: logical URLs are
                 never forwarded unresolved).
             PluginError: `budget_window` is longer than the store's
@@ -1250,10 +1251,12 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
             ctx.record("stale_entries", index.stale)
         # only checked here: the budget is taken in `response`, by the
         # accepted attempt, so that tasks that a later step rejects, or that
-        # no backend accepts, take none of it
+        # no backend accepts, take none of it; not for later stages, whose
+        # outputs aren't recorded (FOCA 0.24 has no `ctx.stage`)
         if (
             written
             and index is not None
+            and getattr(ctx, "stage", None) is None
             and not index.within_budget(
                 len(written), self.settings.max_writes_per_owner
             )
