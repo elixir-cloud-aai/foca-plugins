@@ -17,9 +17,9 @@ Parts:
 - `collector/` (not in the Python package): the collector, built into the
   plugin's image (`image/Dockerfile`).
 
-The contract (executors, marker lines, keys) is the design note "Measured
-usage of TES tasks" of ELIXIR On-Cloud. The plugin API is documented in
-FOCA's `docs/plugins.md` (https://foca.readthedocs.io/en/latest/plugins/).
+The contract (executors, marker lines, keys) is described in the plugin's
+README. The plugin API is documented in FOCA's `docs/plugins.md`
+(https://foca.readthedocs.io/en/latest/plugins/).
 """
 
 from collections.abc import Mapping

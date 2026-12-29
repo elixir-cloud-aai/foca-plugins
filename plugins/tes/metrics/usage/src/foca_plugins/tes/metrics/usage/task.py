@@ -3,9 +3,9 @@
 A task is wrapped by adding the reserved volume, a setup executor at index 0
 that copies the collector `tes-usage` into the volume, a wrapper around
 every other executor's command, and, optionally, a summary executor at the
-end. The contract (executors, marker lines, keys) is the design note
-"Measured usage of TES tasks" of ELIXIR On-Cloud; proTES applies the same
-predicate (:py:func:`wrapped`) to decide whether it reads markers.
+end. The contract (executors, marker lines, keys) is described in the
+plugin's README; proTES applies the same predicate
+(:py:func:`wrapped`) to decide whether it reads markers.
 
 Fields and items of the wrong type are left alone: a task whose `executors`
 is absent, null, empty or no list, whose `volumes` is no list, or with an
