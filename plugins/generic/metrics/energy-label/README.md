@@ -307,6 +307,12 @@ and the grades don't know the inputs. Engines that run all steps in one
 image (for example, Snakemake through a WES that uses one image for all
 tasks) put all their tasks into one class.
 
+The energy and CO2e that a task requested cover its whole run time at the
+backend, also of executors that other plugins add: the hash step of the job
+cache `tes.cache.tasks`, and a task that its safety rule ran twice, raise the
+values, and so the grades
+([its limits](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/cache/tasks/README.md#limits)).
+
 ## Configuration
 
 ```yaml

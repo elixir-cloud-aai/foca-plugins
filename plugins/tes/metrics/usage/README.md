@@ -110,8 +110,11 @@ task that this plugin ran for and that matches the predicate, it answers
 proTES with the executor logs that the owner sees: per task log, the
 wrapped executors' logs present in it, plus the setup or summary
 executor's log if its `exit_code` is non-zero or missing, so that a failed
-one stays visible with its reason. If no task log has a wrapped executor's
-log, it answers nothing and all logs stay. The owner and clients then see
+one stays visible with its reason. If it has nothing to hide (no task log has
+a wrapped executor's log, or it is a later stage of the task), it answers
+nothing and all logs stay; if proTES didn't get the view `FULL`, it names all
+logs instead, as proTES releases after 0.11.0 hide them all if no plugin
+answers then. The owner and clients then see
 the user's executors at log indices 0 to n-1, while the stored `executors`
 still list the added ones: `executors[i+1]` belongs to `logs[t].logs[i]`.
 
@@ -280,10 +283,15 @@ proTES gives every task stages as soon as a plugin listed in
 `plugins.available` defines the hook `on_stage_finished`, whether or not a
 task runs it: listing this plugin enables stages for all tasks. proTES asks
 the plugins that ran for a task in the order of their IDs and takes the
-first answer other than "finish"; errors, timeouts and invalid answers
-count as "finish". So the hiding of the added executors' logs fails, and
-the untrimmed logs are stored, if another plugin with this hook answers
-first, or if the hook fails. Don't combine this plugin with another plugin
+first answer other than "finish". So the added executors' logs aren't hidden
+if another plugin with this hook answers first. If the hook fails (an error,
+a timeout or an invalid answer), what the owner sees depends on proTES:
+
+- **0.11.0:** all executor logs, also those of the added executors;
+- **later releases:** no executor logs, as proTES can't tell which ones were
+  to be hidden. The usage record is still made from all of them.
+
+Don't combine this plugin with another plugin
 that defines the hook in the same preset (such as `tes.cache.tasks`), and
 don't let clients depend on the hiding: they should take a failed task's
 exit code from the last executor log with a non-null `exit_code`, not from

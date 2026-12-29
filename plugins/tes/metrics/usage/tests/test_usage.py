@@ -10,7 +10,7 @@ only, as the plugin reads it).
 
 from collections.abc import Iterator
 import copy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from importlib.metadata import entry_points, version
 from pathlib import Path
 import re
@@ -518,11 +518,13 @@ class Stage:
         remote: Finished remote task.
         number: Number of the stage.
         plugins: Plugins that ran for the task.
+        full: Whether `remote` is in the view `FULL`.
     """
 
     task: Any = field(default_factory=wrapped_task)
     remote: Any = None
     number: int = 0
+    full: bool = True
     plugins: tuple[str, ...] = (PLUGIN_ID,)
 
 
@@ -585,6 +587,50 @@ def test_stage_hook_with_read_only_task() -> None:
 )
 def test_stage_hook_answers_nothing(stage: Stage) -> None:
     """Later stages, other or unwrapped tasks, no wrapped logs: no answer.
+
+    Args:
+        stage: Finished stage.
+    """
+    assert make_plugin().on_stage_finished(stage, None) is None
+
+
+@pytest.mark.parametrize(
+    ("stage", "keep"),
+    [
+        (Stage(remote=remote([1])), [[0]]),  # the setup executor failed
+        (Stage(remote=remote([0, 0, 0, 0], [1]), number=1), [[0, 1, 2, 3], [0]]),
+        (Stage(task=make_task(), remote=remote([0, 3])), [[0, 1]]),
+        (Stage(remote=remote([])), [[]]),
+        (Stage(remote=FrozenMapping({"logs": None})), []),
+        (Stage(remote=FrozenMapping({"logs": ("x", {"logs": "x"})})), [[]]),
+        # as with the view `FULL`
+        (Stage(remote=remote([0, 0, 3, 0])), [[1, 2]]),
+    ],
+)
+def test_stage_hook_names_all_logs_without_full_view(
+    stage: Stage, keep: list[list[int]]
+) -> None:
+    """Without the view `FULL`, all logs are named if none are to be hidden.
+
+    proTES releases after 0.11.0 would show the owner none of them then.
+
+    Args:
+        stage: Finished stage.
+        keep: The executor logs that the owner sees.
+    """
+    answer = make_plugin().on_stage_finished(replace(stage, full=False), None)
+    assert answer == {"keep_executor_logs": keep}
+
+
+@pytest.mark.parametrize(
+    "stage",
+    [
+        Stage(remote=None, full=False),
+        Stage(remote=remote([0]), full=False, plugins=("tes.data.crypt4gh",)),
+    ],
+)
+def test_stage_hook_without_full_view_answers_nothing(stage: Stage) -> None:
+    """Without a remote task, or for tasks of other plugins: no answer.
 
     Args:
         stage: Finished stage.

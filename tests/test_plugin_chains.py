@@ -8,6 +8,7 @@ in one pipeline and across chained gateways.
 
 from collections.abc import Iterator, Mapping
 import copy
+from dataclasses import dataclass
 from datetime import UTC, datetime
 import hashlib
 import json
@@ -25,6 +26,7 @@ from foca.plugins import (
 from foca.plugins.base import EmptyModel
 from foca.plugins.config import PluginsConfig
 from foca.plugins.engine import PluginHost
+from foca.plugins.store import MemoryStoreBackend
 from foca.plugins.testing import (
     make_backend,
     make_inbound,
@@ -36,7 +38,7 @@ import pytest
 from foca_plugins.tes.data.crypt4gh import Crypt4gh, Crypt4ghConfig
 from foca_plugins.tes.metrics.usage import Usage, UsageConfig
 from tests.protes.event import TaskFinished
-from tests.protes.stage import FIRST, NextStage, StageFinished, parse_answer
+from tests.protes.stage import FIRST, Finish, NextStage, StageFinished, parse_answer
 
 DIGEST = "@sha256:" + "a" * 64
 CRYPT4GH = Crypt4gh("tes.data.crypt4gh", Crypt4ghConfig(image="decrypt" + DIGEST))
@@ -137,8 +139,44 @@ CACHED: dict[str, Any] = {
     "outputs": [{"url": "s3://node/r/b", "path": "/out/b"}],
     "resources": {"ram_gb": 1},
 }
+CACHE_CONFIG: dict[str, Any] = {"step_image": STEP_IMAGE, "backends": {"a": {}}}
 PLACED_URLS = [f"s3://node/{OWN_DIR}/r/a", f"s3://node/{OWN_DIR}/r/b"]
 """URLs of `CACHED` as `tes.data.placement` changes them."""
+
+
+class SharedStore(MemoryStoreBackend):
+    """Store in memory that passes for the database that all processes share.
+
+    `tes.cache.tasks` adds its step only with a shared store.
+    """
+
+    shared = True
+
+
+def load(pipeline: Mapping[str, Mapping[str, Any]]) -> PluginHost:
+    """Load plugins into a pipeline.
+
+    Args:
+        pipeline: Settings of the plugins by identifier, in the order of
+            their steps.
+
+    Returns:
+        Plugin host whose default pipeline runs them.
+    """
+    return PluginHost(
+        PluginsConfig.model_validate(
+            {
+                "available": {
+                    name: {"config": config} for name, config in pipeline.items()
+                },
+                "pipeline": [
+                    {"id": name.split(".")[1], "plugin": name} for name in pipeline
+                ],
+            }
+        ),
+        api="tes",
+        store_backend=SharedStore(),
+    )
 
 
 @pytest.fixture(params=["cache first", "placement first"])
@@ -152,24 +190,17 @@ def cached(request: pytest.FixtureRequest) -> Iterator[PluginHost]:
         Plugin host whose pipeline runs both.
     """
     config: dict[str, Any] = {
-        "tes.cache.tasks": {"step_image": STEP_IMAGE, "backends": {"a": {}}},
+        "tes.cache.tasks": CACHE_CONFIG,
         "tes.data.placement": {
             "prefix": "s3://work/",
-            "nodes": {"node": {"prefix": "s3://node/"}},
+            "nodes": {
+                "node": {"prefix": "s3://node/"},
+                "other": {"prefix": "s3://other/"},
+            },
         },
     }
     order = list(config) if request.param == "cache first" else list(config)[::-1]
-    host = PluginHost(
-        PluginsConfig.model_validate(
-            {
-                "available": {name: {"config": conf} for name, conf in config.items()},
-                "pipeline": [
-                    {"id": name.split(".")[1], "plugin": name} for name in order
-                ],
-            }
-        ),
-        api="tes",
-    )
+    host = load({name: config[name] for name in order})
     yield host
     host.close()
 
@@ -203,54 +234,240 @@ def test_refused_hash_step_keeps_placement(cached: PluginHost) -> None:
             attempt.failed("http_413")
         else:
             attempt.succeeded(make_response(), remote_id="remote-1")
-    images = [[item["image"] for item in task["executors"]] for task in sent]
-    assert images == [[STEP_IMAGE, BWA], [BWA]]
+    assert [images(task) for task in sent] == [[STEP_IMAGE, BWA], [BWA]]
     assert [urls(task) for task in sent] == [PLACED_URLS, PLACED_URLS]
+
+
+@dataclass(frozen=True)
+class Sent:
+    """First stage of a task that a backend accepted.
+
+    Attributes:
+        task: The task as proTES stores it (after the `request` phase).
+        payload: The task as the backend got it.
+        snapshot: Snapshot for later stages, as proTES stores it.
+    """
+
+    task: dict[str, Any]
+    payload: dict[str, Any]
+    snapshot: str
+
+
+def send(host: PluginHost, payload: Mapping[str, Any], task_id: str = "t1") -> Sent:
+    """Send a task of Alice to the backend `a`, which accepts it.
+
+    Args:
+        host: Plugin host.
+        payload: Task.
+        task_id: Identifier of the task at the gateway.
+
+    Returns:
+        What was sent.
+    """
+    inbound = make_inbound(copy.deepcopy(dict(payload)))
+    run = host.start(inbound, ALICE, request_id=task_id)
+    run.task_id = task_id
+    stored = copy.deepcopy(run.request().payload)
+    for attempt in run.attempts([make_backend("a")]):
+        sent = copy.deepcopy(attempt.outbound.payload)
+        attempt.succeeded(make_response(), remote_id="remote-1")
+    return Sent(stored, sent, run.forward_snapshot().model_dump_json())
+
+
+def ask(
+    host: PluginHost, sent: Sent, state: str, logs: list[dict[str, Any]]
+) -> tuple[str | None, Finish | NextStage]:
+    """Ask the plugins about a finished first stage, as proTES does.
+
+    With proTES' own event and check of the answers: the first answer counts,
+    in the order of the plugins' identifiers.
+
+    Args:
+        host: Plugin host.
+        sent: The first stage.
+        state: Final state of the remote task.
+        logs: Its executor logs.
+
+    Returns:
+        The plugin that answered, if any, and its answer.
+    """
+    event = StageFinished(
+        task_id="t1",
+        user_id="alice",
+        acting_for=None,
+        backend=make_backend("a").url,
+        stage=FIRST,
+        number=0,
+        task=sent.task,
+        remote={
+            "state": state,
+            "executors": sent.payload["executors"],
+            "logs": [{"logs": logs}],
+        },
+        full=True,
+        plugins=tuple(host.plugins),
+    )
+    for plugin_id in event.plugins:
+        hook = getattr(host.plugins[plugin_id].instance, "on_stage_finished", None)
+        if hook is not None:
+            answer = parse_answer(hook(event, host.store(plugin_id)), event.remote)
+            if answer != Finish():
+                return plugin_id, answer
+    return None, Finish()
+
+
+def rerun(host: PluginHost, sent: Sent) -> dict[str, Any]:
+    """Run a task again whose hash step couldn't start (the safety rule).
+
+    With FOCA's `forward` phase of later stages, from a stored snapshot, as
+    proTES runs it.
+
+    Args:
+        host: Plugin host.
+        sent: The first stage.
+
+    Returns:
+        The task as the backend gets it.
+    """
+    plugin_id, stage = ask(host, sent, "SYSTEM_ERROR", [])
+    assert plugin_id == "tes.cache.tasks"
+    assert stage == NextStage(name="normal", task=sent.task)
+    outbound = host.forward_stage(
+        ForwardSnapshot.model_validate_json(sent.snapshot),
+        make_backend("a"),
+        stage.task,
+        StageInfo(name=stage.name, number=1),
+    )
+    payload: dict[str, Any] = outbound.payload
+    return payload
+
+
+def images(task: Mapping[str, Any]) -> list[str]:
+    """Get the images of a task's executors.
+
+    Args:
+        task: Task.
+
+    Returns:
+        Images, in order.
+    """
+    return [executor["image"] for executor in task["executors"]]
 
 
 def test_rerun_without_hash_step_keeps_placement(cached: PluginHost) -> None:
     """The rerun of the safety rule is placed as the first stage was.
 
-    With proTES' own event and check of the answer, and FOCA's `forward` phase
-    of later stages, from a stored snapshot, as proTES runs it.
+    Args:
+        cached: Plugin host with the cache and the data placement.
+    """
+    sent = send(cached, CACHED)
+    assert images(sent.payload) == [STEP_IMAGE, BWA]
+    again = rerun(cached, sent)
+    assert images(again) == [BWA]
+    assert urls(again) == PLACED_URLS
+
+
+def test_rerun_reads_replaced_input_where_the_first_stage_did(
+    cached: PluginHost,
+) -> None:
+    """The rerun of a task that replaces its input at another Node reads the old one.
+
+    The accepted first stage recorded the output, which it never wrote.
 
     Args:
         cached: Plugin host with the cache and the data placement.
     """
-    backend = make_backend("a")
-    run = cached.start(make_inbound(copy.deepcopy(CACHED)), ALICE, request_id="t1")
-    run.task_id = "t1"
-    run.request()
-    for attempt in run.attempts([backend]):
-        first = copy.deepcopy(attempt.outbound.payload)
-        attempt.succeeded(make_response(), remote_id="remote-1")
-    assert [item["image"] for item in first["executors"]] == [STEP_IMAGE, BWA]
-    snapshot = run.forward_snapshot().model_dump_json()
-    remote = {"state": "SYSTEM_ERROR", "executors": first["executors"], "logs": []}
-    event = StageFinished(
-        task_id="t1",
-        user_id="alice",
-        acting_for=None,
-        backend=backend.url,
-        stage=FIRST,
-        number=0,
-        task=CACHED,
-        remote=remote,
-        full=True,
-        plugins=("tes.cache.tasks", "tes.data.placement"),
+    earlier = CACHED | {"outputs": [{"url": "s3://node/r/x", "path": "/out/x"}]}
+    send(cached, earlier, "t0")
+    sent = send(
+        cached,
+        CACHED
+        | {
+            "inputs": [{"url": "s3://work/r/x", "path": "/in/x"}],
+            "outputs": [{"url": "s3://other/r/x", "path": "/out/x"}],
+        },
     )
-    cache: Any = cached.plugins["tes.cache.tasks"].instance
-    answer = cache.on_stage_finished(event, cached.store("tes.cache.tasks"))
-    stage = parse_answer(answer, event.remote)
-    assert stage == NextStage(name="normal", task=CACHED)
-    outbound = cached.forward_stage(
-        ForwardSnapshot.model_validate_json(snapshot),
-        backend,
-        stage.task,
-        StageInfo(name=stage.name, number=1),
+    placed = [f"s3://node/{OWN_DIR}/r/x", f"s3://other/{OWN_DIR}/r/x"]
+    assert urls(sent.payload) == placed
+    assert urls(rerun(cached, sent)) == placed
+
+
+DECRYPT = "decrypt" + DIGEST
+SECRET: dict[str, Any] = {
+    "inputs": [
+        {"path": "/in/reads.fq.c4gh", "url": "s3://b/reads.fq.c4gh"},
+        {"path": "/keys/alice.sec", "url": "s3://b/alice.sec"},
+    ],
+    "outputs": [{"path": "/out/b", "url": "s3://b/b"}],
+    "executors": [{"image": BWA, "command": ["align", "/in/reads.fq.c4gh"]}],
+    "resources": {"ram_gb": 1},
+}
+
+
+def test_hash_step_runs_before_decryption() -> None:
+    """The hash step comes before the executors of `tes.data.crypt4gh`.
+
+    The owner sees all logs but the step's, and the rerun of the safety rule
+    still decrypts.
+    """
+    host = load(
+        {
+            "tes.data.crypt4gh": {"image": DECRYPT},
+            "tes.cache.tasks": CACHE_CONFIG,
+        }
     )
-    assert [item["image"] for item in outbound.payload["executors"]] == [BWA]
-    assert urls(outbound.payload) == PLACED_URLS
+    try:
+        sent = send(host, SECRET)
+        decrypting = [DECRYPT, BWA, DECRYPT]
+        assert images(sent.task) == decrypting
+        assert images(sent.payload) == [STEP_IMAGE, *decrypting]
+        assert sent.payload["executors"][1:] == sent.task["executors"]
+        done = [{"exit_code": 0, "start_time": "2026-12-01T10:00:00Z"}] * 4
+        assert ask(host, sent, "COMPLETE", done) == (
+            "tes.cache.tasks",
+            Finish(keep=((1, 2, 3),)),
+        )
+        # a failed decryption is the task's own failure: no rerun
+        failed = [{"exit_code": 0}, {"exit_code": 1}]
+        assert ask(host, sent, "EXECUTOR_ERROR", failed) == (
+            "tes.cache.tasks",
+            Finish(keep=((1,),)),
+        )
+        again = rerun(host, sent)
+        assert again["executors"] == sent.task["executors"]
+        assert again["volumes"] == sent.payload["volumes"]
+    finally:
+        host.close()
+
+
+def test_hash_step_and_usage_conflict() -> None:
+    """`tes.metrics.usage` can't hide its logs next to `tes.cache.tasks`.
+
+    Both READMEs say not to combine them: proTES takes the answer of the
+    cache only, which hides the hash step's log, but not those of the setup
+    and summary executors. If this test fails, update the READMEs.
+    """
+    host = load(
+        {
+            "tes.metrics.usage": {"image": "collector" + DIGEST},
+            "tes.cache.tasks": CACHE_CONFIG,
+        }
+    )
+    try:
+        sent = send(host, CACHED)
+        assert images(sent.payload) == [
+            STEP_IMAGE,
+            "collector" + DIGEST,  # setup
+            BWA,
+            "collector" + DIGEST,  # summary
+        ]
+        done = [{"exit_code": 0, "start_time": "2026-12-01T10:00:00Z"}] * 4
+        assert ask(host, sent, "COMPLETE", done) == (
+            "tes.cache.tasks",
+            Finish(keep=((1, 2, 3),)),
+        )
+    finally:
+        host.close()
 
 
 def finished(

@@ -39,6 +39,9 @@ docs).
   the user's command started, and send a task that a backend refuses with
   the step to the same backend once more without it; both keep the changes
   of other plugins (#139, #144).
+- Add the hash step only if the plugin has a store that all processes of the
+  gateway share: with the store turned off, or without a database, tasks run
+  without it (`store_not_shared`) (#199, #204).
 
 ### Security
 
@@ -55,6 +58,9 @@ docs).
 
 ### Documentation
 
+- Say that the published image of the hash step is for `linux/amd64` only,
+  and that after a rerun of the safety rule, usage records, estimates and
+  energy grades cover the failed first stage too (#199, #204).
 - Link the changelog, the design and the Dockerfile by absolute URL in the
   README, so that the links work on PyPI (#146, #147, #193, #195).
 

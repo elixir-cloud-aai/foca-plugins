@@ -8,8 +8,16 @@ and pull request numbers (see "Releasing" in the docs).
 
 ## Unreleased
 
+### Fixes
+
+- Name all executor logs in the hook `on_stage_finished` if there are none to
+  hide and proTES didn't get the view `FULL`: releases after proTES 0.11.0
+  hid all logs of such tasks from their owners (#199, #204).
+
 ### Documentation
 
+- Say which executor logs the owner sees if the hook `on_stage_finished`
+  fails: all with proTES 0.11.0, none with later releases (#199, #204).
 - Name `tes.cache.tasks` in the README as a plugin that also defines the hook
   `on_stage_finished`, and so can't be combined with this one (#139, #144).
 
