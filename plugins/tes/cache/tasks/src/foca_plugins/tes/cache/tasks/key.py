@@ -270,7 +270,8 @@ def _outputs(task: Mapping[str, Any]) -> list[dict[str, Any]]:
 
     Raises:
         NotCacheable: An output is invalid (`invalid_task`) or at a
-            reserved path (`reserved_path`).
+            reserved path (`reserved_path`), or there is none, so nothing
+            could be copied (`no_outputs`).
     """
     parts = []
     for item in _list(task, "outputs"):
@@ -288,6 +289,8 @@ def _outputs(task: Mapping[str, Any]) -> list[dict[str, Any]]:
                 "path_prefix": prefix,
             }
         )
+    if not parts:
+        raise NotCacheable("no_outputs")
     return sorted(parts, key=lambda part: (part["path"], part["type"]))
 
 

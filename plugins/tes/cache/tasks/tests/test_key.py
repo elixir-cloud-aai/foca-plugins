@@ -157,8 +157,6 @@ def test_wildcard_and_directory_outputs() -> None:
         ]
     )
     assert key(task) != key(make_task())
-    # tasks without outputs, too (only their command counts)
-    assert key(make_task(outputs=[])) == key(make_task(outputs=None))
 
 
 @pytest.mark.parametrize(
@@ -184,6 +182,8 @@ def test_wildcard_and_directory_outputs() -> None:
             },
             "streamed_input",
         ),
+        ({"outputs": []}, "no_outputs"),
+        ({"outputs": None}, "no_outputs"),
         ({"outputs": "x"}, "invalid_task"),
         ({"outputs": ["x"]}, "invalid_task"),
         ({"outputs": [{"url": "s3://b/c"}]}, "invalid_task"),

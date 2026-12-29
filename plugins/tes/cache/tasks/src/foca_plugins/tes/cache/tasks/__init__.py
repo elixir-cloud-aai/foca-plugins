@@ -363,9 +363,8 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
     def _forget_step(self, ctx: Context) -> None:
         """Forget the step of an attempt that the backend refused.
 
-        Otherwise, the task sent without it would be taken for one with it
-        at the end, if its backend lists no executors (cf. `_has_step()`);
-        so a store that fails here is no reason to fail the retry.
+        A store that fails here is no reason to fail the retry: a record that
+        remains doesn't make the task one with the step (cf. `_has_step()`).
 
         Args:
             ctx: Context of the retry; its state is that from before the
@@ -404,7 +403,7 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         if ctx.task_id is None or ctx.store is None:
             return "no_task_id"
         try:
-            # of the task as it is sent: later plugins may have changed it
+            # of the task as it is now: plugins may have changed it since `request`
             parts = self._parts(task)
         except NotCacheable as exc:
             return exc.reason
@@ -461,18 +460,21 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         if size > settings.max_task_bytes:
             return "task_too_large"
         key = pre_key(parts, backend.id, {"version": STEP_VERSION, "image": image})
+        charged = None
         try:
             if not ctx.state.get("budgeted"):
                 # once per task, not per attempt
                 day = datetime.now(UTC).date().isoformat()
+                budget = store.key_for(BUDGET_KEY, *owner, day)
                 used = store.increment(
-                    store.key_for(BUDGET_KEY, *owner, day),
+                    budget,
                     ttl=BUDGET_TTL,
                     limit=self.settings.owner_daily_tasks,
                 )
                 if used is None:
                     return "owner_budget"
                 ctx.state["budgeted"] = True
+                charged = budget
             store.set(
                 store.key_for(STEP_KEY, task_id),
                 {
@@ -485,9 +487,26 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
                 ttl=self.settings.cache_ttl,
             )
         except (StoreError, ValueError):
+            if charged is not None:
+                self._give_back(store, charged, ctx)
             return "store_error"
         outbound.payload = stepped
         return None
+
+    def _give_back(self, store: Store, budget: str, ctx: Context) -> None:
+        """Give an owner's budget back for a task that got no step after all.
+
+        Args:
+            store: The plugin's store.
+            budget: Key of the owner's budget, incremented in this call.
+            ctx: Context of the call (state: `budgeted`).
+        """
+        try:
+            store.increment(budget, -1, ttl=BUDGET_TTL)
+        except (StoreError, ValueError) as exc:
+            ctx.log.warning("Budget not given back: %s", type(exc).__name__)
+        else:
+            del ctx.state["budgeted"]
 
     def on_response(self, response: BackendResponse, ctx: Context) -> None:
         """Record whether the accepted task got the hash step.
@@ -526,7 +545,7 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         """
         remote = event.remote
         record = _step_record(store, event) if event.number == 0 else None
-        if record is None or not _has_step(remote, record["image"]):
+        if record is None or not _has_step(remote, record):
             return _logs_without_record(event)
         if remote.get("state") in FAILED_STATES and not user_started(remote):
             self._safe_increment(store, event.task_id, ("reruns", 1))
@@ -711,37 +730,41 @@ def _logs_without_record(event: Any) -> dict[str, Any] | None:
 
     Returns:
         All but the step's if the task shows that it has the step (its
-        record was lost); `None` for other tasks, so that other plugins may
-        answer, but without the view `FULL` all executor logs, as proTES
-        would hide them if no plugin names them; `None` if the plugin can't
-        tell, as the remote task lists no executors.
+        record was lost); `None` for other tasks, also if the remote task
+        lists no executors, so that other plugins may answer, but without the
+        view `FULL` all executor logs, as proTES would hide them if no plugin
+        names them.
     """
-    stepped = looks_stepped(event.remote, event.task)
-    if stepped:
+    if looks_stepped(event.remote, event.task):
         return {"keep_executor_logs": keep_logs(event.remote)}
-    if stepped is None or event.full:
+    if event.full:
         return None
     return {"keep_executor_logs": all_logs(event.remote)}
 
 
-def _has_step(remote: Mapping[str, Any], image: str) -> bool:
+def _has_step(remote: Mapping[str, Any], record: Mapping[str, Any]) -> bool:
     """Check that a remote task begins with the hash step.
+
+    The record alone doesn't prove it: it may be left of an attempt that the
+    backend refused, whose task was then sent without the step.
 
     Args:
         remote: Finished remote task as JSON.
-        image: Image of the step that the plugin added.
+        record: The task's step (cf. `_step_record()`).
 
     Returns:
-        Whether its first executor runs that image; `True` if the remote
-        task lists no executors (as in views without them).
+        Whether its first executor runs the step's image; if the remote task
+        lists no executors, whether the step's line is in its log.
     """
     executors = remote.get("executors")
-    if not isinstance(executors, Sequence) or isinstance(executors, str):
-        return True
-    if not executors:
-        return False
+    if (
+        not isinstance(executors, Sequence)
+        or isinstance(executors, str)
+        or not executors
+    ):
+        return find_line(remote, record["nonce"]) is not None
     first = executors[0]
-    return isinstance(first, Mapping) and first.get("image") == image
+    return isinstance(first, Mapping) and first.get("image") == record["image"]
 
 
 def _owner(principal: Principal) -> tuple[str, ...] | None:

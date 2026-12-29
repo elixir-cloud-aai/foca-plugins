@@ -50,6 +50,8 @@ def test_max_entries_small_and_default_ram() -> None:
     # entries would fit, more than the step accepts
     assert max_entries(4, 0.5, 1536) == hashstep.MAX_ENTRIES
     assert max_entries(1, 0.5, 1536) == (500_000_000 - BASE_BYTES) // 1536
+    # absurd, but finite: too large for a float once in bytes
+    assert max_entries(1e308, 0.5, 1536) == hashstep.MAX_ENTRIES
     # nothing fits beside the interpreter
     assert max_entries(0.05, 0.5, 1536) == 0
     assert max_entries(0, 0.5, 1536) == 0
@@ -240,7 +242,7 @@ def test_looks_stepped() -> None:
     assert looks_stepped({"executors": [step]}, {"executors": [step]}) is False
     assert looks_stepped({"executors": ["x", user]}, task) is False
     for executors in list[Any]((None, [], "x")):
-        assert looks_stepped({"executors": executors}, task) is None
+        assert looks_stepped({"executors": executors}, task) is False
 
 
 def test_all_logs() -> None:

@@ -675,6 +675,7 @@ def test_no_step_without_store_record() -> None:
             alice(),
             "no_input_address",
         ),
+        (make_task(outputs=[]), alice(), "no_outputs"),
     ],
 )
 def test_skipped(task: Any, principal: Principal, reason: str) -> None:
@@ -755,6 +756,40 @@ def test_owner_budget_once_per_task() -> None:
     assert [p["executors"][0]["image"] for p in payloads] == [STEP_IMAGE, MIRROR]
 
 
+def test_owner_budget_given_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A task whose step can't be noted doesn't use its owner's budget.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    h = harness(owner_daily_tasks=1)
+    skipped = {"cache": "skipped", "reason": "store_error"}
+
+    def fail(*args: Any, **kwargs: Any) -> None:
+        """Fail as a store that is down."""
+        raise StoreError("down")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Store, "set", fail)
+        assert submit(h, make_task()).annotations["response"] == skipped
+    sent = submit(h, make_task(), task_id="t2")
+    assert sent.annotations["response"] == {"cache": "hashed"}
+    # it stays used if giving it back fails too
+    increment = Store.increment
+
+    def only_up(self: Store, key: str, by: int = 1, **kwargs: Any) -> Any:
+        """Fail to decrement."""
+        return increment(self, key, by, **kwargs) if by > 0 else fail()
+
+    h = harness(owner_daily_tasks=1)
+    with monkeypatch.context() as patch:
+        patch.setattr(Store, "set", fail)
+        patch.setattr(Store, "increment", only_up)
+        assert submit(h, make_task()).annotations["response"] == skipped
+    sent = submit(h, make_task(), task_id="t2")
+    assert sent.annotations["response"]["reason"] == "owner_budget"
+
+
 def test_owner_budget_per_day(monkeypatch: pytest.MonkeyPatch) -> None:
     """The budget starts anew each day (UTC).
 
@@ -807,7 +842,7 @@ def test_pre_key_ignores_addresses() -> None:
         for task_id in ("t1", "t2", "t3")
     ]
     assert entries[0] == entries[1] != entries[2]
-    assert first.nonce != second.nonce != elsewhere.nonce
+    assert len({first.nonce, second.nonce, elsewhere.nonce}) == 3
     # other owners, also users a client acts for, have entries of their own
     submit(h, make_task(), task_id="t4", principal=alice("bob"))
     assert h.store.get(h.store.key_for(STEP_KEY, "t4"))["entry"] != entries[0]
@@ -1019,9 +1054,45 @@ def test_stages_without_step(changes: dict[str, Any]) -> None:
     assert stage(h, event) is None
     basic = StageFinished(**{**event.__dict__, "full": False})
     assert stage(h, basic) == {"keep_executor_logs": [[0]]}
-    # it can't tell without the remote task's executors
-    unknown = {**event.remote, "executors": None}
-    assert stage(h, plain(basic, remote=unknown)) is None
+
+
+@pytest.mark.parametrize("executors", [None, [], "x"])
+@pytest.mark.parametrize("state", ["COMPLETE", "SYSTEM_ERROR"])
+@pytest.mark.parametrize("record", [True, False])
+def test_no_executors_listed(executors: Any, state: str, record: bool) -> None:
+    """Without the remote task's executors, only the step's line proves the step.
+
+    A record alone may be left of an attempt that was refused, whose task was
+    then sent without the step: no second run of the owner's command, and all
+    logs are shown.
+
+    Args:
+        executors: What the remote task lists as executors.
+        state: Final state of the remote task.
+        record: Whether the task has a record of the step.
+    """
+    h = harness()
+    sent = submit(h, make_task())
+    event = finished(sent, state=state, user_logs=[], line="")
+    remote = {**event.remote, "executors": executors}
+    task_id = "t1" if record else "unknown"
+    plain_task = StageFinished(
+        **{**event.__dict__, "remote": remote, "task_id": task_id}
+    )
+    assert stage(h, plain_task) is None
+    basic = StageFinished(**{**plain_task.__dict__, "full": False})
+    assert stage(h, basic) == {"keep_executor_logs": [[0]]}
+    assert report(h, "reruns") is None
+
+
+def test_no_executors_listed_with_line() -> None:
+    """The step's line proves the step: it is hidden, and the task counted."""
+    h = harness()
+    event = finished(submit(h, make_task()))
+    remote = {**event.remote, "executors": None}
+    event = StageFinished(**{**event.__dict__, "remote": remote})
+    assert stage(h, event) == {"keep_executor_logs": [[1]]}
+    assert report(h, "hashed") == 1
 
 
 @pytest.mark.parametrize(
@@ -1201,11 +1272,11 @@ def test_state_without_task_data() -> None:
 
 def test_has_step() -> None:
     """The remote task must begin with the step's image."""
-    assert _has_step({}, STEP_IMAGE)
-    assert _has_step({"executors": "x"}, STEP_IMAGE)
-    assert not _has_step({"executors": []}, STEP_IMAGE)
-    assert not _has_step({"executors": ["x"]}, STEP_IMAGE)
-    assert _has_step({"executors": [{"image": STEP_IMAGE}]}, STEP_IMAGE)
+    record = {"image": STEP_IMAGE, "nonce": "n1"}
+    assert not _has_step({}, record)
+    assert not _has_step({"executors": ["x"]}, record)
+    assert not _has_step({"executors": [{"image": MIRROR}]}, record)
+    assert _has_step({"executors": [{"image": STEP_IMAGE}]}, record)
 
 
 def test_store_fails_while_counting(caplog: pytest.LogCaptureFixture) -> None:

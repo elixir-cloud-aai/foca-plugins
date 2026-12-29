@@ -63,7 +63,8 @@ accepted. Operators whose registries never move tags may turn
 `require_image_digest` off: then only images of `mutable_image_tags`
 (default `latest`, also images without tag) are refused.
 
-What is never cached: tasks without any input with an address (only
+What is never cached: tasks without outputs (nothing could be
+copied), tasks without any input with an address (only
 inline inputs, as in download tasks whose command holds a URL: what is
 behind it may change), tasks with streamed inputs (reading may use them
 up), tasks that declare network use (`cache.network`), tasks of callers
@@ -127,7 +128,10 @@ store error is lost, never doubled).
 The plugin knows a task has its step by the record it stored under the
 gateway's task identifier in the `forward` phase (nonce, backend URL,
 image, entry key, mode), and checks that the finished task ran at that
-backend and begins with that image. Records are stored before the task is
+backend and begins with that image. If the backend lists no executors, only
+the step's line in the first log proves the step: a record may be left of a
+refused attempt whose task then ran without the step, and running the owner's
+command twice would be worse than no rerun. Records are stored before the task is
 sent, so the hook never misses a step that was sent; a record the store
 can't keep means no step. If the record is lost or can't be read when the
 task finishes, the plugin neither counts the task nor runs it again: an
@@ -154,7 +158,11 @@ it) must never cost the user their task. If a task with the step failed
 command started (an exit code, start or end time, or output of an
 executor after the step's, in any task log), the plugin asks proTES to
 run the owner's task once more without the step, at the same backend
-(next stage `normal`). A command that started but left no such proof
+(next stage `normal`). If proTES calls the hook again for the same stage, the
+plugin asks again: proTES sends one next stage per finished stage (it marks
+the stage as being sent in one atomic update), and a mark of the plugin's own
+would lose the rerun if the worker is lost before it sends it. A command that
+started but left no such proof
 then runs twice, as when an engine retries a failed task; tasks that
 declare network use get no step. That the step finished isn't taken as proof
 (#139 asks for proof of the user's command): what failed afterwards may

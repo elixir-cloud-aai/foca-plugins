@@ -56,7 +56,9 @@ def max_entries(ram_gb: float, share: float, entry_bytes: int) -> int:
         (`hashstep.MAX_ENTRIES`); 0 if none fit.
     """
     budget = ram_gb * 1e9 * share - BASE_BYTES
-    return max(0, min(hashstep.MAX_ENTRIES, int(budget // entry_bytes)))
+    if budget >= hashstep.MAX_ENTRIES * entry_bytes:
+        return hashstep.MAX_ENTRIES  # also if it is infinite, as an overflow
+    return max(0, int(budget // entry_bytes))
 
 
 def add_step(
@@ -160,7 +162,7 @@ def all_logs(remote: Mapping[str, Any]) -> list[list[int]]:
     return [list(range(len(_executor_logs(log)))) for log in _task_logs(remote)]
 
 
-def looks_stepped(remote: Mapping[str, Any], task: Mapping[str, Any]) -> bool | None:
+def looks_stepped(remote: Mapping[str, Any], task: Mapping[str, Any]) -> bool:
     """Tell from a remote task alone whether it got the step.
 
     Args:
@@ -169,11 +171,11 @@ def looks_stepped(remote: Mapping[str, Any], task: Mapping[str, Any]) -> bool | 
 
     Returns:
         Whether it has more executors than the owner's task, and the first
-        one runs the step's command; `None` if it lists no executors.
+        one runs the step's command.
     """
     executors = _sequence(remote.get("executors"))
     if not executors:
-        return None
+        return False
     command = executors[0].get("command") if isinstance(executors[0], Mapping) else None
     return _sequence(command) == list(COMMAND) and len(executors) > len(
         _sequence(task.get("executors"))

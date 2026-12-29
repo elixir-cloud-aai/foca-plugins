@@ -50,6 +50,7 @@ The design, its limits and the tests that shaped it are in
    without the step (see [Annotations](#annotations) for the reasons):
    - no input with an address (only inline inputs, as in download tasks
      whose command holds the URL: what is behind it may change);
+   - no output (nothing could be copied);
    - an image without digest (by default; with `require_image_digest:
      false`, only images of a tag of `mutable_image_tags`, and images
      without tag), or with a malformed digest;
@@ -64,8 +65,8 @@ The design, its limits and the tests that shaped it are in
      interpreter or libraries, and make it print a hash of its choice. Near
      misses such as `/usr2` are fine.
 
-`forward` (each attempt) checks the task again as it is sent, as later
-plugins may have changed it, and computes its **pre-key**: each executor's
+`forward` (each attempt) checks the task again, as plugins may have changed
+it since, and computes its **pre-key**: each executor's
 image, command, environment, working directory, standard streams and
 `ignore_error`; the paths and types of inputs, with the SHA-256 of inline
 contents; the paths, types and path prefixes of outputs; the volumes; the
@@ -167,6 +168,7 @@ Codes only, in the gateway's provenance records: `cache` (`hashed`,
 | `network` | `request` | `cache.network` has another value than `false` |
 | `no_input_address` | `request` | No input has a URL |
 | `streamed_input` | `request` | An input is `streamable` |
+| `no_outputs` | `request` | No output, so nothing could be copied |
 | `reserved_path` | `request` | An input, output, path prefix or volume is at, below or above a reserved path, or not absolute |
 | `mutable_image_tag` | `request` | An image has a tag of `mutable_image_tags`, or no tag (only with `require_image_digest: false`) |
 | `image_without_digest` | `request` | An image has no digest (`require_image_digest`, on by default) |
@@ -182,8 +184,11 @@ Codes only, in the gateway's provenance records: `cache` (`hashed`,
 | `not_forwarded` | `response` | The plugin's `forward` hook left no result (for example, it failed with `on_failure: skip`) |
 | `store_error` | `response` | The step's record or the owner's budget couldn't be stored |
 
-The reasons of the phase `request` can also come up in `response`, if a
-later plugin changed the task.
+The reasons of the phase `request` can also come up in `response`, if
+another plugin changed the task in between. Whether a task was a repeat isn't
+annotated: that is known only once it finished, and proTES lets the hook of
+finished stages add no annotations. The [Report](#report) counts repeats, and
+the worker logs each with its task identifier.
 
 ### Report
 
@@ -304,7 +309,7 @@ tasks): **proTES, the first release after 0.11.0**
   the task ends as `SYSTEM_ERROR` (in the second case, the rerun may still
   run, untracked). The task ends as its first stage did, with a system log
   that says so, if another plugin rejects the stage (for example, `tes.data.placement` up to 0.3.0 for owners
-  whose write budget is used up,
+  whose write budget is used up, fixed in the next version,
   [#200](https://github.com/elixir-cloud-aai/foca-plugins/issues/200)), or if
   proTES has no snapshot of the `forward` phase, as another plugin's state
   holds a signed URL or the states are too large.
@@ -326,6 +331,25 @@ tasks): **proTES, the first release after 0.11.0**
 - **Entries** keep `entry_tasks` items (8) per owner and pre-key, newest
   first, for `cache_ttl`; two tasks finishing at the same moment may lose
   one item, which costs a later repeat, nothing else.
+- **Counts are a lower bound** where the store or timing gets in the way:
+  tasks with the same inputs that finish at the same moment may not count as
+  repeats of each other, and a task whose counts can't all be stored (the
+  store failed, or the worker was lost in between) isn't counted again, so
+  that nothing counts twice. A task that ran while the earlier one was still
+  running does count as a repeat if it finishes after it.
+- **Backends that list no executors** in finished tasks (TES requires them):
+  a task counts as one with the step only if its line is in the first log.
+  Otherwise the owner sees all logs, the step's too, and the safety rule
+  doesn't apply, as the plugin can't tell whether the backend refused the
+  step and ran the task without it.
+- **Place in the pipeline:** put the plugin after all plugins that change
+  executors, input or output paths, or volumes in the `forward` phase (none
+  in this repository does). It computes the pre-key when its turn comes:
+  what a later plugin changes isn't in it, so different tasks could count as
+  repeats, and an executor added before the step keeps the plugin from
+  finding it. FOCA gives plugins no view of the pipeline, so the plugin can't
+  check this at startup. Plugins that change only URLs, such as
+  `tes.data.placement`, may come before or after.
 - **Memory:** the step runs with the task's memory, so tasks without
   requested memory get no step unless the backend states a
   `default_ram_gb`. `step_entry_bytes` (2 KiB) is above the measured
