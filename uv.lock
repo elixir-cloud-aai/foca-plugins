@@ -1377,7 +1377,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "foca", specifier = ">=0.24.0,<0.26" },
+    { name = "foca", specifier = ">=0.25.0,<0.26" },
     { name = "pydantic", specifier = ">=2.7,<3" },
 ]
 

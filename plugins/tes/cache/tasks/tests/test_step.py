@@ -12,8 +12,10 @@ from foca_plugins.tes.cache.tasks.step import (
     REQUEST_PATH,
     STEP_VERSION,
     add_step,
+    all_logs,
     find_line,
     keep_logs,
+    looks_stepped,
     max_entries,
     run_seconds,
     user_started,
@@ -225,3 +227,22 @@ def test_no_run_seconds(executor_logs: list[Any]) -> None:
 def test_step_version_is_the_programs() -> None:
     """The pre-key changes with the version of the step's protocol."""
     assert STEP_VERSION == hashstep.VERSION
+
+
+def test_looks_stepped() -> None:
+    """The step's command first, and one executor more than the owner's task."""
+    step = {"image": "any", "command": tuple(COMMAND)}
+    user = {"image": "tool", "command": ["x"]}
+    task = {"executors": [user]}
+    assert looks_stepped({"executors": (step, user)}, task) is True
+    assert looks_stepped({"executors": [user, user]}, task) is False
+    # the owner's own executor runs the same command
+    assert looks_stepped({"executors": [step]}, {"executors": [step]}) is False
+    assert looks_stepped({"executors": ["x", user]}, task) is False
+    for executors in list[Any]((None, [], "x")):
+        assert looks_stepped({"executors": executors}, task) is None
+
+
+def test_all_logs() -> None:
+    """All executor logs of each task log."""
+    assert all_logs({"logs": [{"logs": [{}, {}]}, {"logs": None}]}) == [[0, 1], []]

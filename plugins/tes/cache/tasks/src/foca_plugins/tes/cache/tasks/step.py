@@ -6,7 +6,7 @@ request file that it adds to a task (`add_step()`), the limit of files
 derived from the task's memory (`max_entries()`), and, once the task has
 finished, its line (`find_line()`), whether the user's command started
 (`user_started()`), its run time (`run_seconds()`), and which executor
-logs the owner sees (`keep_logs()`).
+logs the owner sees (`keep_logs()`, `all_logs()`).
 """
 
 from collections.abc import Iterator, Mapping, Sequence
@@ -146,6 +146,38 @@ def keep_logs(remote: Mapping[str, Any]) -> list[list[int]]:
         Per task log, the indexes of its executor logs but the first.
     """
     return [list(range(1, len(_executor_logs(log)))) for log in _task_logs(remote)]
+
+
+def all_logs(remote: Mapping[str, Any]) -> list[list[int]]:
+    """Get all executor logs, for a task without the step.
+
+    Args:
+        remote: Remote task as JSON.
+
+    Returns:
+        Per task log, the indexes of its executor logs.
+    """
+    return [list(range(len(_executor_logs(log)))) for log in _task_logs(remote)]
+
+
+def looks_stepped(remote: Mapping[str, Any], task: Mapping[str, Any]) -> bool | None:
+    """Tell from a remote task alone whether it got the step.
+
+    Args:
+        remote: Remote task as JSON.
+        task: The owner's task, without the step.
+
+    Returns:
+        Whether it has more executors than the owner's task, and the first
+        one runs the step's command; `None` if it lists no executors.
+    """
+    executors = _sequence(remote.get("executors"))
+    if not executors:
+        return None
+    command = executors[0].get("command") if isinstance(executors[0], Mapping) else None
+    return _sequence(command) == list(COMMAND) and len(executors) > len(
+        _sequence(task.get("executors"))
+    )
 
 
 def _texts(log: Any) -> Iterator[str]:

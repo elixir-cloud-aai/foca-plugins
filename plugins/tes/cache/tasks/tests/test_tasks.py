@@ -7,6 +7,7 @@ the plugin doesn't depend on proTES).
 """
 
 from collections.abc import Iterator, Mapping
+import contextlib
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from importlib.metadata import entry_points
@@ -15,10 +16,11 @@ import time
 from types import MappingProxyType
 from typing import Any, cast
 
-from foca.plugins import Context, Principal, Store, StoreError
+from foca.plugins import Context, Principal, StageInfo, Store, StoreError
 from foca.plugins.base import check_plugin_class
 from foca.plugins.config import PluginsConfig
 from foca.plugins.engine import PluginHost
+from foca.plugins.errors import NoBackendAvailable
 from foca.plugins.testing import (
     PluginHarness,
     check_plugin_contract,
@@ -45,7 +47,6 @@ from foca_plugins.tes.cache.tasks import (
     _tes_1_0,
     hashstep,
 )
-from foca_plugins.tes.cache.tasks.key import task_parts
 from foca_plugins.tes.cache.tasks.step import COMMAND, REQUEST_PATH
 
 PLUGIN_ID = "tes.cache.tasks"
@@ -242,13 +243,13 @@ def finished(
                 "stdout": "user output",
             }
         ]
+    task = make_task()
     remote = {
         "id": "remote-1",
         "state": state,
-        "executors": [{"image": image, "command": list(COMMAND)}],
+        "executors": [{"image": image, "command": list(COMMAND)}, *task["executors"]],
         "logs": [{"logs": [{"exit_code": 0, "stdout": line}, *user_logs]}],
     }
-    task = make_task()
     task["tags"] = MappingProxyType(task["tags"])
     return StageFinished(
         task_id=task_id,
@@ -361,6 +362,7 @@ class FailingStore:
         raise StoreError("down")
 
     increment = set
+    delete = set
 
 
 def as_store(store: FailingStore) -> Store:
@@ -535,11 +537,6 @@ def test_no_step_without_store_record() -> None:
     """A task whose step can't be noted, or no task, gets none."""
     plugin = Tasks(PLUGIN_ID, TasksConfig.model_validate(CONFIG))
     task = make_task()
-    state = {
-        "parts": task_parts(task),
-        "owner": ["https://login.example.org", "user", "alice", ""],
-        "mode": "default",
-    }
     ctx = Context(
         api="tes",
         plugin_id=PLUGIN_ID,
@@ -547,7 +544,7 @@ def test_no_step_without_store_record() -> None:
         params=TasksParams(),
         original=task,
         deadline=time.monotonic() + 5,
-        state=state,
+        state={"mode": "default"},
         task_id="t1",
         store=as_store(FailingStore()),
     )
@@ -558,6 +555,11 @@ def test_no_step_without_store_record() -> None:
     # a payload that a plugin made no task of gets none either
     plugin.on_forward(make_outbound("x"), ctx)
     assert ctx.state["step_reason"] == "invalid_task"
+    # what is sent counts, also if a later plugin changed it
+    changed = make_task(volumes=["/usr/lib"])
+    plugin.on_forward(outbound := make_outbound(changed), ctx)
+    assert outbound.payload == changed
+    assert ctx.state["step_reason"] == "reserved_path"
 
 
 @pytest.mark.parametrize(
@@ -877,35 +879,219 @@ def test_not_full() -> None:
     assert report(h, "no_line") is None
 
 
+def plain(event: StageFinished, **changes: Any) -> StageFinished:
+    """Get the event of a task that was sent without the step.
+
+    Args:
+        event: Event of a task with the step.
+        changes: Fields to replace.
+
+    Returns:
+        Event, whose remote task has the user's executors and logs only.
+    """
+    remote = {
+        **event.remote,
+        "executors": event.remote["executors"][1:],
+        "logs": [{"logs": log["logs"][1:]} for log in event.remote["logs"]],
+    }
+    return StageFinished(**{**event.__dict__, "remote": remote, **changes})
+
+
 @pytest.mark.parametrize(
-    "changes",
-    [
-        {"number": 1, "stage": "normal"},
-        {"task_id": "unknown"},
-        {"backend": url("b")},
-        {"image": MIRROR},
-    ],
+    "changes", [{"number": 1, "stage": "normal"}, {"task_id": "unknown"}]
 )
 def test_stages_without_step(changes: dict[str, Any]) -> None:
-    """Later stages, and tasks without the step from the plugin, are left alone."""
+    """Later stages, and tasks without the step, keep all their logs.
+
+    Without the view `FULL`, proTES hides the executor logs of a task that no
+    plugin names, so the plugin names them all.
+
+    Args:
+        changes: Fields of the event.
+    """
+    h = harness()
+    event = plain(finished(submit(h, make_task())), **changes)
+    assert stage(h, event) is None
+    basic = StageFinished(**{**event.__dict__, "full": False})
+    assert stage(h, basic) == {"keep_executor_logs": [[0]]}
+    # it can't tell without the remote task's executors
+    unknown = {**event.remote, "executors": None}
+    assert stage(h, plain(basic, remote=unknown)) is None
+
+
+@pytest.mark.parametrize(
+    "changes", [{"task_id": "lost"}, {"backend": url("b")}, {"image": MIRROR}]
+)
+@pytest.mark.parametrize("full", [True, False])
+def test_step_without_record(changes: dict[str, Any], full: bool) -> None:
+    """A step whose record is lost stays hidden; no rerun, nothing counted.
+
+    Args:
+        changes: Fields of the event that no record fits.
+        full: Whether the event has the view `FULL`.
+    """
     h = harness()
     sent = submit(h, make_task())
-    assert stage(h, finished(sent, **changes)) is None
+    event = finished(sent, state="SYSTEM_ERROR", user_logs=[], full=full, **changes)
+    assert stage(h, event) == {"keep_executor_logs": [[]]}
+    assert report(h, "reruns") is None
+    event = finished(sent, full=full, **changes)
+    assert stage(h, event) == {"keep_executor_logs": [[1]]}
+    assert report(h, "hashed") is None
 
 
 def test_invalid_step_record() -> None:
-    """A stored step of another form is ignored."""
+    """A stored step of another form, or one that can't be read, is ignored."""
     h = harness()
     sent = submit(h, make_task())
     key = h.store.key_for(STEP_KEY, "t1")
     record = h.store.get(key)
-    h.store.set(key, {**record, "nonce": 1})
-    assert stage(h, finished(sent)) is None
-    h.store.set(key, "x")
-    assert stage(h, finished(sent)) is None
-    assert (
-        instance(h).on_stage_finished(finished(sent), as_store(FailingStore())) is None
+    kept = {"keep_executor_logs": [[1]]}
+    for value in ({**record, "nonce": 1}, "x"):
+        h.store.set(key, value)
+        assert stage(h, finished(sent)) == kept
+    store = as_store(FailingStore())
+    assert instance(h).on_stage_finished(finished(sent), store) == kept
+    assert report(h, "hashed") is None
+
+
+def attempts(
+    h: PluginHarness, *outcomes: str | None, backends: str = "a", task_id: str = "t1"
+) -> tuple[list[Any], dict[str, Any]]:
+    """Forward a task to backends that refuse or accept it.
+
+    Args:
+        h: Harness.
+        outcomes: Reason of the refusal of each attempt; `None`: accepted.
+        backends: Identifiers of the candidates, one character each.
+        task_id: Identifier that the gateway gives the task.
+
+    Returns:
+        Per attempt, the backend and the first executor's image; and the
+        annotations of the last execution.
+    """
+    run = h.start(make_inbound(make_task()), alice())
+    run.task_id = task_id
+    run.request()
+    seen = []
+    expected = iter(outcomes)
+    with contextlib.suppress(NoBackendAvailable):
+        for attempt in run.attempts([make_backend(name) for name in backends]):
+            seen.append(
+                (attempt.backend.id, attempt.outbound.payload["executors"][0]["image"])
+            )
+            reason = next(expected)
+            if reason is None:
+                attempt.succeeded(
+                    make_response(client_payload={"id": task_id}), remote_id="remote-1"
+                )
+            else:
+                attempt.failed(reason)
+    assert next(expected, "none left") == "none left"
+    return seen, dict(h.executions[-1].annotations)
+
+
+TOOL = make_task()["executors"][0]["image"]
+
+
+@pytest.mark.parametrize("reason", ["http_400", "http_413", "http_422"])
+def test_refused_with_step_sent_without(reason: str) -> None:
+    """A task refused with the step goes to the same backend without it.
+
+    Args:
+        reason: Reason of the refusal.
+    """
+    h = harness()
+    seen, annotations = attempts(h, reason, None, backends="ab")
+    assert seen == [("a", STEP_IMAGE), ("a", TOOL)]
+    assert annotations == {"cache": "skipped", "reason": "refused"}
+    # nothing is left that would take the task for one with the step
+    assert h.store.get(h.store.key_for(STEP_KEY, "t1")) is None
+
+
+def test_other_refusals_not_sent_again() -> None:
+    """Only refusals of the content of tasks with the step are tried again."""
+    h = harness()
+    seen, _ = attempts(h, "http_503", None, backends="ab")
+    assert seen == [("a", STEP_IMAGE), ("b", MIRROR)]
+    seen, _ = attempts(h, "http_400", None, backends="ca", task_id="t2")
+    assert seen == [("c", TOOL), ("a", STEP_IMAGE)]
+
+
+def test_refused_everywhere() -> None:
+    """Each backend gets the task with and without the step; one budget unit."""
+    h = harness(owner_daily_tasks=1)
+    seen, _ = attempts(h, "http_413", "http_413", "http_413", None, backends="ab")
+    assert seen == [("a", STEP_IMAGE), ("a", TOOL), ("b", MIRROR), ("b", TOOL)]
+
+
+def test_retry_if_store_fails() -> None:
+    """The retry has no step, also if the step's record can't be removed.
+
+    Nor if there is none, as another plugin asked for the retry.
+    """
+    plugin = Tasks(PLUGIN_ID, TasksConfig.model_validate(CONFIG))
+    for store in (
+        FailingStore(),
+        FailingStore(fail_get=False),
+        FailingStore(fail_get=False, values={STEP_KEY: {}}),
+    ):
+        ctx = Context(
+            api="tes",
+            plugin_id=PLUGIN_ID,
+            principal=alice(),
+            params=TasksParams(),
+            original=make_task(),
+            deadline=time.monotonic() + 5,
+            state={"mode": "default"},
+            task_id="t1",
+            store=as_store(store),
+            phase="forward",
+            refusal_retry=True,
+        )
+        plugin.on_forward(outbound := make_outbound(make_task()), ctx)
+        assert outbound.payload == make_task()
+        assert ctx.state["step_reason"] == "refused"
+
+
+def test_later_stage_gets_no_step() -> None:
+    """The rerun without the step runs the `forward` phase, but gets no step."""
+    h = harness()
+    run = h.start(make_inbound(make_task()), alice())
+    run.task_id = "t1"
+    run.request()
+    for attempt in run.attempts([make_backend("a")]):
+        attempt.succeeded(make_response(), remote_id="remote-1")
+    key = h.store.key_for(STEP_KEY, "t1")
+    record = h.store.get(key)
+    outbound = h.host.forward_stage(
+        run.forward_snapshot(),
+        make_backend("a"),
+        make_task(),
+        StageInfo(name="normal", number=1),
     )
+    assert outbound.payload == make_task()
+    assert h.store.get(key) == record
+
+
+def test_state_without_task_data() -> None:
+    """The state holds nothing of the task.
+
+    proTES stores the state for later stages, and gives none to tasks whose
+    state holds signed URLs or is large; the safety rule needs them.
+    """
+    h = harness()
+    executor = make_task()["executors"][0]
+    executor["command"] = ["curl", "https://x.org/a?X-Amz-Signature=secret"]
+    executor["env"] = {"LARGE": "x" * 70_000}
+    run = h.start(make_inbound(make_task(executors=[executor])), alice())
+    run.task_id = "t1"
+    run.request()
+    for attempt in run.attempts([make_backend("a")]):
+        assert attempt.outbound.payload["executors"][0]["image"] == STEP_IMAGE
+        attempt.succeeded(make_response(), remote_id="remote-1")
+    (state,) = run.forward_snapshot().states.values()
+    assert state == {"mode": "default", "stepped": True, "budgeted": True}
 
 
 def test_has_step() -> None:

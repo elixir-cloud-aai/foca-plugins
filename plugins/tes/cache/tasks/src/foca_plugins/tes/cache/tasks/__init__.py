@@ -7,12 +7,14 @@ copied from an earlier one; it doesn't stop or copy any.
 
 - `request`: checks that the task can be cached (owner, images by digest,
   an input with an address, no streamed input, no reserved path, no
-  declared network use, `cache.mode` not `off`; cf. `key`), and computes
-  its parts of the pre-key.
-- `forward`: at the backends that the operator lists, adds the hash step
-  (`hashstep.py`, cf. `step`) as the first executor, with its request
-  file as an inline input, if the task's memory and size allow; notes the
-  step's nonce under the gateway's task identifier.
+  declared network use, `cache.mode` not `off`; cf. `key`).
+- `forward`: at the backends that the operator lists, computes the task's
+  pre-key and adds the hash step (`hashstep.py`, cf. `step`) as the first
+  executor, with its request file as an inline input, if the task's memory
+  and size allow; notes the step's nonce under the gateway's task
+  identifier. If the backend refuses the task with the step, FOCA sends it
+  there once more, and the plugin leaves the step out. Later stages of the
+  task get no step.
 - `response`: records whether the accepted task got the step.
 - `on_stage_finished` (a hook of proTES, not of FOCA's plugin engine,
   called before the gateway stores a finished task): reads the step's
@@ -52,8 +54,10 @@ from foca_plugins.tes.cache.tasks.key import DIGEST, NotCacheable, pre_key, task
 from foca_plugins.tes.cache.tasks.step import (
     STEP_VERSION,
     add_step,
+    all_logs,
     find_line,
     keep_logs,
+    looks_stepped,
     max_entries,
     run_seconds,
     user_started,
@@ -267,23 +271,36 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         if isinstance(task, dict):
             tags = _strip_tags(task, self.settings.tag_prefix)
         reason = self._skip_reason(task, tags, ctx.principal)
-        parts = None
         if reason is None:
             try:
-                parts = task_parts(
-                    task,
-                    mutable_tags=self.settings.mutable_image_tags,
-                    require_digest=self.settings.require_image_digest,
-                )
+                self._parts(task)
             except NotCacheable as exc:
                 reason = exc.reason
-        if parts is None:
+        if reason is not None:
             ctx.record("cache", "skipped")
             ctx.record("reason", reason)
             return
-        ctx.state["parts"] = parts
-        ctx.state["owner"] = list(_owner(ctx.principal) or ())
+        # nothing of the task: gateways store the state for later stages, and
+        # refuse states that are large or hold signed URLs (e.g., in commands)
         ctx.state["mode"] = tags.get("mode") or "default"
+
+    def _parts(self, task: Mapping[str, Any]) -> dict[str, Any]:
+        """Get a task's parts of the pre-key, with the plugin's settings.
+
+        Args:
+            task: TES task.
+
+        Returns:
+            The parts (cf. `key.task_parts()`).
+
+        Raises:
+            NotCacheable: The task gets no hash step.
+        """
+        return task_parts(
+            task,
+            mutable_tags=self.settings.mutable_image_tags,
+            require_digest=self.settings.require_image_digest,
+        )
 
     def _skip_reason(
         self, task: Any, tags: Mapping[str, str], principal: Principal
@@ -315,7 +332,9 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
 
         The step's nonce is stored under the gateway's task identifier
         before the task is sent, so that the finished stage can be checked;
-        if that fails, the task gets no step.
+        if that fails, the task gets no step. With the step, the plugin asks
+        for a retry if the backend refuses the task; the retry, and later
+        stages of the task (the safety rule's), get no step.
 
         Args:
             outbound: Outbound request to a backend (its payload a copy per
@@ -324,20 +343,47 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         """
         ctx.state.pop("stepped", None)
         ctx.state.pop("step_reason", None)
-        if "parts" not in ctx.state:
+        if "mode" not in ctx.state or ctx.stage is not None:
+            return
+        if ctx.refusal_retry:
+            self._forget_step(ctx)
+            ctx.state["step_reason"] = "refused"
             return
         reason = self._add_step(outbound, ctx)
         if reason is None:
             ctx.state["stepped"] = True
+            ctx.retry_on_refusal()
         else:
             ctx.state["step_reason"] = reason
+
+    def _forget_step(self, ctx: Context) -> None:
+        """Forget the step of an attempt that the backend refused.
+
+        Otherwise, the task sent without it would be taken for one with it
+        at the end, if its backend lists no executors (cf. `_has_step()`);
+        so a store that fails here is no reason to fail the retry.
+
+        Args:
+            ctx: Context of the retry; its state is that from before the
+                refused attempt, so the owner's budget is marked as used
+                again if the attempt had the step.
+        """
+        if ctx.task_id is None or ctx.store is None:
+            return
+        try:
+            key = ctx.store.key_for(STEP_KEY, ctx.task_id)
+            if ctx.store.get(key) is not None:
+                ctx.state["budgeted"] = True
+                ctx.store.delete(key)
+        except (StoreError, ValueError) as exc:
+            ctx.log.warning("Refused step not forgotten: %s", type(exc).__name__)
 
     def _add_step(self, outbound: OutboundRequest, ctx: Context) -> str | None:
         """Add the hash step to an outbound task.
 
         Args:
             outbound: Outbound request to a backend.
-            ctx: Context of the call (state: `parts`, `owner`, `mode`).
+            ctx: Context of the call (state: `mode`, `budgeted`).
 
         Returns:
             `None` if the step was added; otherwise the reason why not.
@@ -353,13 +399,18 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
             return "invalid_task"
         if ctx.task_id is None or ctx.store is None:
             return "no_task_id"
-        return self._step(outbound, settings, task, ctx.task_id, ctx.store, ctx)
+        try:
+            # of the task as it is sent: later plugins may have changed it
+            parts = self._parts(task)
+        except NotCacheable as exc:
+            return exc.reason
+        return self._step(outbound, settings, parts, ctx.task_id, ctx.store, ctx)
 
     def _step(
         self,
         outbound: OutboundRequest,
         settings: StepBackend,
-        task: dict[str, Any],
+        parts: Mapping[str, Any],
         task_id: str,
         store: Store,
         ctx: Context,
@@ -367,23 +418,24 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
         """Add the hash step to an outbound task, if it fits.
 
         Args:
-            outbound: Outbound request to a listed backend.
+            outbound: Outbound request to a listed backend, with a task.
             settings: The backend's settings of the step.
-            task: The outbound task.
+            parts: The task's parts of the pre-key.
             task_id: Identifier of the task at the gateway.
             store: The plugin's store.
-            ctx: Context of the call (state: `parts`, `owner`, `mode`).
+            ctx: Context of the call (state: `mode`, `budgeted`).
 
         Returns:
             `None` if the step was added; otherwise the reason why not.
         """
         backend = outbound.backend
+        task = outbound.payload
         ram = _ram_gb(task)
         if ram is None:
             ram = settings.default_ram_gb
         if ram is None:
             return "no_ram"
-        parts = ctx.state["parts"]
+        owner = _owner(ctx.principal) or ()
         entries = max_entries(
             ram, self.settings.step_memory_share, self.settings.step_entry_bytes
         )
@@ -410,7 +462,7 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
                 # once per task, not per attempt
                 day = datetime.now(UTC).date().isoformat()
                 used = store.increment(
-                    store.key_for(BUDGET_KEY, *ctx.state["owner"], day),
+                    store.key_for(BUDGET_KEY, *owner, day),
                     ttl=BUDGET_TTL,
                     limit=self.settings.owner_daily_tasks,
                 )
@@ -423,7 +475,7 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
                     "nonce": nonce,
                     "backend": backend.url,
                     "image": image,
-                    "entry": store.key_for(ENTRY_KEY, *ctx.state["owner"], key),
+                    "entry": store.key_for(ENTRY_KEY, *owner, key),
                     "mode": ctx.state["mode"],
                 },
                 ttl=self.settings.cache_ttl,
@@ -440,7 +492,7 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
             response: Response to the client (left unchanged).
             ctx: Context of the call (state of the accepted attempt).
         """
-        if "parts" not in ctx.state:
+        if "mode" not in ctx.state:
             return
         if ctx.state.get("stepped"):
             ctx.record("cache", "hashed")
@@ -462,18 +514,16 @@ class Tasks(Plugin[TasksConfig, TasksParams]):
             store: The plugin's store.
 
         Returns:
-            `None` for tasks without the step and for later stages; the
-            owner's task as the stage `normal` if the task failed and
-            nothing proves that the user's command started (the safety
-            rule); otherwise the executor logs that the owner sees (all but
-            the step's).
+            The owner's task as the stage `normal` if the task has the step,
+            failed, and nothing proves that the user's command started (the
+            safety rule); otherwise the executor logs that the owner sees
+            (all but the step's); for tasks without the step and for later
+            stages, cf. `_logs_without_record()`.
         """
-        if event.number != 0:
-            return None
-        record = _step_record(store, event)
         remote = event.remote
+        record = _step_record(store, event) if event.number == 0 else None
         if record is None or not _has_step(remote, record["image"]):
-            return None
+            return _logs_without_record(event)
         if remote.get("state") in FAILED_STATES and not user_started(remote):
             self._safe_increment(store, event.task_id, ("reruns", 1))
             return {"next_stage": {"name": NORMAL_STAGE, "task": _plain(event.task)}}
@@ -647,6 +697,27 @@ def _step_record(store: Store, event: Any) -> dict[str, Any] | None:
     ):
         return None
     return record
+
+
+def _logs_without_record(event: Any) -> dict[str, Any] | None:
+    """Get the executor logs to show of a task without a step on record.
+
+    Args:
+        event: The finished stage.
+
+    Returns:
+        All but the step's if the task shows that it has the step (its
+        record was lost); `None` for other tasks, so that other plugins may
+        answer, but without the view `FULL` all executor logs, as proTES
+        would hide them if no plugin names them; `None` if the plugin can't
+        tell, as the remote task lists no executors.
+    """
+    stepped = looks_stepped(event.remote, event.task)
+    if stepped:
+        return {"keep_executor_logs": keep_logs(event.remote)}
+    if stepped is None or event.full:
+        return None
+    return {"keep_executor_logs": all_logs(event.remote)}
 
 
 def _has_step(remote: Mapping[str, Any], image: str) -> bool:
