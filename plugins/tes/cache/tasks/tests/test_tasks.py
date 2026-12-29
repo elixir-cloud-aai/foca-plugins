@@ -21,6 +21,7 @@ from foca.plugins.base import check_plugin_class
 from foca.plugins.config import PluginsConfig
 from foca.plugins.engine import PluginHost
 from foca.plugins.errors import NoBackendAvailable
+from foca.plugins.store import MemoryStoreBackend
 from foca.plugins.testing import (
     PluginHarness,
     check_plugin_contract,
@@ -101,8 +102,14 @@ def make_task(**changes: Any) -> dict[str, Any]:
     return task
 
 
+class SharedStore(MemoryStoreBackend):
+    """Store in memory that passes for the database that all processes share."""
+
+    shared = True
+
+
 def harness(**config: Any) -> PluginHarness:
-    """Create a harness with the test settings.
+    """Create a harness with the test settings and a shared store.
 
     Args:
         config: Settings that replace the test settings.
@@ -110,7 +117,9 @@ def harness(**config: Any) -> PluginHarness:
     Returns:
         Harness.
     """
-    return PluginHarness(Tasks, config={**CONFIG, **config})
+    return PluginHarness(
+        Tasks, config={**CONFIG, **config}, store_backend=SharedStore()
+    )
 
 
 @dataclass
@@ -310,6 +319,7 @@ class FailingStore:
     """
 
     max_ttl = 86400.0
+    mode = "shared"
 
     def __init__(self, *, fail_get: bool = True, values: Any = None) -> None:
         """Create the store.
@@ -612,6 +622,44 @@ def test_forward_skipped() -> None:
     )
     plugin.on_response(make_response(), ctx)
     assert ctx.annotations == {"cache": "skipped", "reason": "not_forwarded"}
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_no_step_without_shared_store(enabled: bool) -> None:
+    """Without a store for all processes, no task gets the step.
+
+    The worker that finishes a task wouldn't find the step's record: the
+    safety rule and the counts would fail in silence, and the owners' budgets
+    would apply per process.
+
+    Args:
+        enabled: Whether the store is on (but without a database), or off.
+    """
+    conf = PluginsConfig.model_validate(
+        {
+            "available": {PLUGIN_ID: {"config": CONFIG, "store": {"enabled": enabled}}},
+            "pipeline": [{"id": "cache", "plugin": PLUGIN_ID}],
+        }
+    )
+    # a database is of no use if the operator turned the store off
+    host = PluginHost(conf, api="tes", store_backend=None if enabled else SharedStore())
+    try:
+        assert host.store_settings(PLUGIN_ID).mode == ("local" if enabled else "off")
+        task = make_task()
+        run = host.start(make_inbound(task), alice())
+        run.task_id = "t1"
+        run.request()
+        attempt = next(run.attempts([make_backend("a")]))
+        assert attempt.outbound.payload["executors"] == task["executors"]
+        attempt.succeeded(make_response(), remote_id="remote-1")
+        assert run.executions[-1].annotations == {
+            "cache": "skipped",
+            "reason": "store_not_shared",
+        }
+        store = host.store(PLUGIN_ID)
+        assert store.get(store.key_for(STEP_KEY, "t1")) is None
+    finally:
+        host.close()
 
 
 def test_tes_version_labels() -> None:
