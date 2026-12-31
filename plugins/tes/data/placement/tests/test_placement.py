@@ -347,12 +347,11 @@ def test_latest_write_wins() -> None:
     ]
 
 
-def test_concurrent_writes_follow_acceptance_order() -> None:
-    """Writes of one path at two Nodes are indexed in acceptance order.
+def test_unfinished_writes_follow_acceptance_order() -> None:
+    """Until tasks finish, writes of one path are found in acceptance order.
 
-    FOCA's gateway pipelines run when a task is created, not when it ends,
-    so the index follows the order in which backends accept the tasks, not
-    the order in which they write (documented under "Limits").
+    So they are for good on gateways that don't say when tasks finish
+    (README, "Gateways"); see `test_finished.py` for those that do.
     """
     for accepted_last in ("fi", "cz"):
         h = harness()

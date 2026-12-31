@@ -10,9 +10,12 @@ logical URL, the Node whose storage holds the object.
 rewritten to the physical URL at the Node that the index names (or the
 admin's default Node; otherwise the task is rejected); outputs written to a
 Node's storage (`outputs[].url` below a Node's physical prefix) are noted.
-`response` (the accepted attempt): those outputs are recorded in the index,
-under their logical URL. The task as stored and returned by the gateway
-keeps its logical URLs, as `forward` changes only the copy for the backend.
+`response` (the accepted attempt): those outputs are noted in the index,
+under their logical URL. `on_task_finished` (a hook of proTES, not of FOCA's
+plugin engine): once the task completed, they are recorded as written, so that
+the write that ended last wins; those of other tasks are dropped. The task as
+stored and returned by the gateway keeps its logical URLs, as `forward`
+changes only the copy for the backend.
 By default, every URL in the work dir or at a Node is mapped into the
 caller's own directory at the Node (`owner_segment()`), tasks without an
 owner that use them are refused (403), and other spellings of URLs at a

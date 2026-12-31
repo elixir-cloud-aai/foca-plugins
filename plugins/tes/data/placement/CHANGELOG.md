@@ -7,6 +7,26 @@ Features, Security, Fixes, Documentation, Maintenance; empty ones left
 out), each entry with its issue and pull request numbers (see "Releasing"
 in the docs).
 
+## Unreleased
+
+### Breaking changes
+
+- With proTES, the plugin store needs a key secret
+  (`plugins.defaults.store.key_secret`, or the environment variable
+  `FOCA_PLUGINS_STORE_KEY_SECRET`), as the plugin now learns when tasks finish:
+  the app and the worker don't start without it. Setting it for the first time
+  makes all earlier entries of the store unreachable, the location index
+  included (README, "Upgrading", "From 0.3.1") (#145).
+
+### Features
+
+- Record outputs as written when their task completes, not when a backend
+  accepts it, on gateways that call the hook `on_task_finished` (proTES 0.11.0
+  or later): of two tasks that write one path at different Nodes, the index
+  names the one that ended last, and outputs of failed or canceled tasks are
+  dropped. Outputs of unfinished tasks are found only if no finished write is
+  known. Other gateways work as before (README, "Finished tasks") (#145).
+
 ## 0.3.1
 
 Two fixes for later stages of a task (FOCA 0.25): they no longer fail if the
