@@ -25,6 +25,7 @@ owners (single-tenant deployments only).
 
 from collections.abc import Iterable, Mapping, MutableMapping
 import contextlib
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import cached_property
@@ -1044,9 +1045,10 @@ class LocationIndex:
         them): of finished writes, and only if there is none, of accepted
         tasks. Those tasks may still run; but their entries are all there
         is between the end of a task and the gateway's call of
-        `on_task_finished`, and on gateways that never call it. If there is
-        none either, the finished writes are read again: the hook may have
-        replaced an entry between the two lookups.
+        `on_task_finished`, and on gateways that never call it. Before one
+        of a directory (or none) counts, the finished writes nearer to the
+        path are read again: the hook may have replaced a noted entry
+        between the two lookups.
 
         Args:
             path: Path below the logical prefix.
@@ -1060,23 +1062,49 @@ class LocationIndex:
             LookupBudgetExceeded: More than `max_reads` reads would be
                 needed.
         """
-        candidates = [self.key(candidate) for candidate in enclosing(path)]
-        for lookup in ("finished", "noted", "again"):
-            for level, key in enumerate(candidates):
-                cached = f"{lookup}:{key}"
-                if cached not in self._cache:
-                    # the later rounds read only paths that the first did
-                    if lookup == "finished":
-                        if self.max_reads is not None and self.reads >= self.max_reads:
-                            raise LookupBudgetExceeded(self.max_reads)
-                        self.reads += 1
-                    self._cache[cached] = self._read(
-                        key if lookup == "noted" else finished_key(key)
-                    )
-                found = self._cache[cached]
-                if found is not None and (level == 0 or found[1]):
-                    return found[0]
-        return None
+        keys = [self.key(candidate) for candidate in enclosing(path)]
+        _, node = self._nearest(keys, "finished")
+        if node is None:
+            level, node = self._nearest(keys, "noted")
+            # the hook may have replaced a nearer entry since the first lookup
+            _, finished = self._nearest(keys[:level], "again")
+            node = finished or node
+        return node
+
+    def _nearest(self, keys: list[str], lookup: str) -> tuple[int, str | None]:
+        """Get the Node of the nearest entry that covers a path.
+
+        Args:
+            keys: Keys of the path and its enclosing directories, longest
+                first.
+            lookup: `finished` for finished writes, `noted` for entries
+                noted at acceptance, or `again` for finished writes once
+                more; the answers of each are kept.
+
+        Returns:
+            Level of the entry (0: the path itself) and Node name; the
+            number of keys and `None` if there's no such entry.
+
+        Raises:
+            StoreError: The store failed.
+            LookupBudgetExceeded: More than `max_reads` reads of finished
+                writes would be needed.
+        """
+        for level, key in enumerate(keys):
+            cached = f"{lookup}:{key}"
+            if cached not in self._cache:
+                # the other lookups read only paths that the first did
+                if lookup == "finished":
+                    if self.max_reads is not None and self.reads >= self.max_reads:
+                        raise LookupBudgetExceeded(self.max_reads)
+                    self.reads += 1
+                self._cache[cached] = self._read(
+                    key if lookup == "noted" else finished_key(key)
+                )
+            found = self._cache[cached]
+            if found is not None and (level == 0 or found[1]):
+                return level, found[0]
+        return len(keys), None
 
     def _read(self, key: str) -> tuple[str, bool] | None:
         """Read an entry.
@@ -1296,8 +1324,7 @@ class PendingOutputs:
             try:
                 if ended is not None:
                     self._write(key, _entry(node, directory) | {ENDED_KEY: ended})
-                if self._noted(key):
-                    self.store.delete(key)
+                self._drop_note(key)
             except StoreError as exc:
                 failed.append((key, node, directory))
                 error = exc
@@ -1321,13 +1348,16 @@ class PendingOutputs:
         try:
             self._set(finished_key(key), entry)
         except StoreFullError:
-            if not self._noted(key):
+            # the entry noted at acceptance is larger, and makes room
+            noted = self._drop_note(key)
+            try:
+                self._set(finished_key(key), entry)
+            except StoreError:
+                # others took the room: keep the output found, if possible
+                if noted is not None:
+                    with suppress(StoreError):
+                        self._set(key, noted)
                 raise
-            # replaces the larger entry noted at acceptance, which is never
-            # refused; without the task, so that it stays (as a noted one)
-            self._set(key, entry)
-            if last is not None:
-                self.store.delete(finished_key(key))
 
     def _set(self, key: str, entry: dict[str, Any]) -> None:
         """Write an index entry.
@@ -1346,20 +1376,24 @@ class PendingOutputs:
         except ValueError as exc:
             raise StoreError(str(exc)) from exc
 
-    def _noted(self, key: str) -> bool:
-        """Check whether the entry noted at acceptance is this task's.
+    def _drop_note(self, key: str) -> dict[str, Any] | None:
+        """Delete the entry noted at acceptance, unless another task's.
 
         Args:
             key: Key of the path.
 
         Returns:
-            Whether there is one, and no task accepted later replaced it.
+            The deleted entry, if any.
 
         Raises:
             StoreError: The store failed.
         """
-        noted = self.store.get(key)
-        return noted is not None and noted.get(TASK_KEY) == self.task
+        noted: dict[str, Any] | None = self.store.get(key)
+        # not the entry of a task accepted later
+        if noted is None or noted.get(TASK_KEY) != self.task:
+            return None
+        self.store.delete(key)
+        return noted
 
     def _key(self, number: int) -> str:
         """Get the store key of some of the outputs.

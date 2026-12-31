@@ -453,15 +453,18 @@ def test_no_retry_once_the_call_is_nearly_over(
     assert slept == []
 
 
+@pytest.mark.parametrize("running", [[], ["s3://cz-work/"]])
 def test_reader_during_the_event_finds_the_output(
-    host: PluginHost, monkeypatch: pytest.MonkeyPatch
+    host: PluginHost, monkeypatch: pytest.MonkeyPatch, running: list[str]
 ) -> None:
     """A task that finishes between a reader's lookups is still found.
 
     Args:
         host: Plugin host.
         monkeypatch: Pytest fixture.
+        running: Outputs of a running task: a directory around the output.
     """
+    accept(host, "t0", running)
     accept(host, "t1", ["s3://fi-work/run/"])
     original = Store.get
     told = False
@@ -535,35 +538,61 @@ def test_tasks_finish_in_a_full_store() -> None:
         host.close()
 
 
-def test_output_stays_found_if_finishing_stops_in_a_full_store(
+def test_noted_entry_is_put_back_if_its_room_is_taken(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """At no point of finishing in a full store is the output unknown.
+    """An output that can't be recorded in a full store is still found.
 
     Args:
         monkeypatch: Pytest fixture.
     """
     host = make_host({"max_namespace_size": 20_000})
+    original = Store.set
+
+    def refuse(self: Store, key: str, value: Any, *, ttl: float | None = None) -> None:
+        if key.startswith("finished:"):
+            raise StoreFullError("full")
+        original(self, key, value, ttl=ttl)
+
     try:
         accept(host, "t1", ["s3://cz-work/a"])
+        with monkeypatch.context() as patch:
+            patch.setattr(Store, "set", refuse)
+            with pytest.raises(StoreFullError):
+                finish(host, Finished("t1"))
+        assert read(host, "a") == "s3://cz-work/a"
+        finish(host, Finished("t1"))  # the note is still the task's
+        assert len(entries(host)) == 1
+    finally:
+        host.close()
+
+
+def test_full_store_keeps_completion_order() -> None:
+    """In a full store, too, the write that ended last wins."""
+    host = make_host({"max_namespace_size": 20_000})
+    try:
+        accept(host, "t1", ["s3://cz-work/a"])
+        accept(host, "t2", ["s3://fi-work/a"])
         fill(host)
-        found: list[str] = []
-        for operation in ("set", "delete"):
-            original = getattr(Store, operation)
+        finish(host, Finished("t2", end_time=ago(10)))
+        finish(host, Finished("t1", end_time=ago(20)))
+        assert read(host, "a") == "s3://fi-work/a"
+    finally:
+        host.close()
 
-            def check(
-                self: Store, *args: Any, _original: Any = original, **kwargs: Any
-            ) -> Any:
-                try:
-                    return _original(self, *args, **kwargs)
-                finally:
-                    found.append(read(host, "a"))
 
-            monkeypatch.setattr(Store, operation, check)
+def test_full_store_prefers_newer_file_to_older_directory() -> None:
+    """In a full store, too, a finished file is found below a directory."""
+    host = make_host({"max_namespace_size": 20_000})
+    try:
+        accept(host, "t1", ["s3://fi-work/run/"])
         finish(host, Finished("t1"))
-        assert set(found) == {"s3://cz-work/a"}
-        # it is found as an accepted one, and nothing is pending
-        assert len([key for key in entries(host) if "fill" not in key]) == 1
+        accept(host, "t2", ["s3://cz-work/run/a"])
+        fill(host)
+        finish(host, Finished("t2"))
+        accept(host, "t3", ["s3://fi-work/run/a"])
+        finish(host, Finished("t3", state="CANCELED"))
+        assert read(host, "run/a") == "s3://cz-work/run/a"
     finally:
         host.close()
 

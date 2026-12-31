@@ -317,9 +317,11 @@ expect. When the namespace is full, new outputs of accepted tasks aren't noted
 (`store_error`), and their readers go to the default Node, until entries
 expire. Outputs that replace entries may still be noted, but not be recorded as
 written: if a finished write of such a path is known, its readers keep getting
-that older copy. If the namespace is too full for the entry of a finished
-write, it replaces the larger one noted at acceptance: the output is found, but
-a task accepted later that writes the path replaces it before it finished.
+that older copy. If the namespace is full when a task completes, the plugin
+replaces the entry noted at acceptance by the smaller one of the finished write;
+if other writes take the room in between, or the worker stops at that moment,
+the output may become unknown. If a task accepted later has replaced the noted
+entry, there is no such room, and the finished write may not be recorded.
 
 ## Owner directories
 
@@ -625,8 +627,7 @@ object may leave its Node).
     they share. Writes of one path at the same Node aren't affected (the
     storage keeps the last write). If a task that writes the path is accepted
     at the very moment that an earlier one that failed is dropped (or that
-    completed, but whose entry doesn't fit in the store), its entry may be
-    lost, too: readers then find its output only once it completed.
+    completed, in a full store), its entry may be lost, too: readers then find its output only once it completed.
   - **Rewrites that fail:** the entry noted at acceptance is that of the task
     accepted last. If that task fails while an earlier one that writes the same
     path still runs, readers don't find the output of the earlier one until it
@@ -645,8 +646,8 @@ object may leave its Node).
   by several tasks at several Nodes resolve to one Node only.
 - **Lookups:** each logical input takes up to 32 index reads for finished
   writes (its path and enclosing directories, cached per request), and without
-  one, up to 32 more for entries noted at acceptance, and if there is none
-  either, up to 32 for writes that finished meanwhile; paths deeper than 32 levels
+  one, up to 32 more for entries noted at acceptance, and up to 32 for writes
+  that finished meanwhile; paths deeper than 32 levels
   below the prefix are looked up by their 32 nearest levels.
 - **Write budget lockout:** an owner that has used its budget can't
   submit tasks with outputs at Nodes until its `budget_window` ends
