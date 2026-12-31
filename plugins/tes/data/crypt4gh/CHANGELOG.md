@@ -11,7 +11,7 @@ entry with its issue and pull request numbers (see "Releasing" in the docs).
 ### Maintenance
 
 - Run the end-to-end test against proTES 0.11.0 with its own FOCA 0.24,
-  instead of 0.10.0 with FOCA 0.24 installed over it (#199, #204).
+  instead of 0.10.0 with FOCA 0.24 installed over it (#151, #199, #204).
 
 ## 0.2.1
 
