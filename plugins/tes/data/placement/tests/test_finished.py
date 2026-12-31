@@ -453,6 +453,58 @@ def test_no_retry_once_the_call_is_nearly_over(
     assert slept == []
 
 
+def test_reader_during_the_event_finds_the_output(
+    host: PluginHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A task that finishes between a reader's lookups is still found.
+
+    Args:
+        host: Plugin host.
+        monkeypatch: Pytest fixture.
+    """
+    accept(host, "t1", ["s3://fi-work/run/"])
+    original = Store.get
+    told = False
+
+    def overtaken(self: Store, key: str, default: Any = None) -> Any:
+        nonlocal told
+        # the reader found no finished write, and looks for noted entries
+        if not told and not key.startswith("finished:"):
+            told = True
+            finish(host, Finished("t1"))
+        return original(self, key, default)
+
+    monkeypatch.setattr(Store, "get", overtaken)
+    assert read(host, "run/a") == "s3://fi-work/run/a"
+    assert told
+
+
+def test_smaller_entry_size_in_the_worker_is_a_store_error(
+    host: PluginHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A finished entry above the worker's `max_entry_size` stops no others.
+
+    Args:
+        host: Plugin host.
+        monkeypatch: Pytest fixture.
+    """
+    accept(host, "t1", ["s3://fi-work/run/", "s3://fi-work/x"])
+    original = Store.set
+
+    def limited(self: Store, key: str, value: Any, *, ttl: float | None = None) -> None:
+        if "directory" in value:
+            raise ValueError("Value of 60 bytes exceeds 50 bytes")
+        original(self, key, value, ttl=ttl)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Store, "set", limited)
+        with pytest.raises(StoreError, match="exceeds"):
+            finish(host, Finished("t1"))
+    accept(host, "t2", ["s3://cz-work/run/", "s3://cz-work/x"])
+    assert read(host, "run/a") == "s3://cz-work/run/a"  # only noted
+    assert read(host, "x") == "s3://fi-work/x"  # finished
+
+
 def fill(host: PluginHost) -> None:
     """Fill the plugin's namespace, down to the last bytes.
 
@@ -483,33 +535,73 @@ def test_tasks_finish_in_a_full_store() -> None:
         host.close()
 
 
-def test_noted_entry_is_put_back_if_its_room_is_taken(
+def test_output_stays_found_if_finishing_stops_in_a_full_store(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An output that can't be recorded in a full store is still found.
+    """At no point of finishing in a full store is the output unknown.
 
     Args:
         monkeypatch: Pytest fixture.
     """
     host = make_host({"max_namespace_size": 20_000})
-    original = Store.set
-
-    def refuse(self: Store, key: str, value: Any, *, ttl: float | None = None) -> None:
-        if key.startswith("finished:"):
-            raise StoreFullError("full")
-        original(self, key, value, ttl=ttl)
-
     try:
         accept(host, "t1", ["s3://cz-work/a"])
-        with monkeypatch.context() as patch:
-            patch.setattr(Store, "set", refuse)
-            with pytest.raises(StoreFullError):
-                finish(host, Finished("t1"))
-        assert read(host, "a") == "s3://cz-work/a"
-        finish(host, Finished("t1"))  # the note is still the task's
-        assert len(entries(host)) == 1
+        fill(host)
+        found: list[str] = []
+        for operation in ("set", "delete"):
+            original = getattr(Store, operation)
+
+            def check(
+                self: Store, *args: Any, _original: Any = original, **kwargs: Any
+            ) -> Any:
+                try:
+                    return _original(self, *args, **kwargs)
+                finally:
+                    found.append(read(host, "a"))
+
+            monkeypatch.setattr(Store, operation, check)
+        finish(host, Finished("t1"))
+        assert set(found) == {"s3://cz-work/a"}
+        # it is found as an accepted one, and nothing is pending
+        assert len([key for key in entries(host) if "fill" not in key]) == 1
     finally:
         host.close()
+
+
+def test_larger_rewrite_replaces_finished_write_in_a_full_store() -> None:
+    """The older copy isn't read if the entry of the newer one doesn't fit."""
+    name = "n" * 64
+    host = make_host(
+        {"max_namespace_size": 20_000},
+        nodes=CONFIG["nodes"] | {name: {"prefix": "s3://n-work/"}},
+    )
+    try:
+        accept(host, "t1", ["s3://fi-work/x"])
+        finish(host, Finished("t1", end_time=ago(20)))
+        accept(host, "t2", ["s3://n-work/x"])
+        fill(host)
+        finish(host, Finished("t2", end_time=ago(10)))
+        assert read(host, "x") == "s3://n-work/x"
+    finally:
+        host.close()
+
+
+def test_stale_finished_entries_are_counted_once(host: PluginHost) -> None:
+    """A finished entry of a removed Node is ignored, and counted once.
+
+    Args:
+        host: Plugin host.
+    """
+    store = host.store(PLUGIN_ID)
+    accept(host, "t1", ["s3://fi-work/x"])
+    finish(host, Finished("t1"))
+    (key,) = entries(host)
+    store.set(key, {"node": "gone", "ended": 1.0})
+    task = {"inputs": [{"url": "s3://work/x", "path": "/in"}]}
+    run = host.start(make_inbound(task), ALICE, request_id="r")
+    run.request()
+    next(iter(run.attempts([node("fi")])))
+    assert run.executions[-1].annotations["stale_entries"] == 1
 
 
 def test_full_store_keeps_the_note_of_a_later_task() -> None:

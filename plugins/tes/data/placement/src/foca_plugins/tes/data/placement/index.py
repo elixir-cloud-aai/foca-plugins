@@ -25,7 +25,6 @@ owners (single-tenant deployments only).
 
 from collections.abc import Iterable, Mapping, MutableMapping
 import contextlib
-from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import cached_property
@@ -95,9 +94,10 @@ store doesn't tell its deadline: while a call that timed out still runs, proTES
 skips the plugin for other tasks."""
 
 MAX_URL_DEPTH = 32
-"""Most store reads per URL for finished writes, and again for entries noted
-at acceptance: the URL and its nearest enclosing directories, up to the
-logical prefix (directory outputs are recorded once, by their URL)."""
+"""Most store reads per URL for finished writes, and up to two times as many
+again if there is none (cf. `LocationIndex.node()`): the URL and its nearest
+enclosing directories, up to the logical prefix (directory outputs are
+recorded once, by their URL)."""
 
 OWNER_SEGMENT_LENGTH = 32
 """Hex digits of the owners' sub-prefixes (128 bits of SHA-256)."""
@@ -941,7 +941,11 @@ class LocationIndex:
     versions may add some (e.g., whether an object may leave its Node). A
     path has up to two entries: one noted when a backend accepts a task that
     writes it (`record()`), and one of the last finished write (cf.
-    `PendingOutputs.finish()`), which readers prefer.
+    `PendingOutputs.finish()`), which readers prefer. The entries hold no
+    more than that takes: a noted one names its task (hashed), so that the
+    end of a task removes its own entry only, not one of a task accepted
+    later; a finished one holds the end of its task, as the events don't
+    come in that order.
 
     Attributes:
         store: Plugin store.
@@ -949,11 +953,9 @@ class LocationIndex:
         nodes: Names of the configured Nodes; entries of others are stale.
         ttl: Seconds that entries are kept, if not the store's maximum.
         max_reads: Most store reads of this index object for finished
-            writes, if limited; those for entries noted at acceptance, at
-            most as many, come on top.
+            writes, if limited; if there is none, those for entries noted at
+            acceptance, and for finished writes once more, come on top.
         reads: Store reads for finished writes so far.
-        stale: Entries read that were ignored: of a Node that isn't
-            configured, or of another shape.
     """
 
     def __init__(
@@ -980,7 +982,15 @@ class LocationIndex:
         self.max_reads = max_reads
         self.reads = 0
         self._cache: dict[str, tuple[str, bool] | None] = {}
-        self.stale = 0
+        self._stale: set[str] = set()
+
+    @property
+    def stale(self) -> int:
+        """Number of entries read that were ignored, each counted once.
+
+        They are of a Node that isn't configured, or of another shape.
+        """
+        return len(self._stale)
 
     def within_budget(self, writes: int, limit: int) -> bool:
         """Check, without taking them, whether the owner's budget allows writes.
@@ -1034,7 +1044,9 @@ class LocationIndex:
         them): of finished writes, and only if there is none, of accepted
         tasks. Those tasks may still run; but their entries are all there
         is between the end of a task and the gateway's call of
-        `on_task_finished`, and on gateways that never call it.
+        `on_task_finished`, and on gateways that never call it. If there is
+        none either, the finished writes are read again: the hook may have
+        replaced an entry between the two lookups.
 
         Args:
             path: Path below the logical prefix.
@@ -1048,20 +1060,20 @@ class LocationIndex:
             LookupBudgetExceeded: More than `max_reads` reads would be
                 needed.
         """
-        candidates = enclosing(path)
-        for finished in (True, False):
-            for level, candidate in enumerate(candidates):
-                key = self.key(candidate)
-                if finished:
-                    key = finished_key(key)
-                if key not in self._cache:
-                    # the second round reads only paths that the first did
-                    if finished:
+        candidates = [self.key(candidate) for candidate in enclosing(path)]
+        for lookup in ("finished", "noted", "again"):
+            for level, key in enumerate(candidates):
+                cached = f"{lookup}:{key}"
+                if cached not in self._cache:
+                    # the later rounds read only paths that the first did
+                    if lookup == "finished":
                         if self.max_reads is not None and self.reads >= self.max_reads:
                             raise LookupBudgetExceeded(self.max_reads)
                         self.reads += 1
-                    self._cache[key] = self._read(key)
-                found = self._cache[key]
+                    self._cache[cached] = self._read(
+                        key if lookup == "noted" else finished_key(key)
+                    )
+                found = self._cache[cached]
                 if found is not None and (level == 0 or found[1]):
                     return found[0]
         return None
@@ -1082,7 +1094,7 @@ class LocationIndex:
             return None
         node = value.get("node") if isinstance(value, dict) else None
         if not isinstance(node, str) or node not in self.nodes:
-            self.stale += 1
+            self._stale.add(key)
             return None
         return node, value.get(DIRECTORY_KEY) is True
 
@@ -1109,7 +1121,7 @@ class LocationIndex:
         if task is not None:
             entry[TASK_KEY] = task
         self.store.set(key, entry, ttl=self.ttl)
-        self._cache[key] = (node, directory)
+        self._cache[f"noted:{key}"] = (node, directory)
 
 
 def finished_key(key: str) -> str:
@@ -1284,7 +1296,8 @@ class PendingOutputs:
             try:
                 if ended is not None:
                     self._write(key, _entry(node, directory) | {ENDED_KEY: ended})
-                self._drop_note(key)
+                if self._noted(key):
+                    self.store.delete(key)
             except StoreError as exc:
                 failed.append((key, node, directory))
                 error = exc
@@ -1306,37 +1319,47 @@ class PendingOutputs:
         if last is not None and last[ENDED_KEY] > entry[ENDED_KEY]:
             return
         try:
-            self.store.set(finished_key(key), entry, ttl=self.ttl)
+            self._set(finished_key(key), entry)
         except StoreFullError:
-            # the entry noted at acceptance is larger, and makes room
-            noted = self._drop_note(key)
-            try:
-                self.store.set(finished_key(key), entry, ttl=self.ttl)
-            except StoreError:
-                # others took the room: keep the output found, if possible
-                if noted is not None:
-                    with suppress(StoreError):
-                        self.store.set(key, noted, ttl=self.ttl)
+            if not self._noted(key):
                 raise
+            # replaces the larger entry noted at acceptance, which is never
+            # refused; without the task, so that it stays (as a noted one)
+            self._set(key, entry)
+            if last is not None:
+                self.store.delete(finished_key(key))
 
-    def _drop_note(self, key: str) -> dict[str, Any] | None:
-        """Delete the entry noted at acceptance, unless another task's.
+    def _set(self, key: str, entry: dict[str, Any]) -> None:
+        """Write an index entry.
+
+        Args:
+            key: Key of the entry.
+            entry: Entry.
+
+        Raises:
+            StoreError: The store failed, or the entry is larger than its
+                `max_entry_size` (which the gateway's processes may set
+                differently).
+        """
+        try:
+            self.store.set(key, entry, ttl=self.ttl)
+        except ValueError as exc:
+            raise StoreError(str(exc)) from exc
+
+    def _noted(self, key: str) -> bool:
+        """Check whether the entry noted at acceptance is this task's.
 
         Args:
             key: Key of the path.
 
         Returns:
-            The deleted entry, if any.
+            Whether there is one, and no task accepted later replaced it.
 
         Raises:
             StoreError: The store failed.
         """
-        noted: dict[str, Any] | None = self.store.get(key)
-        # not the entry of a task accepted later
-        if noted is None or noted.get(TASK_KEY) != self.task:
-            return None
-        self.store.delete(key)
-        return noted
+        noted = self.store.get(key)
+        return noted is not None and noted.get(TASK_KEY) == self.task
 
     def _key(self, number: int) -> str:
         """Get the store key of some of the outputs.

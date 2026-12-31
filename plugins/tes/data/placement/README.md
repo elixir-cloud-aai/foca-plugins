@@ -279,7 +279,7 @@ budgets are then per process, too: an owner gets up to
 | `ttl` | number (seconds, at least 1) | the store's `max_ttl` | How long index entries are kept, from the acceptance of the task, and again from its end; must be longer than tasks take from acceptance to end, as the outputs of longer ones aren't recorded as written. FOCA caps it at `plugins.available."tes.data.placement".store.max_ttl` |
 | `max_urls` | integer (1-10000) | `100` | Most logical inputs, and most outputs at Nodes, per task |
 | `max_task_urls` | integer (1-100000) | `1000` | Most input and output URLs per task in total, wherever they point; tasks with more are rejected (`422`) before any other check, as every URL gets the spelling check (step 2 of [What it does](#what-it-does)). Keep it at least `max_urls` |
-| `max_lookups` | integer | `1000` | Most index reads per task (per attempt) to locate its logical inputs by finished writes; inputs without one take up to as many reads again, not counted, to find the entries noted at acceptance |
+| `max_lookups` | integer | `1000` | Most index reads per task (per attempt) to locate its logical inputs by finished writes; inputs without one take up to twice as many reads again, not counted, to find the entries noted at acceptance, and to check for writes that finished meanwhile |
 | `max_writes_per_owner` | integer | `1000` | Most outputs at Nodes that are noted per owner and `budget_window` (overwrites count too) |
 | `budget_window` | number (seconds, at least 1) | `86400` | Window of the write budgets, fixed from an owner's first write in it; at most the store's `max_ttl` for this plugin, which caps the counters' lifetime: with a longer window, the plugin fails every task (see below) |
 | `index_unattributed_clients` | boolean | `false` | Whether service clients that name no user they act for get an index and an owner directory (all users behind such a client would share them) |
@@ -317,9 +317,9 @@ expect. When the namespace is full, new outputs of accepted tasks aren't noted
 (`store_error`), and their readers go to the default Node, until entries
 expire. Outputs that replace entries may still be noted, but not be recorded as
 written: if a finished write of such a path is known, its readers keep getting
-that older copy. If the namespace is full when a task completes, the plugin
-replaces the entry noted at acceptance by the smaller one of the finished write;
-if other writes take the room in between, the output may become unknown.
+that older copy. If the namespace is too full for the entry of a finished
+write, it replaces the larger one noted at acceptance: the output is found, but
+a task accepted later that writes the path replaces it before it finished.
 
 ## Owner directories
 
@@ -484,8 +484,8 @@ first.
 
 **Give the worker the files of all available plugins, too:** if this is the
 first plugin with the hook, the worker now loads all plugins of
-`plugins.available`, and needs what they check at startup (for example, a
-database file). Without it, the worker logs "Plugins not told", and no output is
+`plugins.available`, and needs what they check at startup (e.g., a database
+file). Without it, the worker logs "Plugins not told", and no output is
 recorded as written.
 
 **Check the size of the plugin store:** outputs take more space than with 0.3.1
@@ -609,7 +609,7 @@ object may leave its Node).
     Clients that rewrite a path should give each run a work dir of its own
     below the logical prefix.
   - **Tasks whose end the plugin doesn't learn:** proTES gives no event for
-    tasks that it ends itself (for example, as `SYSTEM_ERROR`, if the backend
+    tasks that it ends itself (e.g., as `SYSTEM_ERROR`, if the backend
     lost the task), and doesn't repeat a call that failed (the plugin tries
     again after store errors, but only within the call) or timed out. Their
     outputs stay unfinished until they expire: readers find them only if no
@@ -624,8 +624,13 @@ object may leave its Node).
     recorded path by path: each of the tasks may win some of the paths that
     they share. Writes of one path at the same Node aren't affected (the
     storage keeps the last write). If a task that writes the path is accepted
-    at the very moment that a failed one is dropped, its entry may be dropped,
-    too: readers then find its output only once it completed.
+    at the very moment that an earlier one that failed is dropped (or that
+    completed, but whose entry doesn't fit in the store), its entry may be
+    lost, too: readers then find its output only once it completed.
+  - **Rewrites that fail:** the entry noted at acceptance is that of the task
+    accepted last. If that task fails while an earlier one that writes the same
+    path still runs, readers don't find the output of the earlier one until it
+    completed (or find an earlier finished write).
   - If the store fails, or is full, while noting a task's outputs
     (`store_error`), the paths may keep their older entries, also after the
     task completed.
@@ -640,7 +645,8 @@ object may leave its Node).
   by several tasks at several Nodes resolve to one Node only.
 - **Lookups:** each logical input takes up to 32 index reads for finished
   writes (its path and enclosing directories, cached per request), and without
-  one, up to 32 more for entries noted at acceptance; paths deeper than 32 levels
+  one, up to 32 more for entries noted at acceptance, and if there is none
+  either, up to 32 for writes that finished meanwhile; paths deeper than 32 levels
   below the prefix are looked up by their 32 nearest levels.
 - **Write budget lockout:** an owner that has used its budget can't
   submit tasks with outputs at Nodes until its `budget_window` ends
