@@ -16,7 +16,8 @@ in the docs).
   `FOCA_PLUGINS_STORE_KEY_SECRET`), as the plugin now learns when tasks finish:
   the app and the worker don't start without it. Setting it for the first time
   makes all earlier entries of the store unreachable, the location index
-  included (README, "Upgrading", "From 0.3.1") (#145).
+  included. The worker now loads all available plugins, and needs the files that
+  they check (README, "Upgrading", "From 0.3.1") (#145, #206).
 
 ### Features
 
@@ -25,7 +26,10 @@ in the docs).
   or later): of two tasks that write one path at different Nodes, the index
   names the one that ended last, and outputs of failed or canceled tasks are
   dropped. Outputs of unfinished tasks are found only if no finished write is
-  known. Other gateways work as before (README, "Finished tasks") (#145).
+  known. Other gateways resolve inputs as before. The plugin store needs more
+  space: about 180 bytes per output instead of 150, and 310 to 430 for outputs
+  whose task hasn't finished, or on gateways that don't call the hook (README,
+  "Finished tasks" and "Sizing the store") (#145, #206).
 
 ## 0.3.1
 

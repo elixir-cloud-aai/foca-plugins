@@ -129,8 +129,9 @@ order:
    the Node that holds the object:
    the Node of the input's entry in the caller's index, else of the
    nearest enclosing directory output (an output of type `DIRECTORY`, or
-   whose URL ends with `/`; file outputs cover no paths below them), else
-   the `default_node`. Without `default_node`, a logical input of unknown
+   whose URL ends with `/`; file outputs cover no paths below them), first
+   among the finished writes, then among the entries noted at acceptance
+   (see [Finished tasks](#finished-tasks)), else the `default_node`. Without `default_node`, a logical input of unknown
    location fails the task (`422`), as does a task whose inputs need more
    than `max_lookups` index reads. Inputs elsewhere, and inputs with
    `content`, stay as they are.
@@ -186,7 +187,9 @@ The plugin reads `task_id`, `state` and `end_time` of the event:
 - **`COMPLETE`:** the task's outputs are recorded as written, with the end of
   the task. If a finished write of the same path is known that ended later, it
   stays: the last finished write wins, in whatever order the gateway learns of
-  the ends. An event that comes again changes nothing.
+  the ends. An event that comes again changes nothing. (Only if the store
+  failed during the first call, and the backend reports no end time, the task
+  counts as ended at the time of the repeated call.)
 - **Any other final state:** the outputs are dropped. The entries of earlier
   finished writes stay, so readers still find the earlier copy.
 
@@ -197,9 +200,12 @@ Without them, a task that is submitted right after an earlier one ended, but
 before the gateway called the plugin, would not find its inputs.
 
 **Gateways that don't call the hook** (or don't give the plugin the task's
-identifier) work as with 0.3.1: only the entries noted at acceptance are there,
-so the task accepted last wins, and outputs of failed tasks stay in the index
-until they expire. The plugin can't tell such gateways from others.
+identifier) resolve inputs as with 0.3.1: only the entries noted at acceptance
+are there, so the task accepted last wins, and outputs of failed tasks stay in
+the index until they expire. The plugin can't tell such gateways from others, so
+if they give it the task's identifier, it keeps the list of the task's outputs
+for `ttl`, too: the store then needs two to three times the space (see
+[Configuration](#configuration), "Sizing the store").
 
 **Requirements with proTES:**
 
@@ -213,9 +219,15 @@ until they expire. The plugin can't tell such gateways from others.
   and the index works as on gateways without the hook, per process.
 - **The plugin's distribution in the worker's environment, too** (the same
   image as the app): the worker then loads all plugins of
-  `plugins.available`, and needs the files that they check.
+  `plugins.available`, and needs the files that they check. If it can't load
+  them, it still runs, but logs "Plugins not told" for each finished task, and
+  no output is recorded as written.
+- **Entries of at least 200 bytes** (`max_entry_size` of the plugin's store,
+  FOCA's default 4096): with less, outputs may not be recorded as written
+  (`store_error`).
 - **Time for the call:** finishing a task takes about four store operations
-  per output. If you raise `max_urls` far above its default, raise
+  per output. After a store error, the plugin tries again twice within the
+  time of the call, after 0.1 and 0.5 seconds. If you raise `max_urls` far above its default, raise
   `custom.task_events.timeout` of proTES (default 5 seconds), too: a call that
   takes longer is given up, and not repeated.
 
@@ -266,7 +278,7 @@ budgets are then per process, too: an owner gets up to
 | `max_urls` | integer (1-10000) | `100` | Most logical inputs, and most outputs at Nodes, per task |
 | `max_task_urls` | integer (1-100000) | `1000` | Most input and output URLs per task in total, wherever they point; tasks with more are rejected (`422`) before any other check, as every URL gets the spelling check (step 2 of [What it does](#what-it-does)). Keep it at least `max_urls` |
 | `max_lookups` | integer | `1000` | Most index reads per task (per attempt) to locate its logical inputs by finished writes; inputs without one take up to as many reads again, not counted, to find the entries noted at acceptance |
-| `max_writes_per_owner` | integer | `1000` | Most index entries per owner and `budget_window` (overwrites count too) |
+| `max_writes_per_owner` | integer | `1000` | Most outputs at Nodes that are noted per owner and `budget_window` (overwrites count too) |
 | `budget_window` | number (seconds, at least 1) | `86400` | Window of the write budgets, fixed from an owner's first write in it; at most the store's `max_ttl` for this plugin, which caps the counters' lifetime: with a longer window, the plugin fails every task (see below) |
 | `index_unattributed_clients` | boolean | `false` | Whether service clients that name no user they act for get an index and an owner directory (all users behind such a client would share them) |
 | `owner_qualified_urls` | boolean | `false` | Whether input URLs in the logical work dir or at a Node, and output URLs at a Node (outputs in the logical work dir but no Node's storage are rejected anyway), may name the caller's own directory (`<prefix><owner>/...`), which is then not mapped into it again, so that engines can use the owner's directory as their work dir (see [Engines that use their work dir](#engines-that-use-their-work-dir)). Other owners' directories are still mapped into the caller's. Not with `shared_work_dir: true` (the settings are refused) |
@@ -285,18 +297,25 @@ backend can be tried), until `budget_window` is at most `max_ttl`. FOCA exposes 
 store of a call (`ctx.store.max_ttl`), not at startup, so the check runs
 with the first task rather than when the gateway starts.
 
-**Sizing the store:** each entry takes about 150 bytes of the namespace
-(`max_namespace_size`, FOCA's default 16 MiB, about 100,000 entries).
-Entries live for `ttl`, so one owner can keep up to `max_writes_per_owner`
-× (`ttl` / `budget_window` + 1) entries alive: at the defaults and a
-`ttl` of 30 days, about 31,000 entries (about 4.6 MB), so about 3 owners
-that use their full budget fill 16 MiB. While a task runs, each of its outputs
-takes about 200 bytes more (the hash of the task, and the list of its
-outputs), and `ttl` starts again when it ends. Size `max_namespace_size`,
-`ttl` and the budget for the number of owners you expect. When the
-namespace is full, outputs of accepted tasks aren't noted
+**Sizing the store:** an output takes about 180 bytes of the namespace
+(`max_namespace_size`, FOCA's default 16 MiB) once its task completed, and
+310 to 430 bytes before (the more outputs a task has, the less each takes), a
+little more with long Node names. Entries live for `ttl`, which starts again
+when the task ends, so one owner can keep up to `max_writes_per_owner` ×
+(`ttl` / `budget_window` + 1) outputs alive: at the defaults and a `ttl` of 30
+days, about 31,000.
+
+| Outputs | Bytes per output | One owner's full budget | Owners that fill 16 MiB |
+| --- | --- | --- | --- |
+| Of completed tasks | about 180 | about 5.6 MB | 3 |
+| Of tasks whose end the plugin doesn't learn (always so on gateways that don't call the hook) | 310 to 430 | 10 to 13 MB | 1 to 2 |
+
+Size `max_namespace_size`, `ttl` and the budget for the number of owners you
+expect. When the namespace is full, new outputs of accepted tasks aren't noted
 (`store_error`), and their readers go to the default Node, until entries
-expire.
+expire. Outputs that replace entries may still be noted, but not be recorded as
+written: if a finished write of such a path is known, its readers keep getting
+that older copy.
 
 ## Owner directories
 
@@ -459,6 +478,16 @@ included, and tasks that read earlier outputs by their logical URLs go to the
 `default_node`, or are rejected without one. So let running workflows finish
 first.
 
+**Give the worker the files of all available plugins, too:** if this is the
+first plugin with the hook, the worker now loads all plugins of
+`plugins.available`, and needs what they check at startup (for example, a
+database file). Without it, the worker logs "Plugins not told", and no output is
+recorded as written.
+
+**Check the size of the plugin store:** outputs take more space than with 0.3.1
+(about 150 bytes each), above all on gateways that don't call the hook (see
+[Configuration](#configuration), "Sizing the store").
+
 With the same key secret as before, the index is kept: entries of 0.3.1 count
 as noted at acceptance, so any finished write replaces them. Tasks accepted by
 0.3.1 stay so, as their outputs aren't known when they finish. Processes of
@@ -577,10 +606,11 @@ object may leave its Node).
     below the logical prefix.
   - **Tasks whose end the plugin doesn't learn:** proTES gives no event for
     tasks that it ends itself (for example, as `SYSTEM_ERROR`, if the backend
-    lost the task), and doesn't repeat a call that failed or timed out. Their
+    lost the task), and doesn't repeat a call that failed (the plugin tries
+    again after store errors, but only within the call) or timed out. Their
     outputs stay unfinished until they expire: readers find them only if no
-    finished write of the path is known, and then maybe where a failed task
-    never wrote them.
+    finished write of the path or of a directory around it is known, and then
+    maybe where a failed task never wrote them.
   - **Order of concurrent writes:** of two tasks that write one path at
     different Nodes, the one that ended last wins, by the end that its
     backend reports (the time of the call, if it reports none or one in the
@@ -589,19 +619,24 @@ object may leave its Node).
     The other Node keeps a copy that the index doesn't name. Outputs are
     recorded path by path: each of the tasks may win some of the paths that
     they share. Writes of one path at the same Node aren't affected (the
-    storage keeps the last write).
-  - If the store fails while noting a task's outputs (`store_error`), the
-    paths may keep their older entries.
+    storage keeps the last write). If a task that writes the path is accepted
+    at the very moment that a failed one is dropped, its entry may be dropped,
+    too: readers then find its output only once it completed.
+  - If the store fails, or is full, while noting a task's outputs
+    (`store_error`), the paths may keep their older entries, also after the
+    task completed.
 - **Node names are stable:** entries name the Node, not its prefix.
   Changing a Node's prefix sends the readers of its live entries to the
   new prefix; give the new storage a new Node name instead.
 - **Nearest entry wins:** an input resolves by its own entry first, then by
-  the nearest enclosing directory output. A file entry is not replaced when a
+  the nearest enclosing directory output; but any finished write, also of a
+  directory around it, comes before entries noted at acceptance. A file entry is not replaced when a
   later task writes its enclosing directory at another Node, so the file
   then resolves to its older copy. The files of a directory input written
   by several tasks at several Nodes resolve to one Node only.
-- **Lookups:** each logical input takes up to 32 index reads (its path and
-  enclosing directories, cached per request); paths deeper than 32 levels
+- **Lookups:** each logical input takes up to 32 index reads for finished
+  writes (its path and enclosing directories, cached per request), and without
+  one, up to 32 more for entries noted at acceptance; paths deeper than 32 levels
   below the prefix are looked up by their 32 nearest levels.
 - **Write budget lockout:** an owner that has used its budget can't
   submit tasks with outputs at Nodes until its `budget_window` ends
@@ -634,10 +669,10 @@ object may leave its Node).
   1000), as the spelling check runs on each of them.
 - **Later stages (FOCA 0.25):** outputs that appear only in a later stage of
   a task are mapped into the owner's directory, but not recorded in the
-  index, as FOCA has no `response` phase for later stages. Those of the first
-  stage are recorded as written when the last stage completed. Tasks that read
+  index, as FOCA has no `response` phase for later stages. Tasks that read
   them by their logical URL go to the `default_node`, or are rejected
-  (`422`) without one. Name all outputs at Nodes in the first stage. As
+  (`422`) without one. Name all outputs at Nodes in the first stage: those are
+  recorded as written when the last stage completed. As
   later stages record nothing, they take nothing from the write budget, and
   run also if it is used up. An input that one of the task's own outputs
   replaces (the same logical path, or a directory output around it) is read

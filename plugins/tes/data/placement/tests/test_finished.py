@@ -12,13 +12,14 @@ from datetime import UTC, datetime, timedelta
 import time
 from typing import Any
 
-from foca.plugins import Backend, Principal, Store, StoreError
+from foca.plugins import Backend, Principal, Store, StoreError, StoreFullError
 from foca.plugins.config import PluginsConfig
 from foca.plugins.engine import PluginHost
 from foca.plugins.testing import make_backend, make_inbound, make_response
 import pytest
 
 from foca_plugins.tes.data.placement import Placement
+from foca_plugins.tes.data.placement import index as index_module
 from foca_plugins.tes.data.placement.index import PENDING_CHUNK
 
 PLUGIN_ID = "tes.data.placement"
@@ -83,6 +84,17 @@ def make_host(store: dict[str, Any] | None = None, **changes: Any) -> PluginHost
         }
     )
     return PluginHost(conf, api="tes")
+
+
+@pytest.fixture(autouse=True)
+def _no_delays(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Retry store errors at once.
+
+    Args:
+        monkeypatch: Pytest fixture.
+    """
+    delays = (0.0,) * len(index_module.RETRY_DELAYS)
+    monkeypatch.setattr(index_module, "RETRY_DELAYS", delays)
 
 
 @pytest.fixture
@@ -315,6 +327,123 @@ def test_event_after_failure_is_completed(
     assert len(entries(host)) == 2  # nothing pending is left
 
 
+@pytest.mark.parametrize("operation", ["get", "set", "delete"])
+@pytest.mark.parametrize("failing_call", [1, 2])
+def test_short_store_failure_is_retried(
+    host: PluginHost,
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+    failing_call: int,
+) -> None:
+    """One failed store call doesn't lose the event, which isn't repeated.
+
+    Args:
+        host: Plugin host.
+        monkeypatch: Pytest fixture.
+        operation: Store operation that fails once.
+        failing_call: Which of its calls fails.
+    """
+    accept(host, "t1", ["s3://fi-work/x", "s3://fi-work/y"])
+    finish(host, Finished("t1", end_time=ago(20)))
+    accept(host, "t2", ["s3://cz-work/x", "s3://cz-work/y"])
+    original = getattr(Store, operation)
+    calls = 0
+
+    def flaky(self: Store, *args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == failing_call:
+            raise StoreError("blip")
+        return original(self, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Store, operation, flaky)
+        finish(host, Finished("t2", end_time=ago(10)))
+    assert read(host, "x") == "s3://cz-work/x"
+    assert read(host, "y") == "s3://cz-work/y"
+    assert len(entries(host)) == 2
+
+
+def test_failing_output_doesnt_stop_others(
+    host: PluginHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The outputs after one that can't be recorded are recorded.
+
+    Args:
+        host: Plugin host.
+        monkeypatch: Pytest fixture.
+    """
+    accept(host, "t1", ["s3://fi-work/x", "s3://fi-work/y"])
+    finish(host, Finished("t1", end_time=ago(20)))
+    accept(host, "t2", ["s3://cz-work/x", "s3://cz-work/y"])
+    original = Store.set
+    refused: list[str] = []
+
+    def refuse_first(
+        self: Store, key: str, value: Any, *, ttl: float | None = None
+    ) -> None:
+        if not refused:
+            refused.append(key)
+        if key in refused:
+            raise StoreError("down")
+        original(self, key, value, ttl=ttl)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Store, "set", refuse_first)
+        with pytest.raises(StoreError):
+            finish(host, Finished("t2", end_time=ago(10)))
+    assert read(host, "x") == "s3://fi-work/x"
+    assert read(host, "y") == "s3://cz-work/y"
+
+
+def fill(host: PluginHost) -> None:
+    """Fill the plugin's namespace, down to the last bytes.
+
+    Args:
+        host: Plugin host.
+    """
+    store = host.store(PLUGIN_ID)
+    for size in (500, 1):
+        for number in range(1000):
+            try:
+                store.set(f"fill:{size}:{number}", "x" * size)
+            except StoreFullError:
+                break
+
+
+def test_tasks_finish_in_a_full_store() -> None:
+    """Finishing needs no free space: the entries it replaces make room."""
+    host = make_host({"max_namespace_size": 20_000})
+    try:
+        accept(host, "t0", ["s3://fi-work/b"])
+        finish(host, Finished("t0", end_time=ago(20)))
+        accept(host, "t1", ["s3://cz-work/a", "s3://cz-work/b"])
+        fill(host)
+        finish(host, Finished("t1", end_time=ago(10)))
+        assert read(host, "a") == "s3://cz-work/a"
+        assert read(host, "b") == "s3://cz-work/b"
+    finally:
+        host.close()
+
+
+def test_full_store_still_updates_noted_entries() -> None:
+    """If the pending outputs don't fit, entries of the paths are replaced."""
+    host = make_host({"max_namespace_size": 20_000})
+    try:
+        accept(host, None, ["s3://fi-work/x"])
+        fill(host)
+        assert accept(host, "t2", ["s3://cz-work/x"]) == {
+            "outputs_recorded": 1,
+            "store_error": True,
+        }
+        assert read(host, "x") == "s3://cz-work/x"
+        # nothing is pending, so that the entry stays as without the hook
+        finish(host, Finished("t2"))
+        assert read(host, "x") == "s3://cz-work/x"
+    finally:
+        host.close()
+
+
 def test_readers_before_the_event_use_the_accepted_entry(host: PluginHost) -> None:
     """Between a task's end and its event, readers find its outputs.
 
@@ -410,6 +539,38 @@ def test_many_outputs_fit_the_stores_entry_size() -> None:
         finish(host, Finished("t1"))
         assert len(entries(host)) == count
         assert read(host, f"{count - 1}/a") == f"s3://n-work/{count - 1}/a"
+    finally:
+        host.close()
+
+
+@pytest.mark.parametrize("limit", [1024, 200])
+def test_smaller_entry_sizes_split_further(limit: int) -> None:
+    """Pending outputs fit the operator's `max_entry_size`.
+
+    Args:
+        limit: Setting `max_entry_size` of the plugin's store.
+    """
+    host = make_host({"max_entry_size": limit})
+    try:
+        urls = [f"s3://fi-work/{i}" for i in range(PENDING_CHUNK + 1)]
+        assert accept(host, "t1", urls) == {"outputs_recorded": len(urls)}
+        finish(host, Finished("t1"))
+        assert len(entries(host)) == len(urls)
+        accept(host, "t2", ["s3://cz-work/0"])
+        assert read(host, "0") == "s3://fi-work/0"  # recorded as written
+    finally:
+        host.close()
+
+
+def test_too_small_entry_size_leaves_noted_entries() -> None:
+    """If not even one pending output fits, the outputs are still noted."""
+    host = make_host({"max_entry_size": 60})
+    try:
+        assert accept(host, "t1", ["s3://fi-work/x"]) == {
+            "outputs_recorded": 1,
+            "store_error": True,
+        }
+        assert read(host, "x") == "s3://fi-work/x"
     finally:
         host.close()
 
