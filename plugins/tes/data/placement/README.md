@@ -223,11 +223,13 @@ for `ttl`, too: the store then needs two to three times the space (see
   them, it still runs, but logs "Plugins not told" for each finished task, and
   no output is recorded as written.
 - **Entries of at least 200 bytes** (`max_entry_size` of the plugin's store,
-  FOCA's default 4096): with less, outputs may not be recorded as written
-  (`store_error`).
+  FOCA's default 4096): with less, outputs may not be noted, or not be
+  recorded as written (`store_error`).
 - **Time for the call:** finishing a task takes about four store operations
-  per output. After a store error, the plugin tries again twice within the
-  time of the call, after 0.1 and 0.5 seconds. If you raise `max_urls` far above its default, raise
+  per output. After a store error, the plugin tries what failed again, up to
+  twice (after 0.1 and 0.5 seconds), but only in the first 3 seconds of the
+  call. Don't set `custom.task_events.timeout` below that: while a call that
+  timed out still runs, proTES skips the plugin for other tasks. If you raise `max_urls` far above its default, raise
   `custom.task_events.timeout` of proTES (default 5 seconds), too: a call that
   takes longer is given up, and not repeated.
 
@@ -315,7 +317,9 @@ expect. When the namespace is full, new outputs of accepted tasks aren't noted
 (`store_error`), and their readers go to the default Node, until entries
 expire. Outputs that replace entries may still be noted, but not be recorded as
 written: if a finished write of such a path is known, its readers keep getting
-that older copy.
+that older copy. If the namespace is full when a task completes, the plugin
+replaces the entry noted at acceptance by the smaller one of the finished write;
+if other writes take the room in between, the output may become unknown.
 
 ## Owner directories
 

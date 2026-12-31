@@ -25,6 +25,7 @@ owners (single-tenant deployments only).
 
 from collections.abc import Iterable, Mapping, MutableMapping
 import contextlib
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import cached_property
@@ -85,8 +86,13 @@ Fewer if the operator's limit is lower."""
 
 RETRY_DELAYS = (0.1, 0.5)
 """Seconds to wait before each further try to finish a task after a store
-error: gateways don't repeat a call that failed. All tries together end at the
-deadline of the store that the gateway passes."""
+error: gateways don't repeat a call that failed."""
+
+RETRY_WINDOW = 3.0
+"""Seconds after the start of a call within which further tries must start.
+Below the time that gateways give the call (proTES' default: 5 seconds), as the
+store doesn't tell its deadline: while a call that timed out still runs, proTES
+skips the plugin for other tasks."""
 
 MAX_URL_DEPTH = 32
 """Most store reads per URL for finished writes, and again for entries noted
@@ -1213,9 +1219,9 @@ class PendingOutputs:
         later, not always in their order.
 
         After a store error, the other outputs are still handled, and what
-        failed is tried again (cf. `RETRY_DELAYS`). If it fails for good, the
-        same call later does the rest; but without a usable end time, it
-        takes the time of that call.
+        failed is tried again (cf. `RETRY_DELAYS`, `RETRY_WINDOW`). If it
+        fails for good, the same call later does the rest; but without a
+        usable end time, it takes the time of that call.
 
         Args:
             complete: Whether the task succeeded: only then are its outputs
@@ -1226,39 +1232,65 @@ class PendingOutputs:
             StoreError: The store failed, also when tried again.
         """
         ended = _ended(end_time) if complete else None
-        for delay in RETRY_DELAYS:
+        until = time.monotonic() + RETRY_WINDOW
+        delays = iter(RETRY_DELAYS)
+        chunks: list[list[tuple[str, str, bool]]] | None = None
+        while True:
             try:
-                return self._finish(ended)
+                if chunks is None:
+                    chunks = self._chunks()
+                    outputs = [output for chunk in chunks for output in chunk]
+                self._finish(outputs, ended)
+                # the last one first, so that the others are found if this fails
+                for number in reversed(range(len(chunks))):
+                    self.store.delete(self._key(number))
+                return
             except StoreError:
-                time.sleep(delay)
-        return self._finish(ended)
+                delay = next(delays, None)
+                if delay is None or time.monotonic() + delay > until:
+                    raise
+            time.sleep(delay)
 
-    def _finish(self, ended: float | None) -> None:
-        """Try once to finish the task (cf. `finish()`).
+    def _chunks(self) -> list[list[tuple[str, str, bool]]]:
+        """Read the pending outputs.
 
-        Args:
-            ended: End of the task (seconds since the epoch), if it
-                succeeded.
+        Returns:
+            Outputs (cf. `save()`), by store entry.
 
         Raises:
-            StoreError: The store failed; the task isn't forgotten then.
+            StoreError: The store failed.
         """
         chunks: list[list[tuple[str, str, bool]]] = []
         while (chunk := self.store.get(self._key(len(chunks)))) is not None:
             chunks.append(chunk)
+        return chunks
+
+    def _finish(
+        self, outputs: list[tuple[str, str, bool]], ended: float | None
+    ) -> None:
+        """Try once to record or drop outputs.
+
+        Args:
+            outputs: Outputs (cf. `save()`); those that are done are removed.
+            ended: End of the task (seconds since the epoch), if it
+                succeeded.
+
+        Raises:
+            StoreError: The store failed for the outputs that are left.
+        """
+        failed = []
         error: StoreError | None = None
-        for key, node, directory in (output for chunk in chunks for output in chunk):
+        for key, node, directory in outputs:
             try:
                 if ended is not None:
                     self._write(key, _entry(node, directory) | {ENDED_KEY: ended})
                 self._drop_note(key)
             except StoreError as exc:
+                failed.append((key, node, directory))
                 error = exc
+        outputs[:] = failed
         if error is not None:
             raise error
-        # the last one first, so that the others are found if this fails
-        for number in reversed(range(len(chunks))):
-            self.store.delete(self._key(number))
 
     def _write(self, key: str, entry: dict[str, Any]) -> None:
         """Record a finished write, unless one that ended later is known.
@@ -1277,22 +1309,34 @@ class PendingOutputs:
             self.store.set(finished_key(key), entry, ttl=self.ttl)
         except StoreFullError:
             # the entry noted at acceptance is larger, and makes room
-            self._drop_note(key)
-            self.store.set(finished_key(key), entry, ttl=self.ttl)
+            noted = self._drop_note(key)
+            try:
+                self.store.set(finished_key(key), entry, ttl=self.ttl)
+            except StoreError:
+                # others took the room: keep the output found, if possible
+                if noted is not None:
+                    with suppress(StoreError):
+                        self.store.set(key, noted, ttl=self.ttl)
+                raise
 
-    def _drop_note(self, key: str) -> None:
+    def _drop_note(self, key: str) -> dict[str, Any] | None:
         """Delete the entry noted at acceptance, unless another task's.
 
         Args:
             key: Key of the path.
 
+        Returns:
+            The deleted entry, if any.
+
         Raises:
             StoreError: The store failed.
         """
-        noted = self.store.get(key)
+        noted: dict[str, Any] | None = self.store.get(key)
         # not the entry of a task accepted later
-        if noted is not None and noted.get(TASK_KEY) == self.task:
-            self.store.delete(key)
+        if noted is None or noted.get(TASK_KEY) != self.task:
+            return None
+        self.store.delete(key)
+        return noted
 
     def _key(self, number: int) -> str:
         """Get the store key of some of the outputs.
@@ -1600,7 +1644,7 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
                 # those that aren't pending are noted as without the hook
                 index.record(path, node, directory, task if recorded < kept else None)
                 recorded += 1
-        except StoreError:
+        except (StoreError, ValueError):  # the latter: above `max_entry_size`
             ctx.record("store_error", True)
         ctx.record("outputs_recorded", recorded)
         if recorded < len(written):

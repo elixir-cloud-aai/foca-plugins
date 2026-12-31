@@ -396,6 +396,63 @@ def test_failing_output_doesnt_stop_others(
     assert read(host, "y") == "s3://cz-work/y"
 
 
+def test_only_failed_outputs_are_retried(
+    host: PluginHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A retry doesn't write again what is recorded, to save the call's time.
+
+    Args:
+        host: Plugin host.
+        monkeypatch: Pytest fixture.
+    """
+    accept(host, "t1", [f"s3://fi-work/{i}" for i in range(5)])
+    original = Store.set
+    keys: list[str] = []
+
+    def flaky(self: Store, key: str, value: Any, *, ttl: float | None = None) -> None:
+        keys.append(key)
+        if len(keys) == 5:
+            raise StoreError("blip")
+        original(self, key, value, ttl=ttl)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Store, "set", flaky)
+        finish(host, Finished("t1"))
+    assert len(keys) == 6
+    assert keys[4] == keys[5]
+    assert len(entries(host)) == 5
+
+
+def test_no_retry_once_the_call_is_nearly_over(
+    host: PluginHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The hook doesn't wait beyond the gateway's time for the call.
+
+    proTES skips the plugin for other tasks while a call that timed out runs.
+
+    Args:
+        host: Plugin host.
+        monkeypatch: Pytest fixture.
+    """
+    slept: list[float] = []
+    now = time.monotonic()
+
+    def slow(self: Store, *args: Any, **kwargs: Any) -> None:
+        nonlocal now
+        now += index_module.RETRY_WINDOW  # the store took that long
+        raise StoreError("Plugin store not called: deadline passed")
+
+    accept(host, "t1", ["s3://fi-work/x"])
+    with monkeypatch.context() as patch:
+        patch.setattr(index_module, "RETRY_DELAYS", (0.1, 0.5))
+        patch.setattr(index_module.time, "monotonic", lambda: now)
+        patch.setattr(index_module.time, "sleep", slept.append)
+        patch.setattr(Store, "get", slow)
+        with pytest.raises(StoreError):
+            finish(host, Finished("t1"))
+    assert slept == []
+
+
 def fill(host: PluginHost) -> None:
     """Fill the plugin's namespace, down to the last bytes.
 
@@ -422,6 +479,49 @@ def test_tasks_finish_in_a_full_store() -> None:
         finish(host, Finished("t1", end_time=ago(10)))
         assert read(host, "a") == "s3://cz-work/a"
         assert read(host, "b") == "s3://cz-work/b"
+    finally:
+        host.close()
+
+
+def test_noted_entry_is_put_back_if_its_room_is_taken(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An output that can't be recorded in a full store is still found.
+
+    Args:
+        monkeypatch: Pytest fixture.
+    """
+    host = make_host({"max_namespace_size": 20_000})
+    original = Store.set
+
+    def refuse(self: Store, key: str, value: Any, *, ttl: float | None = None) -> None:
+        if key.startswith("finished:"):
+            raise StoreFullError("full")
+        original(self, key, value, ttl=ttl)
+
+    try:
+        accept(host, "t1", ["s3://cz-work/a"])
+        with monkeypatch.context() as patch:
+            patch.setattr(Store, "set", refuse)
+            with pytest.raises(StoreFullError):
+                finish(host, Finished("t1"))
+        assert read(host, "a") == "s3://cz-work/a"
+        finish(host, Finished("t1"))  # the note is still the task's
+        assert len(entries(host)) == 1
+    finally:
+        host.close()
+
+
+def test_full_store_keeps_the_note_of_a_later_task() -> None:
+    """A finished write that doesn't fit leaves another task's entry alone."""
+    host = make_host({"max_namespace_size": 20_000})
+    try:
+        accept(host, "t1", ["s3://fi-work/x"])
+        accept(host, "t2", ["s3://cz-work/x"])
+        fill(host)
+        with pytest.raises(StoreFullError):
+            finish(host, Finished("t1"))
+        assert read(host, "x") == "s3://cz-work/x"
     finally:
         host.close()
 
@@ -571,6 +671,24 @@ def test_too_small_entry_size_leaves_noted_entries() -> None:
             "store_error": True,
         }
         assert read(host, "x") == "s3://fi-work/x"
+    finally:
+        host.close()
+
+
+@pytest.mark.parametrize("limit", [10, 85])
+def test_too_small_entry_size_is_annotated(limit: int) -> None:
+    """If not even the noted entry fits, that is recorded as a store error.
+
+    Args:
+        limit: Setting `max_entry_size` of the plugin's store.
+    """
+    host = make_host({"max_entry_size": limit})
+    try:
+        assert accept(host, "t1", ["s3://fi-work/x"]) == {
+            "outputs_recorded": 0,
+            "outputs_unrecorded": 1,
+            "store_error": True,
+        }
     finally:
         host.close()
 
