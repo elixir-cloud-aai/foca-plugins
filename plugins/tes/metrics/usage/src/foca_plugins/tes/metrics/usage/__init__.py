@@ -17,9 +17,9 @@ Parts:
 - `collector/` (not in the Python package): the collector, built into the
   plugin's image (`image/Dockerfile`).
 
-The contract (executors, marker lines, keys) is the design note "Measured
-usage of TES tasks" of ELIXIR On-Cloud. The plugin API is documented in
-FOCA's `docs/plugins.md` (https://foca.readthedocs.io/en/latest/plugins/).
+The contract (executors, marker lines, keys) is described in the plugin's
+README. The plugin API is documented in FOCA's `docs/plugins.md`
+(https://foca.readthedocs.io/en/latest/plugins/).
 """
 
 from collections.abc import Mapping
@@ -33,6 +33,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from foca_plugins.tes.metrics.usage.task import (
     PathError,
     Wrapped,
+    all_logs,
     check_paths,
     kept_logs,
     malformed,
@@ -206,9 +207,12 @@ class Usage(Plugin[UsageConfig, EmptyModel]):
         """Hide the added executors' logs from the owner (proTES stage hook).
 
         Best effort: proTES asks plugins in the order of their IDs and takes
-        the first answer, and ignores errors and timeouts; then the owner
-        sees all executor logs. Called by proTES for each finished stage of
-        a task that this plugin ran for.
+        the first answer. If the hook fails or times out, the owner sees all
+        executor logs with proTES 0.11.0, and none with later releases. These
+        also show none if no plugin answers and proTES didn't get the view
+        `FULL`, so the hook then names all logs that it has no reason to
+        hide. Called by proTES for each finished stage of a task that this
+        plugin ran for.
 
         Args:
             event: The finished stage (`pro_tes.stages.event.StageFinished`;
@@ -218,20 +222,23 @@ class Usage(Plugin[UsageConfig, EmptyModel]):
         Returns:
             `{"keep_executor_logs": [...]}` for the first stage (number 0) of
             a wrapped task with at least one wrapped executor's log (cf.
-            :py:func:`.task.kept_logs`); else `None`.
+            :py:func:`.task.kept_logs`); else all executor logs if `remote`
+            isn't in the view `FULL`, and `None` if it is, so that other
+            plugins may answer. `None` too without a remote task, and for
+            tasks that this plugin didn't run for.
         """
-        if getattr(event, "number", None) != 0 or self.id not in getattr(
-            event, "plugins", ()
+        remote = getattr(event, "remote", None)
+        if self.id not in getattr(event, "plugins", ()) or not isinstance(
+            remote, Mapping
         ):
             return None
-        positions = self.predicate(getattr(event, "task", None))
-        remote = getattr(event, "remote", None)
-        if positions is None or not isinstance(remote, Mapping):
-            return None
-        keep = kept_logs(remote, positions)
-        if keep is None:
-            return None
-        return {"keep_executor_logs": keep}
+        keep = None
+        if getattr(event, "number", None) == 0:
+            positions = self.predicate(getattr(event, "task", None))
+            keep = None if positions is None else kept_logs(remote, positions)
+        if keep is None and not getattr(event, "full", True):
+            keep = all_logs(remote)
+        return None if keep is None else {"keep_executor_logs": keep}
 
 
 def _annotate(ctx: Context, positions: Wrapped) -> None:

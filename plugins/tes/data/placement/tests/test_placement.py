@@ -8,6 +8,7 @@ entry point, as gateway apps do.
 """
 
 from collections.abc import Iterator
+import copy
 from importlib.metadata import entry_points
 import time
 from typing import Any
@@ -19,6 +20,7 @@ from foca.plugins import (
     Principal,
     Rejected,
     StoreError,
+    model,
 )
 from foca.plugins.base import check_plugin_class
 from foca.plugins.config import PluginsConfig
@@ -114,10 +116,21 @@ def urls(payload: Any, name: str = "inputs") -> list[str]:
     return [item["url"] for item in payload[name]]
 
 
+class LaterStage(Context):
+    """Context of a later stage, also with FOCA 0.24, which has none.
+
+    Attributes:
+        stage: The stage.
+    """
+
+    stage: Any = "normal"
+
+
 def make_context(
     principal: Principal = ALICE,
     store: Any = None,
     state: dict[str, Any] | None = None,
+    cls: type[Context] = Context,
 ) -> Context:
     """Build the context of a hook call.
 
@@ -125,11 +138,12 @@ def make_context(
         principal: Caller.
         store: Plugin store.
         state: State of the plugin.
+        cls: Class of the context.
 
     Returns:
         Context.
     """
-    return Context(
+    return cls(
         api="tes",
         plugin_id=PLUGIN_ID,
         principal=principal,
@@ -333,12 +347,11 @@ def test_latest_write_wins() -> None:
     ]
 
 
-def test_concurrent_writes_follow_acceptance_order() -> None:
-    """Writes of one path at two Nodes are indexed in acceptance order.
+def test_unfinished_writes_follow_acceptance_order() -> None:
+    """Until tasks finish, writes of one path are found in acceptance order.
 
-    FOCA's gateway pipelines run when a task is created, not when it ends,
-    so the index follows the order in which backends accept the tasks, not
-    the order in which they write (documented under "Limits").
+    So they are for good on gateways that don't say when tasks finish
+    (README, "Finished tasks"); see `test_finished.py` for those that do.
     """
     for accepted_last in ("fi", "cz"):
         h = harness()
@@ -611,6 +624,151 @@ def test_write_budget_is_enforced() -> None:
     submit(h, fi(), make_task(outputs=["s3://fi-work/c"]), BOB)  # own budget
 
 
+@pytest.mark.skipif(
+    not hasattr(PluginHarness, "run_forward_stage"),
+    reason="FOCA 0.24 has no later stages",
+)
+def test_write_budget_is_not_checked_for_later_stages() -> None:
+    """A later stage runs with a used-up budget, and records nothing (#200)."""
+    # untyped, as FOCA 0.24 has neither `run_forward_stage` nor `StageInfo`
+    h: Any = harness(max_writes_per_owner=1)
+    foca_model: Any = model
+    outbound = h.run_forward_stage(
+        foca_model.StageInfo(name="normal", number=1),
+        make_task(["s3://work/a"], ["s3://fi-work/a", "s3://fi-work/b"]),
+        fi(),
+        make_inbound(make_task(outputs=["s3://fi-work/a"])),  # uses up the budget
+        ALICE,
+    )
+    assert urls(outbound.payload) == ["s3://fi-work/a"]
+    assert urls(outbound.payload, "outputs") == ["s3://fi-work/a", "s3://fi-work/b"]
+    store = h.host.store(PLUGIN_ID)
+    key = store.key_for("writes", "https://issuer.example.org", "user", "alice", "")
+    assert store.get(key) == 1
+    # the output of the later stage only isn't in the index (default Node)
+    assert urls(forward(h, fi(), make_task(["s3://work/b"]))) == [
+        "https://cz.example.org/work/b"
+    ]
+    # the first stage of a new task is still refused
+    with pytest.raises(PipelineRejected, match="budget") as info:
+        h.run_forward(fi(), make_inbound(make_task(outputs=["s3://fi-work/c"])), ALICE)
+    assert info.value.code == 422
+
+
+@pytest.mark.skipif(
+    not hasattr(PluginHarness, "run_forward_stage"),
+    reason="FOCA 0.24 has no later stages",
+)
+@pytest.mark.parametrize("known", [True, False])
+@pytest.mark.parametrize("written", ["run/x", "run/", "run/y"])
+def test_later_stage_reads_inputs_where_the_first_did(
+    known: bool, written: str
+) -> None:
+    """A task that replaces its input reads the old one in later stages, too.
+
+    The accepted first stage recorded the output, which it never wrote if it
+    failed: the index alone would send the later stage to the wrong Node.
+    `run_forward_stage` runs the first stage, too, and keeps its state.
+
+    Args:
+        known: Whether the index knows the input, or the default Node has it.
+        written: Path of the task's output, at the Node `fi`: the input,
+            the directory around it, or another file.
+    """
+    h: Any = harness()
+    foca_model: Any = model
+    if known:
+        submit(h, cz(), make_task(outputs=["https://cz.example.org/work/run/x"]))
+    task = make_task(["s3://work/run/x"], [f"s3://fi-work/{written}"])
+    outbound = h.run_forward_stage(
+        foca_model.StageInfo(name="normal", number=1),
+        copy.deepcopy(task),
+        fi(),
+        make_inbound(task),
+        ALICE,
+    )
+    assert urls(outbound.payload) == ["https://cz.example.org/work/run/x"]
+
+
+@pytest.mark.parametrize(
+    ("written", "kept"),
+    [("run/x", True), ("run/x/", True), ("run/", True), ("run", False)],
+)
+def test_only_directory_outputs_cover_paths_below(written: str, kept: bool) -> None:
+    """An input is kept only if the output's index entry replaces its own.
+
+    As in the index, a file output has an entry for its own path only.
+
+    Args:
+        written: Path of the task's output, at the Node `fi`.
+        kept: Whether the output replaces the input `run/x`.
+    """
+    h = harness()
+    plugin = h.plugin.instance
+    assert isinstance(plugin, Placement)
+    task = make_task(["s3://work/run/x"], [f"s3://fi-work/{written}"])
+    ctx = make_context(store=h.store)
+    plugin.on_forward(make_outbound(copy.deepcopy(task)), ctx)
+    assert ("located" in ctx.state) is kept
+    # what `response` records: the index names the output's Node if it covers
+    plugin.on_response(make_response(), ctx)
+    plugin.on_forward(
+        outbound := make_outbound(copy.deepcopy(task)), make_context(store=h.store)
+    )
+    node = "s3://fi-work/" if kept else "https://cz.example.org/work/"
+    assert urls(outbound.payload) == [f"{node}run/x"]
+
+
+@pytest.mark.parametrize("directory", [True, False])
+def test_same_node_inputs_are_not_kept(directory: bool) -> None:
+    """Inputs replaced at the Node where they are read take no state.
+
+    The index names the same Node later, and gateways refuse later stages
+    if the plugins' states are too large (64 KiB with FOCA 0.25).
+
+    Args:
+        directory: Whether one output directory covers all the inputs.
+    """
+    paths = [f"run/{index:03}{'x' * 400}" for index in range(100)]
+    outputs = ["run/"] if directory else paths
+    h = harness()
+    plugin = h.plugin.instance
+    assert isinstance(plugin, Placement)
+    ctx = make_context(store=h.store)
+    outbound = make_outbound(
+        make_task(
+            [f"s3://work/{path}" for path in paths],
+            [f"https://cz.example.org/work/{path}" for path in outputs],
+        )
+    )
+    plugin.on_forward(outbound, ctx)
+    assert len(ctx.state["written"]) == len(outputs)
+    assert "located" not in ctx.state
+
+
+def test_later_stage_uses_kept_locations() -> None:
+    """Later stages use the first stage's locations, at Nodes that still exist."""
+    h = harness()
+    plugin = h.plugin.instance
+    assert isinstance(plugin, Placement)
+    kept = {"x": ["fi", "index"], "y": ["cz", "default"], "z": ["gone", "index"]}
+    ctx = make_context(store=h.store, state={"located": kept}, cls=LaterStage)
+    task = make_task(["s3://work/x", "s3://work/y", "s3://work/z"])
+    plugin.on_forward(outbound := make_outbound(copy.deepcopy(task)), ctx)
+    assert urls(outbound.payload) == [
+        "s3://fi-work/x",
+        "https://cz.example.org/work/y",
+        "https://cz.example.org/work/z",
+    ]
+    assert ctx.annotations["inputs_from_index"] == 1
+    assert ctx.annotations["inputs_at_default_node"] == 2
+    # the first stage forgets those of an earlier attempt
+    ctx = make_context(store=h.store, state={"located": kept})
+    plugin.on_forward(outbound := make_outbound(task), ctx)
+    assert urls(outbound.payload)[0] == "https://cz.example.org/work/x"
+    assert "located" not in ctx.state
+
+
 def test_write_budget_is_taken_once_per_request(host: PluginHost) -> None:
     """Failover to another backend takes no more of the budget.
 
@@ -834,6 +992,16 @@ def test_lookup_budget_is_enforced() -> None:
     with pytest.raises(PipelineRejected, match="index reads") as info:
         h.run_forward(fi(), make_inbound(make_task(["s3://work/a/b/c"])), ALICE)
     assert info.value.code == 422
+
+
+def test_noted_entries_dont_count_as_lookups() -> None:
+    """Reads for entries noted at acceptance come on top of `max_lookups`."""
+    h = harness(max_lookups=4)
+    submit(h, fi(), make_task(outputs=["s3://fi-work/a/"]))
+    # 4 reads for finished writes (the prefix is a level, too), then 3 more
+    assert urls(forward(h, fi(), make_task(["s3://work/a/b/c"]))) == [
+        "s3://fi-work/a/b/c"
+    ]
 
 
 def test_deep_paths_use_nearest_levels() -> None:

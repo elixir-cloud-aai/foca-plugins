@@ -12,7 +12,7 @@ build-backend = "setuptools.build_meta"
 name = "foca-plugins"
 # Semantic version of the release train, derived from the changes of its
 # pins (see "Releasing" in the docs); set in the release pull request
-version = "0.6.0"
+version = "0.8.0"
 description = "Selections of the FOCA gateway plugins of ELIXIR On-Cloud"
 readme = "README.md"
 # FOCA's `requires-python`, as in the plugins
@@ -29,9 +29,11 @@ classifiers = [
     "Natural Language :: English",
     "Programming Language :: Python :: 3",
 ]
-# The FOCA minor that the train was tested with (one at a time, as for the
-# plugins); set in the release pull request
-dependencies = ["foca>=0.24.0,<0.25"]
+# The FOCA minors that the train was tested with, the same as for the
+# plugins; see "New FOCA versions" in the docs ("Releasing"). The extras with
+# `tes.cache.tasks` (`tes`, `tes-cache`, `experimental`) need FOCA 0.25, as
+# that plugin does
+dependencies = ["foca>=0.24.0,<0.26"]
 
 # Extras per group (`<group>`) and subgroup (`<group>-<subgroup>`), plus
 # `all` (stable plugins only) and `experimental` (experimental ones). Each
@@ -43,36 +45,54 @@ dependencies = ["foca>=0.24.0,<0.25"]
 # no extra
 [project.optional-dependencies]
 generic = [
-    "foca-plugin-generic-routing-carbon==0.1.0",
-    "foca-plugin-generic-routing-random==0.3.0",
+    "foca-plugin-generic-metrics-energy-label==0.1.0",
+    "foca-plugin-generic-routing-carbon==0.1.1",
+    "foca-plugin-generic-routing-random==0.3.1",
+]
+generic-metrics = [
+    "foca-plugin-generic-metrics-energy-label==0.1.0",
 ]
 generic-routing = [
-    "foca-plugin-generic-routing-carbon==0.1.0",
-    "foca-plugin-generic-routing-random==0.3.0",
+    "foca-plugin-generic-routing-carbon==0.1.1",
+    "foca-plugin-generic-routing-random==0.3.1",
 ]
 tes = [
-    "foca-plugin-tes-data-crypt4gh==0.2.0",
-    "foca-plugin-tes-data-placement==0.2.0",
-    "foca-plugin-tes-routing-carbon==0.1.0",
-    "foca-plugin-tes-routing-distance==0.3.0",
+    "foca-plugin-tes-cache-tasks==0.1.0",
+    "foca-plugin-tes-data-crypt4gh==0.2.1",
+    "foca-plugin-tes-data-placement==0.3.1",
+    "foca-plugin-tes-metrics-energy-label==0.1.0",
+    "foca-plugin-tes-metrics-usage==0.1.0",
+    "foca-plugin-tes-routing-carbon==0.1.1",
+    "foca-plugin-tes-routing-distance==0.3.1",
+]
+tes-cache = [
+    "foca-plugin-tes-cache-tasks==0.1.0",
 ]
 tes-data = [
-    "foca-plugin-tes-data-crypt4gh==0.2.0",
-    "foca-plugin-tes-data-placement==0.2.0",
+    "foca-plugin-tes-data-crypt4gh==0.2.1",
+    "foca-plugin-tes-data-placement==0.3.1",
+]
+tes-metrics = [
+    "foca-plugin-tes-metrics-energy-label==0.1.0",
+    "foca-plugin-tes-metrics-usage==0.1.0",
 ]
 tes-routing = [
-    "foca-plugin-tes-routing-carbon==0.1.0",
-    "foca-plugin-tes-routing-distance==0.3.0",
+    "foca-plugin-tes-routing-carbon==0.1.1",
+    "foca-plugin-tes-routing-distance==0.3.1",
 ]
 wes = []
 all = []
 experimental = [
-    "foca-plugin-generic-routing-carbon==0.1.0",
-    "foca-plugin-generic-routing-random==0.3.0",
-    "foca-plugin-tes-data-crypt4gh==0.2.0",
-    "foca-plugin-tes-data-placement==0.2.0",
-    "foca-plugin-tes-routing-carbon==0.1.0",
-    "foca-plugin-tes-routing-distance==0.3.0",
+    "foca-plugin-generic-metrics-energy-label==0.1.0",
+    "foca-plugin-generic-routing-carbon==0.1.1",
+    "foca-plugin-generic-routing-random==0.3.1",
+    "foca-plugin-tes-cache-tasks==0.1.0",
+    "foca-plugin-tes-data-crypt4gh==0.2.1",
+    "foca-plugin-tes-data-placement==0.3.1",
+    "foca-plugin-tes-metrics-energy-label==0.1.0",
+    "foca-plugin-tes-metrics-usage==0.1.0",
+    "foca-plugin-tes-routing-carbon==0.1.1",
+    "foca-plugin-tes-routing-distance==0.3.1",
 ]
 
 # The plugins that the extras may pin come from the workspace: uv refuses
@@ -80,10 +100,14 @@ experimental = [
 # entry with its first pin at the latest (checked by `python -m
 # scripts.checks check`; see "Releasing" in the docs)
 [tool.uv.sources]
+foca-plugin-generic-metrics-energy-label = { workspace = true }
 foca-plugin-generic-routing-carbon = { workspace = true }
 foca-plugin-generic-routing-random = { workspace = true }
+foca-plugin-tes-cache-tasks = { workspace = true }
 foca-plugin-tes-data-crypt4gh = { workspace = true }
 foca-plugin-tes-data-placement = { workspace = true }
+foca-plugin-tes-metrics-energy-label = { workspace = true }
+foca-plugin-tes-metrics-usage = { workspace = true }
 foca-plugin-tes-routing-carbon = { workspace = true }
 foca-plugin-tes-routing-distance = { workspace = true }
 

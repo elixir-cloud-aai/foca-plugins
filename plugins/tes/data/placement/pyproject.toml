@@ -12,7 +12,7 @@ build-backend = "setuptools.build_meta"
 name = "foca-plugin-tes-data-placement"
 # SemVer, bumped in the release pull request (tag
 # `foca-plugin-tes-data-placement-v<version>`; see "Releasing" in the docs)
-version = "0.2.0"
+version = "0.3.1"
 description = "FOCA gateway plugin that maps a logical work dir to the storage of each Node and indexes where task outputs are written"
 readme = "README.md"
 # FOCA's `requires-python` (plugins run in the environments of FOCA apps)
@@ -37,10 +37,10 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    # The current FOCA minor only (the plugin store's `max_ttl`,
-    # `Store.max_ttl`, foca#870, is new in FOCA 0.24.0): raise both bounds
-    # to the next minor in the release that supports it
-    "foca>=0.24.0,<0.25",
+    # The FOCA minors that CI tests (the plugin store's `max_ttl`,
+    # `Store.max_ttl`, foca#870, is new in FOCA 0.24.0), the same for all
+    # plugins; see "New FOCA versions" in the docs ("Releasing")
+    "foca>=0.24.0,<0.26",
     "pydantic>=2.7,<3",
 ]
 

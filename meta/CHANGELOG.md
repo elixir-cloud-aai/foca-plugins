@@ -8,6 +8,119 @@ release notes (Breaking changes, Features, Security, Fixes, Documentation,
 Maintenance; empty ones left out), each entry with its issue and pull
 request numbers (see "Releasing" in the docs).
 
+## 0.8.0
+
+Release train with two new, experimental plugins: `tes.metrics.usage`
+measures the CPU time, peak memory and block I/O of TES executors from
+inside their containers, and `tes.cache.tasks` counts the tasks that repeat
+an earlier one of the same owner. Both add executors to the tasks that they
+run for. Before you use them:
+
+- **`tes.cache.tasks` only counts:** it reuses no results, and stops or
+  copies no task.
+- **`tes.cache.tasks` needs proTES 0.12.0, which isn't released yet,** and
+  FOCA 0.25. `tes.metrics.usage` works with proTES 0.11.0.
+- **`tes.cache.tasks` is for backends on `linux/amd64`,** the only platform
+  of its image, and for gateways whose processes share a store in a database;
+  without one, no task gets its step.
+- **`tes.cache.tasks` raises the tasks' usage records, estimates and energy
+  grades:** they include its step and, if a task ran once more without the
+  step, the whole failed first stage.
+- **Don't combine the two in one pipeline:** proTES takes the answer of only
+  one of them when a task finishes.
+- **With FOCA 0.24, the extras `[tes]`, `[tes-cache]` and `[experimental]`
+  can't be installed,** as they contain `tes.cache.tasks`. The other extras
+  can: `[tes-data,tes-metrics,tes-routing]` has all other TES plugins. Pin
+  FOCA when you install (for example with a constraint), or the installer
+  may replace it by 0.25.
+- **On top of a proTES image, add single plugins, not extras:** proTES pins a
+  train of its own (0.11.0 has 0.6.0). For example,
+  `foca-plugin-tes-metrics-usage==0.1.0` fits proTES 0.11.0.
+
+The train supports FOCA 0.24 and 0.25 (`foca>=0.24.0,<0.26`), and so do all
+its plugins but `tes.cache.tasks` (`foca>=0.25.0,<0.26`); tested against FOCA
+0.24.0, FOCA 0.25.0 and FOCA's `dev` branch. The `wes` plugins are not part
+of this train. Pins:
+
+- `foca-plugin-generic-metrics-energy-label` 0.1.0
+- `foca-plugin-generic-routing-carbon` 0.1.1
+- `foca-plugin-generic-routing-random` 0.3.1
+- `foca-plugin-tes-cache-tasks` 0.1.0 (new)
+- `foca-plugin-tes-data-crypt4gh` 0.2.1
+- `foca-plugin-tes-data-placement` 0.3.1 (was 0.3.0)
+- `foca-plugin-tes-metrics-energy-label` 0.1.0
+- `foca-plugin-tes-metrics-usage` 0.1.0 (new)
+- `foca-plugin-tes-routing-carbon` 0.1.1
+- `foca-plugin-tes-routing-distance` 0.3.1
+
+### Features
+
+- Pin `tes.metrics.usage` 0.1.0 in the extras `tes`, `tes-metrics` and
+  `experimental`: an opt-in preset wraps each executor of a task so that it
+  reports what it used, with the collector image
+  `foca-plugin-tes-metrics-usage-collector` 0.1.0 (`linux/amd64` and
+  `linux/arm64`); proTES reads the values from 0.11.0 on, if its accounting
+  is enabled (#162, #166, #199, #201, #203).
+- Pin `tes.cache.tasks` 0.1.0 in the extras `tes`, `tes-cache` (new) and
+  `experimental`: a first executor hashes the inputs of a task at the TES
+  service, with the image `foca-plugin-tes-cache-tasks-hashstep` 0.1.0
+  (`linux/amd64`), and the plugin counts the tasks that could have been
+  copied, with the run time and core-seconds that this would have saved
+  (#107, #112, #139, #140, #144, #199, #203).
+
+### Fixes
+
+- Pin `tes.data.placement` 0.3.1, which no longer refuses later stages of
+  accepted tasks if the owner's write budget is used up, and reads inputs
+  that the task itself replaces at another Node from where its first stage
+  read them (#199, #200, #202, #203, #204).
+
+## 0.7.0
+
+Release train with the energy label plugins and FOCA 0.25: the plugins of
+0.6.0 in new versions, plus `generic.metrics.energy-label` and
+`tes.metrics.energy-label`. The train and all its plugins support FOCA 0.24
+and 0.25 (`foca>=0.24.0,<0.26`), tested against FOCA 0.24.0, FOCA 0.25.0
+and FOCA's `dev` branch. `tes.cache.tasks`, `tes.metrics.usage` and the
+`wes` plugins are not part of this train. Pins:
+
+- `foca-plugin-generic-metrics-energy-label` 0.1.0
+- `foca-plugin-generic-routing-carbon` 0.1.1
+- `foca-plugin-generic-routing-random` 0.3.1
+- `foca-plugin-tes-data-crypt4gh` 0.2.1
+- `foca-plugin-tes-data-placement` 0.3.0
+- `foca-plugin-tes-metrics-energy-label` 0.1.0
+- `foca-plugin-tes-routing-carbon` 0.1.1
+- `foca-plugin-tes-routing-distance` 0.3.1
+
+### Features
+
+- Pin `generic.metrics.energy-label` 0.1.0 in the extras `generic`,
+  `generic-metrics` (new) and `experimental`, and
+  `tes.metrics.energy-label` 0.1.0 in `tes`, `tes-metrics` (new) and
+  `experimental`: they grade the requested energy and the CO2e of finished
+  tasks against earlier tasks of the same tool, in coarse steps, so that
+  single tasks of others are harder to infer (limits in their READMEs,
+  "Privacy"); they need the first proTES release with
+  [proTES#639](https://github.com/elixir-cloud-aai/proTES/issues/639), not
+  0.10.0, which has FOCA 0.23 (#176, #177, #178, #186, #187, #188, #189,
+  #192, #193, #194, #195, #197).
+- Pin `tes.data.placement` 0.3.0, with which engines can use the owner's
+  directory as their work dir (`owner_qualified_urls`, off by default),
+  and which records outputs at a Node's bare prefix as directories, also
+  without that setting (#164, #170, #189, #193, #195, #197).
+- Support FOCA 0.25 in the meta distribution and in all pinned plugins
+  (`foca>=0.24.0,<0.26`) (#180, #181, #189, #197).
+
+### Maintenance
+
+- Pin the plugins' versions for FOCA 0.25: `generic.routing.carbon` 0.1.1,
+  `generic.routing.random` 0.3.1, `tes.data.crypt4gh` 0.2.1,
+  `tes.routing.carbon` 0.1.1 and `tes.routing.distance` 0.3.1; the
+  decryption image of `tes.data.crypt4gh` has an updated base image
+  (`python:3.13-slim-trixie`, new digest) (#180, #181, #189, #190, #191,
+  #197).
+
 ## 0.6.0
 
 Release train with `tes.data.placement` 0.2.0, which keeps each owner's

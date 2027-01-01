@@ -15,7 +15,8 @@ Commands, run from the repository root as `python -m scripts.checks
   `{ workspace = true }` in the meta distribution's `[tool.uv.sources]`
   (without it, uv refuses the workspace); and the changelog section of each
   package's current version, if it has one, is valid release notes
-  (`python -m scripts.release notes`: intro, grouped sections in order).
+  (`python -m scripts.release notes`: intro, grouped sections in order); and
+  the READMEs of plugins have no relative links, which are dead on PyPI.
 - `dist DIR` (`ci.yml`, job `lint`, and `release.yml`): the distributions
   in a directory (e.g., of `uv build --all-packages`): each of a package of the
   repository, of its version, with its license, its `py.typed` and only its
@@ -57,6 +58,8 @@ from scripts.release import notes
 DEFAULT_MATURITY = "experimental"
 # The extra of the meta distribution for each maturity
 MATURITY_EXTRAS = {"experimental": "experimental", "stable": "all", "deprecated": "all"}
+# Markdown links other than to URLs and headings of the same page
+RELATIVE_LINK = re.compile(r"\]\((?![a-z][a-z0-9+.-]*:|#)([^)\s]+)")
 
 
 def _check_version(project: dict[str, Any]) -> list[str]:
@@ -166,8 +169,27 @@ def _check_plugin(package: Package, root: Path, license_text: str) -> list[str]:
     for required in ("README.md", "CHANGELOG.md", "tests"):
         if not (directory / required).exists():
             problems.append(f"{required} is missing")
+    problems.extend(_check_links(directory))
     problems.extend(_check_license(directory, license_text))
     return problems
+
+
+def _check_links(directory: Path) -> list[str]:
+    """Check that a README has no relative links, which are dead on PyPI.
+
+    Args:
+        directory: Directory of the package.
+
+    Returns:
+        Problems found.
+    """
+    path = directory / "README.md"
+    links = RELATIVE_LINK.findall(path.read_text()) if path.is_file() else []
+    return [
+        f"README.md: link to {link!r} must be a full URL (relative links are"
+        " dead on PyPI)"
+        for link in links
+    ]
 
 
 def _check_license(directory: Path, license_text: str) -> list[str]:

@@ -8,12 +8,16 @@ executor, or allow only executor images of listed registries.
 
 Subgroups, with their plugins as `<subgroup>/<name>/`:
 
-- `cache/`: [`tasks`](cache/tasks/), reuse of the outputs of an owner's
-  identical earlier tasks;
+- `cache/`: [`tasks`](cache/tasks/), counting of an owner's tasks that
+  repeat earlier ones, by a hash of their inputs (a job cache);
 - `data/`: [`crypt4gh`](data/crypt4gh/), decryption of a task's Crypt4GH
   inputs in an extra executor; [`placement`](data/placement/), a logical
   work dir mapped to each Node's storage, with a location index of
   outputs;
+- `metrics/`: [`energy-label`](metrics/energy-label/), grades of the
+  energy that completed tasks requested, against earlier tasks of the same
+  tool or image; [`usage`](metrics/usage/), the CPU time, peak memory and
+  block I/O of a task's executors, measured inside their containers;
 - `routing/`: [`distance`](routing/distance/), routing by the distance of
   a task's inputs to the backends; [`carbon`](routing/carbon/), routing
   by the estimated carbon emissions of the task's requested resources.

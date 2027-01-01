@@ -64,6 +64,13 @@ hooks. Update these pinned tools by hand from time to time, as it doesn't:
 - the build backend (`build-constraint-dependencies` in the root
   `pyproject.toml`);
 - cffconvert (`ci.yml`, job `lint`);
+- new minor and major versions of FOCA (see [New FOCA
+  versions](../releasing.md#new-foca-versions); Dependabot bumps only its
+  patch versions);
+- crypt4gh (the `dev` group in the root `pyproject.toml`, and
+  `plugins/tes/data/crypt4gh/image/requirements.in`, which says how to
+  compile the image's `requirements.txt`); versions without wheels for
+  Python 3.15 need the separate limit for it in the `dev` group;
 - the minor version of Go of the collector of `tes.metrics.usage` (the
   `golang` image of `plugins/tes/metrics/usage/image/Dockerfile`;
   Dependabot bumps only its patch versions).
@@ -75,16 +82,14 @@ twine, the release workflow's other tool, is locked in `uv.lock`
 
 `tes.data.crypt4gh` changes what a TES backend runs, so it also has an
 end-to-end test against a real backend
-(`plugins/tes/data/crypt4gh/e2e/check.sh`, see the plugin's README):
-proTES, from a release image with the plugin of the checkout installed
-(for now with a newer FOCA installed over the image's, see
-`plugins/tes/data/crypt4gh/e2e/Dockerfile.protes`),
-sends tasks with Crypt4GH inputs, served over HTTP, to Funnel, which runs
-their executors as containers through the Docker socket of the host, in
-Docker Compose. CI runs it in the job `e2e` ("End-to-end test") whenever the
-plugin is affected; it needs no credentials, so it runs for pull requests
-from forks, too. To run it locally, you need Docker with Compose, uv, curl
-and jq:
+(`plugins/tes/data/crypt4gh/e2e/check.sh`, see the plugin's README): proTES,
+from a release image with the plugin of the checkout installed (see
+`plugins/tes/data/crypt4gh/e2e/Dockerfile.protes`), sends tasks with
+Crypt4GH inputs, served over HTTP, to Funnel, which runs their executors as
+containers through the Docker socket of the host, in Docker Compose. CI runs
+it in the job `e2e` ("End-to-end test") whenever the plugin is affected; it
+needs no credentials, so it runs for pull requests from forks, too. To run
+it locally, you need Docker with Compose, uv, curl and jq:
 
 ```bash
 plugins/tes/data/crypt4gh/e2e/check.sh

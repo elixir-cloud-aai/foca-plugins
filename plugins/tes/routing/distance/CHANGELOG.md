@@ -7,14 +7,28 @@ Features, Security, Fixes, Documentation, Maintenance; empty ones left
 out), each entry with its issue and pull request numbers (see "Releasing"
 in the docs).
 
-## Unreleased
+## 0.3.1
+
+Support for FOCA 0.25: the plugin now installs alongside FOCA 0.24 and
+0.25; its code is unchanged, and the README says more about its limits
+together with `tes.data.placement` and about the GeoIP database in a gateway
+image.
 
 ### Documentation
 
 - Say in the README that `measure_input_bytes` measures inputs at a
   Node's prefix at the URL that the client gave, not in the owner
-  directory that `tes.data.placement` 0.2.0 maps them into: don't combine
-  it with either version of placement (#161, #165).
+  directory that `tes.data.placement`, from 0.2.0 on, maps them into: don't
+  combine it with placement (0.1.0, or later versions with their owner
+  directories) (#161, #165).
+- Show in the README only how to add the GeoIP database to a gateway
+  image; the docs page "Gateway images" describes the rest (#105,
+  #179).
+
+### Maintenance
+
+- Support FOCA 0.25 (`foca>=0.24.0,<0.26`), tested against FOCA 0.24.0,
+  FOCA 0.25.0 and FOCA's `dev` branch (#180, #181).
 
 ## 0.3.0
 

@@ -39,7 +39,7 @@ published yet, and **Re-run all jobs** builds and scans a new digest
   Versioning](https://semver.org/) as well, like the shared package version
   of [cloud-components](https://github.com/elixir-cloud-aai/cloud-components).
   Each release is a release train: its extras pin plugin versions exactly,
-  and its `foca` requirement declares the FOCA minor version that the train
+  and its `foca` requirement declares the FOCA minor versions that the train
   was tested with. Its version follows from the changes of the pins since the
   previous train:
     - **major:** a pinned plugin gets a major version bump, or a plugin is
@@ -196,16 +196,16 @@ the pending publisher of `foca-plugins`.
 
 Some packages have an image: `tes.data.crypt4gh` has the decryption image
 of its executor (`plugins/tes/data/crypt4gh/image/Dockerfile`), published
-as `docker.io/elixircloud/foca-plugin-tes-data-crypt4gh-decrypt`, and
-`tes.cache.tasks` the image of its hash step
-(`plugins/tes/cache/tasks/image/Dockerfile`), which will be published as
-`docker.io/elixircloud/foca-plugin-tes-cache-tasks-hashstep` with the
-plugin's first release (not released yet), and `tes.metrics.usage` the
-image of its collector (`plugins/tes/metrics/usage/image/Dockerfile`, a
-static Go binary), which will be published as
-`docker.io/elixircloud/foca-plugin-tes-metrics-usage-collector` with the
-plugin's first release, for `linux/amd64` and `linux/arm64`. A
-package's image is released with the package, from its tag, and tagged
+as `docker.io/elixircloud/foca-plugin-tes-data-crypt4gh-decrypt`,
+`tes.metrics.usage` the image of its collector
+(`plugins/tes/metrics/usage/image/Dockerfile`, a static Go binary),
+published as
+`docker.io/elixircloud/foca-plugin-tes-metrics-usage-collector` for
+`linux/amd64` and `linux/arm64`, and `tes.cache.tasks` the image of its hash
+step (`plugins/tes/cache/tasks/image/Dockerfile`), published as
+`docker.io/elixircloud/foca-plugin-tes-cache-tasks-hashstep`.
+
+A package's image is released with the package, from its tag, and tagged
 with the package's version only, exactly as on PyPI (e.g., `1.2.0` or
 `1.2.0rc1`; there is no `latest`, as the plugin's settings name the image
 of the installed version, best by digest). The image is built from
@@ -243,27 +243,40 @@ Forks publish to the Docker Hub organization of their repository variable
 
 ## New FOCA versions
 
-From 0.5.0 on, the plugins support one FOCA minor version at a time, the
-current one: every plugin, the template `generic.example.noop` (new
-plugins start from it) and the meta distribution require
-`foca>=<minor>.0,<next minor>` (now `foca>=0.24.0,<0.25`), released or
-not, and CI tests that minor's first release and FOCA's `dev` branch.
-Older FOCA versions keep the plugin releases and trains that supported
-them (up to 0.4.0: FOCA 0.19 to 0.23). When FOCA releases a new
-minor version (Dependabot proposes it for `uv.lock`), in one pull request:
+Every plugin, the template `generic.example.noop` (new plugins start from
+it) and the meta distribution require the same range of FOCA minor
+versions, released or not: from the lowest that gateways still need up to
+the newest (now 0.24 and 0.25, `foca>=0.24.0,<0.26`). Only a plugin that
+needs a newer FOCA has a higher lower bound (now `tes.cache.tasks`,
+`foca>=0.25.0,<0.26`; the extras of the meta distribution that contain it
+need that FOCA too). CI tests the first releases of
+the lowest and the newest minor version, one after the other in the same
+jobs (`ci.yml`, job `test`, entries "FOCA releases"), and FOCA's `dev`
+branch. Older FOCA versions keep the plugin releases and trains that
+supported them (up to 0.4.0: FOCA 0.19 to 0.23).
 
-1. Replace the release in the test matrix (`ci.yml`, job `test`): in the
-   list `foca`, in its `include` entry (`foca-spec`, for example
-   `foca==0.25.0`, without which the job installs no FOCA; the entry keeps
-   `coverage: true`) and in the step "Check FOCA version". Fix what fails.
-2. Raise both bounds of every plugin, of the template and of the meta
-   distribution to the new minor (for example `foca>=0.25.0,<0.26`), and
-   re-lock (`uv lock`).
-3. Release every released plugin (unreleased ones and the template only
-   get the new bounds; dropped FOCA versions are a breaking change: a
-   major bump, the minor one before 1.0.0), then a release train that
-   pins them, versioned as in [Versions](#versions) (dropping FOCA versions
-   counts as major).
+When FOCA releases a new minor version, in one pull request:
+
+1. Set `FOCA_NEWEST` in `ci.yml` to its first release (for example
+   `0.26.0`). Fix what fails.
+2. Raise the upper bound of every plugin, of the template and of the meta
+   distribution (for example `foca>=0.24.0,<0.27`), and re-lock
+   (`uv lock --upgrade-package foca`).
+3. Update the FOCA versions in the READMEs, the docs and the comments
+   (`git grep -nF -e '<0.26' -e 0.25.0`, with the versions until then), and
+   add the new version to the changelogs.
+4. Release every released plugin (unreleased ones and the template only
+   get the new bounds): a patch bump, if nothing else changed. Then
+   release a train that pins them, versioned as in [Versions](#versions)
+   (adding FOCA versions counts as minor).
+
+Minor versions between the lowest and the newest aren't tested, so keep the
+range short: drop the lowest once no gateway needs it any more, or if a
+change of the plugins needs a newer one: set `FOCA_LOWEST` in `ci.yml` to
+the first release of the next minor version (if it equals `FOCA_NEWEST`,
+CI tests that release once) and raise the lower bounds. This is a breaking
+change: a major bump of every released plugin and of the train, the minor
+one before 1.0.0.
 
 ## What the workflow does
 
@@ -303,8 +316,9 @@ files):
    others), as the release images of the organization's other
    repositories:
     1. **Push release image** (`push`): builds the image of the commit once
-       (`linux/amd64`, with SBOM and provenance attestations, the labels of
-       its Dockerfile and the version and commit) and pushes it by digest
+       (for the image's platforms, see [Images](#images), with SBOM and
+       provenance attestations, the labels of its Dockerfile and the version
+       and commit) and pushes it by digest
        only, untagged, with the Docker Hub credentials of the `release`
        environment.
     2. **Scan release image** (`scan`): scans exactly that digest with

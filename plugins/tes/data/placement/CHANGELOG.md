@@ -7,6 +7,94 @@ Features, Security, Fixes, Documentation, Maintenance; empty ones left
 out), each entry with its issue and pull request numbers (see "Releasing"
 in the docs).
 
+## Unreleased
+
+### Breaking changes
+
+- With proTES, the plugin store needs a key secret
+  (`plugins.defaults.store.key_secret`, or the environment variable
+  `FOCA_PLUGINS_STORE_KEY_SECRET`), as the plugin now learns when tasks finish:
+  the app and the worker don't start without it. Setting it for the first time
+  makes all earlier entries of the store unreachable, the location index
+  included. The worker now loads all available plugins, and needs the files that
+  they check (README, "Upgrading", "From 0.3.1") (#145, #206).
+
+### Features
+
+- Record outputs as written when their task completes, not when a backend
+  accepts it, on gateways that call the hook `on_task_finished` (proTES 0.11.0
+  or later): of two tasks that write one path at different Nodes, the index
+  names the one that ended last, and outputs of failed or canceled tasks are
+  dropped. Outputs of unfinished tasks are found only if no finished write is
+  known. Other gateways resolve inputs as before. The plugin store needs more
+  space: about 180 bytes per output instead of 150, and 310 to 430 for outputs
+  whose task hasn't finished, or on gateways that don't call the hook (README,
+  "Finished tasks" and "Sizing the store") (#145, #206).
+
+## 0.3.1
+
+Two fixes for later stages of a task (FOCA 0.25): they no longer fail if the
+owner's write budget is used up, and they read an input that the task itself
+replaces at another Node from where the first stage read it. Upgrade if a
+plugin of your gateway starts later stages, such as `tes.cache.tasks`, which
+runs a failed task once more; without one, nothing changes. No configuration
+changes.
+
+### Fixes
+
+- Don't check the write budget for later stages of a task (FOCA 0.25), which
+  record nothing in the index: an owner whose budget was used up got no
+  further stage (#199, #200, #202).
+- Read an input that the task's own output replaces (the same logical path,
+  or a directory output around it) in later stages (FOCA 0.25) where the
+  first stage read it: a rerun could be sent to the output's Node, where the
+  failed first stage had written nothing (#199, #204).
+
+### Documentation
+
+- Remove the limit with the job cache `tes.cache.tasks` from the README: the
+  cache no longer compares URLs (#139, #144).
+
+## 0.3.0
+
+Work dirs for engines, and support for FOCA 0.25: with the new setting
+`owner_qualified_urls` (off by default), tasks can name their owner's own
+directory in URLs, so that a workflow engine can use that directory as its
+work dir (README, "Engines that use their work dir"). Without the setting,
+URLs are mapped as in 0.2.0. Outputs at a Node's bare prefix are now found
+as directories. The plugin installs alongside FOCA 0.24 and 0.25.
+
+### Features
+
+- Let engines use the owner's directory as their work dir: with
+  `owner_qualified_urls: true`, input URLs in the logical work dir or at
+  a Node, and output URLs at a Node, that name the caller's own directory
+  (`<prefix><owner>/...`) keep it, rather than being mapped into it again;
+  outputs are recorded under their paths without the directory, and at a
+  Node whose prefix is the logical prefix, input URLs with the directory
+  are read there without index lookup, so that engines read the files
+  they staged; other owners' directories are still mapped into the
+  caller's (#164, #170).
+
+### Fixes
+
+- Record an output at a Node's bare prefix (for example `s3://node-a-work/`)
+  as a directory output, also without `owner_qualified_urls`, so that inputs
+  below it are found (#164, #170).
+
+### Documentation
+
+- Say in the README that `lineage_locations` of `tes.cache.tasks` must not
+  overlap the prefixes while `owner_qualified_urls` is on, that outputs that
+  appear only in a later stage (FOCA 0.25) aren't recorded in the index, and
+  that write budgets hold per process without a shared plugin store (#193,
+  #195).
+
+### Maintenance
+
+- Support FOCA 0.25 (`foca>=0.24.0,<0.26`), tested against FOCA 0.24.0,
+  FOCA 0.25.0 and FOCA's `dev` branch (#180, #181).
+
 ## 0.2.0
 
 Owner directories (breaking): each owner's objects are kept in a

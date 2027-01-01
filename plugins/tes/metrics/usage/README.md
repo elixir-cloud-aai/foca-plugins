@@ -24,13 +24,14 @@ preset; values are reported by the task, not verified.
 | Maturity | experimental |
 | Data transfers | none |
 | Data stored | none (no plugin store) |
-| FOCA | 0.24 (`>=0.24.0,<0.25`) |
+| FOCA | 0.24 and 0.25 (`>=0.24.0,<0.26`) |
 
 TES 1.1 has no fields for measured usage, so the plugin is a workaround: the
 task measures itself and reports through its own output. The contract that
-it implements (executors, marker lines, the `usage.v1` fields) is the
-design note "Measured usage of TES tasks" of ELIXIR On-Cloud; proTES reads
-the markers into the task's usage record, next to the allocation-based
+it implements (executors, marker lines, the `usage.v1` fields) is described
+below. proTES reads the markers from 0.11.0 on, if its accounting is enabled
+([Measured usage](https://protes.readthedocs.io/en/v0.11.0/configuration/#measured-usage)
+in its docs), into the task's usage record, next to the allocation-based
 estimate, for the task's owner only.
 
 ## What it does
@@ -109,8 +110,11 @@ task that this plugin ran for and that matches the predicate, it answers
 proTES with the executor logs that the owner sees: per task log, the
 wrapped executors' logs present in it, plus the setup or summary
 executor's log if its `exit_code` is non-zero or missing, so that a failed
-one stays visible with its reason. If no task log has a wrapped executor's
-log, it answers nothing and all logs stay. The owner and clients then see
+one stays visible with its reason. If it has nothing to hide (no task log has
+a wrapped executor's log, or it is a later stage of the task), it answers
+nothing and all logs stay; if proTES didn't get the view `FULL`, it names all
+logs instead, as proTES releases after 0.11.0 hide them all if no plugin
+answers then. The owner and clients then see
 the user's executors at log indices 0 to n-1, while the stored `executors`
 still list the added ones: `executors[i+1]` belongs to `logs[t].logs[i]`.
 
@@ -279,14 +283,19 @@ proTES gives every task stages as soon as a plugin listed in
 `plugins.available` defines the hook `on_stage_finished`, whether or not a
 task runs it: listing this plugin enables stages for all tasks. proTES asks
 the plugins that ran for a task in the order of their IDs and takes the
-first answer other than "finish"; errors, timeouts and invalid answers
-count as "finish". So the hiding of the added executors' logs fails, and
-the untrimmed logs are stored, if another plugin with this hook answers
-first, or if the hook fails. Don't combine this plugin with another plugin
-that defines the hook in the same preset (none in this repository does
-yet), and don't let clients depend on the hiding: they should take a failed
-task's exit code from the last executor log with a non-null `exit_code`,
-not from `logs[0].logs[0]`.
+first answer other than "finish". So the added executors' logs aren't hidden
+if another plugin with this hook answers first. If the hook fails (an error,
+a timeout or an invalid answer), what the owner sees depends on proTES:
+
+- **0.11.0:** all executor logs, also those of the added executors;
+- **later releases:** no executor logs, as proTES can't tell which ones were
+  to be hidden. The usage record is still made from all of them.
+
+Don't combine this plugin with another plugin
+that defines the hook in the same preset (such as `tes.cache.tasks`), and
+don't let clients depend on the hiding: they should take a failed task's
+exit code from the last executor log with a non-null `exit_code`, not from
+`logs[0].logs[0]`.
 
 ### With `tes.data.crypt4gh`
 
@@ -358,8 +367,25 @@ the pushed digest, attests and signs it (the scan and the smoke test run
 on `linux/amd64` only; CI vets the `linux/arm64` binary and checks that it
 and its tests build), and tags it with the plugin's version, as
 `docker.io/elixircloud/foca-plugin-tes-metrics-usage-collector:<version>`
-(see "Images" in "Releasing" in the docs). Set `config.image` to the digest
-of the version that matches the installed plugin.
+(see "Images" in "Releasing" in the docs; there is no `latest`).
+
+Set `config.image` to the image of the installed plugin version, by the
+digest of its tag (that of the multi-platform index), which this prints:
+
+```bash
+docker buildx imagetools inspect --format '{{ json .Manifest }}' \
+  docker.io/elixircloud/foca-plugin-tes-metrics-usage-collector:<version> | jq -r .digest
+```
+
+Verify the signature and the attestation before you use it:
+
+```bash
+image=docker.io/elixircloud/foca-plugin-tes-metrics-usage-collector@sha256:<digest>
+cosign verify "${image}" \
+  --certificate-identity-regexp '^https://github\.com/elixir-cloud-aai/foca-plugins/\.github/workflows/release\.yml@refs/tags/foca-plugin-tes-metrics-usage-v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+gh attestation verify "oci://${image}" --repo elixir-cloud-aai/foca-plugins
+```
 
 ## Data transfers
 
@@ -392,4 +418,4 @@ test in the job `smoke-usage`.
 
 ## Changelog
 
-See [`CHANGELOG.md`](CHANGELOG.md).
+See [`CHANGELOG.md`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/metrics/usage/CHANGELOG.md).

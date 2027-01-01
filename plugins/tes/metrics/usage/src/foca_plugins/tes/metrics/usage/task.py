@@ -3,9 +3,9 @@
 A task is wrapped by adding the reserved volume, a setup executor at index 0
 that copies the collector `tes-usage` into the volume, a wrapper around
 every other executor's command, and, optionally, a summary executor at the
-end. The contract (executors, marker lines, keys) is the design note
-"Measured usage of TES tasks" of ELIXIR On-Cloud; proTES applies the same
-predicate (:py:func:`wrapped`) to decide whether it reads markers.
+end. The contract (executors, marker lines, keys) is described in the
+plugin's README; proTES applies the same predicate
+(:py:func:`wrapped`) to decide whether it reads markers.
 
 Fields and items of the wrong type are left alone: a task whose `executors`
 is absent, null, empty or no list, whose `volumes` is no list, or with an
@@ -403,6 +403,24 @@ def rewrite(task: dict[str, Any], *, image: str, volume: str, summary: bool) -> 
     task["executors"] = executors
     task["volumes"] = [*_items(task, "volumes"), volume]
     return Wrapped(setup_index=0, wrapped=indexes, summary_index=summary_index)
+
+
+def all_logs(remote: Mapping[str, Any]) -> list[list[int]]:
+    """Get all executor logs, per task log.
+
+    Args:
+        remote: Finished remote task, as the backend serves it.
+
+    Returns:
+        Per task log (objects only, as proTES counts them), the indexes of
+        its executor logs.
+    """
+    logs = remote.get("logs")
+    return [
+        list(range(len(_items(log, "logs"))))
+        for log in (logs if _sequence(logs) else ())
+        if isinstance(log, Mapping)
+    ]
 
 
 def kept_logs(remote: Mapping[str, Any], positions: Wrapped) -> list[list[int]] | None:

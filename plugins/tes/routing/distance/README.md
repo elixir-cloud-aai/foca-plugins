@@ -19,7 +19,7 @@ successor of proTES's distance-based task distribution.
 | Maturity | experimental |
 | Data transfers | none by default; with `provider: dbip`, db-ip.com and Nominatim; with `measure_input_bytes`, `HEAD` requests to the servers of inputs (see [Data transfers](#data-transfers)) |
 | Data stored | none by default; with `provider: dbip`, located addresses and daily lookup counts per caller, by hashes (see [Data stored](#data-stored)) |
-| FOCA | 0.24 (`>=0.24.0,<0.25`) |
+| FOCA | 0.24 and 0.25 (`>=0.24.0,<0.26`) |
 
 ## What it does
 
@@ -142,13 +142,13 @@ Limits:
   logical prefix's host, not of the Node: if the logical prefix equals a
   Node's `https` prefix, `local_input_bytes` credits data held at other
   Nodes to that host. Inputs at a Node's prefix are measured at the URL
-  that the client gave, too: placement 0.2.0 maps them into the owner's
-  directory at that Node (`<prefix><owner>/...`) only when the task is
-  forwarded, so the sizes are those of the plain URL, where nothing may
+  that the client gave, too: placement, from 0.2.0 on, maps them into the
+  owner's directory at that Node (`<prefix><owner>/...`) only when the task
+  is forwarded, so the sizes are those of the plain URL, where nothing may
   be (inputs counted as without size), or an object of the shared layout
   of placement 0.1.0 that the backend no longer reads. Don't combine
-  `measure_input_bytes` with placement (0.1.0, or 0.2.0 with its owner
-  directories) until routing uses placement's index
+  `measure_input_bytes` with placement (0.1.0, or later versions with
+  their owner directories) until routing uses placement's index
   ([foca-plugins#116](https://github.com/elixir-cloud-aai/foca-plugins/issues/116)).
 
 The URLs come from clients, so, as for name resolution, slow or hostile
@@ -286,29 +286,28 @@ terms, which need an account).
 
 Neither this repository nor the package contains a database: download it
 from [DB-IP](https://db-ip.com/db/download/ip-to-city-lite) (MMDB format),
-check it, and add it to your gateway's image or mount it, e.g., in a
-derived image (see "Installing" in the docs):
+check it, and mount it, or add it to your gateway's image. For an image
+built as described in [Gateway
+images](https://foca-plugins.readthedocs.io/en/latest/gateway-images/), put
+the current edition next to the `Dockerfile`:
 
-```dockerfile
-FROM ghcr.io/astral-sh/uv:<version>@sha256:<digest> AS uv
-
-FROM docker.io/elixircloud/protes:<version>@sha256:<digest>
-USER root
-RUN --mount=from=uv,source=/uv,target=/usr/local/bin/uv \
-    --mount=type=bind,source=plugins.txt,target=/tmp/plugins.txt \
-    UV_NO_CACHE=1 uv pip install --system --require-hashes --only-binary :all: \
-        --no-deps --compile-bytecode -r /tmp/plugins.txt \
-    && uv pip check --system
-USER <user of the app's image>
-# Downloaded and checked before the build, e.g.:
-#   curl -fsSLO https://download.db-ip.com/free/dbip-city-lite-2026-10.mmdb.gz
-#   gunzip dbip-city-lite-2026-10.mmdb.gz
-#   sha256sum dbip-city-lite-2026-10.mmdb  # record it, compare it in review
-COPY dbip-city-lite-2026-10.mmdb /opt/geoip/dbip-city-lite.mmdb
+```bash
+edition="$(date +%Y-%m)"  # monthly
+curl -fsSL "https://download.db-ip.com/free/dbip-city-lite-${edition}.mmdb.gz" \
+  | gunzip > dbip-city-lite.mmdb
+sha256sum dbip-city-lite.mmdb  # record it with the edition, compare it in review
 ```
 
-DB-IP updates the database monthly: rebuild the image (or replace the
-mounted file and restart) at least every few months, as addresses move.
+Add the line `!dbip-city-lite.mmdb` to `Dockerfile.dockerignore`, and this
+line at the end of the `Dockerfile`, both once:
+
+```dockerfile
+COPY dbip-city-lite.mmdb /opt/geoip/dbip-city-lite.mmdb
+```
+
+DB-IP updates the database monthly: download the new edition and rebuild
+the image (or replace the mounted file and restart) at least every few
+months, as addresses move.
 The plugin opens the file at startup; a missing or invalid file stops the
 app with an error.
 

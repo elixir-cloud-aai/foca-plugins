@@ -20,7 +20,7 @@ that every WES backend can run it.
 | Maturity | experimental |
 | Data transfers | the hosts at `allowed_hosts` (for `github.com`, `codeload.github.com`): repository and ref (see [Data transfers](#data-transfers)) |
 | Data stored | none |
-| FOCA | 0.24 (`>=0.24.0,<0.25`; see [FOCA versions](#foca-versions)) |
+| FOCA | 0.24 and 0.25 (`>=0.24.0,<0.26`; see [FOCA versions](#foca-versions)) |
 
 ## What it does
 
@@ -151,13 +151,9 @@ would need credentials per client).
 
 The plugin needs the WES run requests of FOCA's plugin API
 (`foca.plugins.wes`, `Attachment`), which FOCA releases from 0.23.0
-on. Like all plugins of the repository, it supports the current FOCA minor
-version only (`foca>=0.24.0,<0.25`); CI tests it with FOCA 0.24.0 and FOCA's
-`dev` branch. The repository's development environment still installs
-FOCA from `dev` (the Git source in the root `pyproject.toml`,
-`[tool.uv.sources]`, locked to a commit in `uv.lock`), and the
-dependency audit (pip-audit) skips FOCA, as it can't audit Git sources;
-the Git source goes before the plugin's first release.
+on. Like all plugins of the repository, it supports FOCA 0.24 and 0.25
+(`foca>=0.24.0,<0.26`); CI tests it with FOCA 0.24.0, FOCA 0.25.0 and
+FOCA's `dev` branch.
 
 ## Installation
 
