@@ -347,12 +347,11 @@ def test_latest_write_wins() -> None:
     ]
 
 
-def test_concurrent_writes_follow_acceptance_order() -> None:
-    """Writes of one path at two Nodes are indexed in acceptance order.
+def test_unfinished_writes_follow_acceptance_order() -> None:
+    """Until tasks finish, writes of one path are found in acceptance order.
 
-    FOCA's gateway pipelines run when a task is created, not when it ends,
-    so the index follows the order in which backends accept the tasks, not
-    the order in which they write (documented under "Limits").
+    So they are for good on gateways that don't say when tasks finish
+    (README, "Finished tasks"); see `test_finished.py` for those that do.
     """
     for accepted_last in ("fi", "cz"):
         h = harness()
@@ -993,6 +992,16 @@ def test_lookup_budget_is_enforced() -> None:
     with pytest.raises(PipelineRejected, match="index reads") as info:
         h.run_forward(fi(), make_inbound(make_task(["s3://work/a/b/c"])), ALICE)
     assert info.value.code == 422
+
+
+def test_noted_entries_dont_count_as_lookups() -> None:
+    """Reads for entries noted at acceptance come on top of `max_lookups`."""
+    h = harness(max_lookups=4)
+    submit(h, fi(), make_task(outputs=["s3://fi-work/a/"]))
+    # 4 reads for finished writes (the prefix is a level, too), then 3 more
+    assert urls(forward(h, fi(), make_task(["s3://work/a/b/c"]))) == [
+        "s3://fi-work/a/b/c"
+    ]
 
 
 def test_deep_paths_use_nearest_levels() -> None:

@@ -8,8 +8,10 @@ where the input and output URLs of their API's requests are (e.g.,
 `inputs[].url` and `outputs[].url` of TES tasks).
 
 The index records, per owner and logical URL, the Node whose storage holds
-the object, and nothing else: no credentials, no physical URLs (they follow
-from the settings), no request data.
+the object, and when it was written: no credentials, no physical URLs (they
+follow from the settings), no request data. An output is noted when a backend
+accepts its task, and recorded as written once the gateway says that the task
+completed (the hook `on_task_finished` of gateways such as proTES).
 
 By default, each owner's objects are kept below a sub-prefix of its own at
 each Node (`owner_segment()`): every URL in the logical work dir or at a
@@ -23,7 +25,9 @@ owners (single-tenant deployments only).
 
 from collections.abc import Iterable, Mapping, MutableMapping
 import contextlib
+from contextlib import suppress
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from functools import cached_property
 import hashlib
 import ipaddress
@@ -31,6 +35,7 @@ import json
 import logging
 import re
 import socket
+import time
 from types import MappingProxyType
 from typing import Any, ClassVar
 import unicodedata
@@ -46,6 +51,7 @@ from foca.plugins import (
     Rejected,
     Store,
     StoreError,
+    StoreFullError,
 )
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -55,13 +61,44 @@ LOCATION_KEY = "location"
 """First part of the keys of index entries (cf. `Store.key_for()`)."""
 
 WRITES_KEY = "writes"
-DIRECTORY_KEY = "directory"
 """First part of the keys of the owners' write budgets."""
 
+PENDING_KEY = "pending"
+"""First part of the keys of the outputs of tasks that haven't finished."""
+
+DIRECTORY_KEY = "directory"
+"""Field of index entries of directories (`True`)."""
+
+TASK_KEY = "task"
+"""Field of index entries noted at acceptance: a hash naming the task."""
+
+ENDED_KEY = "ended"
+"""Field of index entries of finished writes: when the task ended (seconds
+since the epoch)."""
+
+COMPLETE = "COMPLETE"
+"""Final state of tasks that succeeded (GA4GH TES and WES)."""
+
+PENDING_CHUNK = 20
+"""Most outputs per store entry of pending outputs: with the longest Node
+names, they take less than 3 KiB (FOCA's default `max_entry_size`: 4 KiB).
+Fewer if the operator's limit is lower."""
+
+RETRY_DELAYS = (0.1, 0.5)
+"""Seconds to wait before each further try to finish a task after a store
+error: gateways don't repeat a call that failed."""
+
+RETRY_WINDOW = 3.0
+"""Seconds after the start of a call within which further tries must start.
+Below the time that gateways give the call (proTES' default: 5 seconds), as the
+store doesn't tell its deadline: while a call that timed out still runs, proTES
+skips the plugin for other tasks."""
+
 MAX_URL_DEPTH = 32
-"""Most store reads per URL: the URL and its nearest enclosing directories,
-up to the logical prefix (directory outputs are recorded once, by their
-URL)."""
+"""Most store reads per URL for finished writes, and up to two times as many
+again if there is none (cf. `LocationIndex.node()`): the URL and its nearest
+enclosing directories, up to the logical prefix (directory outputs are
+recorded once, by their URL)."""
 
 OWNER_SEGMENT_LENGTH = 32
 """Hex digits of the owners' sub-prefixes (128 bits of SHA-256)."""
@@ -154,7 +191,8 @@ class LocationIndexConfig(BaseModel):
             any other check, which bounds the cost of the spelling check
             (cf. `StorageMap.check_spelling()`) that every URL gets.
         max_lookups: Most store reads per request (per attempt) for
-            logical inputs; requests that need more are rejected.
+            logical inputs; requests that need more are rejected. Paths
+            without finished write take a second read each, not counted.
         max_writes_per_owner: Most index entries that one owner writes per
             `budget_window` (overwrites count too); tasks beyond are
             rejected until the window ends (tasks that passed the check
@@ -901,17 +939,24 @@ class LocationIndex:
 
     Entries are `{"node": <name>}`, by a hash of the owner and the logical
     path (`Store.key_for()`); readers ignore other fields, so that later
-    versions may add some (e.g., whether an object may leave its Node).
+    versions may add some (e.g., whether an object may leave its Node). A
+    path has up to two entries: one noted when a backend accepts a task that
+    writes it (`record()`), and one of the last finished write (cf.
+    `PendingOutputs.finish()`), which readers prefer. The entries hold no
+    more than that takes: a noted one names its task (hashed), so that the
+    end of a task removes its own entry only, not one of a task accepted
+    later; a finished one holds the end of its task, as the events don't
+    come in that order.
 
     Attributes:
         store: Plugin store.
         owner: Owner (cf. `owner()`).
         nodes: Names of the configured Nodes; entries of others are stale.
         ttl: Seconds that entries are kept, if not the store's maximum.
-        max_reads: Most store reads of this index object, if limited.
-        reads: Store reads so far.
-        stale: Entries read that were ignored: of a Node that isn't
-            configured, or of another shape.
+        max_reads: Most store reads of this index object for finished
+            writes, if limited; if there is none, those for entries noted at
+            acceptance, and for finished writes once more, come on top.
+        reads: Store reads for finished writes so far.
     """
 
     def __init__(
@@ -938,7 +983,15 @@ class LocationIndex:
         self.max_reads = max_reads
         self.reads = 0
         self._cache: dict[str, tuple[str, bool] | None] = {}
-        self.stale = 0
+        self._stale: set[str] = set()
+
+    @property
+    def stale(self) -> int:
+        """Number of entries read that were ignored, each counted once.
+
+        They are of a Node that isn't configured, or of another shape.
+        """
+        return len(self._stale)
 
     def within_budget(self, writes: int, limit: int) -> bool:
         """Check, without taking them, whether the owner's budget allows writes.
@@ -989,7 +1042,13 @@ class LocationIndex:
 
         The entry of the path itself, else of the nearest enclosing
         directory output (entries of file outputs don't cover paths below
-        them).
+        them): of finished writes, and only if there is none, of accepted
+        tasks. Those tasks may still run; but their entries are all there
+        is between the end of a task and the gateway's call of
+        `on_task_finished`, and on gateways that never call it. Before one
+        of a directory (or none) counts, the finished writes nearer to the
+        path are read again: the hook may have replaced a noted entry
+        between the two lookups.
 
         Args:
             path: Path below the logical prefix.
@@ -1003,39 +1062,74 @@ class LocationIndex:
             LookupBudgetExceeded: More than `max_reads` reads would be
                 needed.
         """
-        for level, candidate in enumerate(enclosing(path)):
-            if candidate not in self._cache:
-                if self.max_reads is not None and self.reads >= self.max_reads:
-                    raise LookupBudgetExceeded(self.max_reads)
-                self.reads += 1
-                self._cache[candidate] = self._read(candidate)
-            found = self._cache[candidate]
-            if found is not None and (level == 0 or found[1]):
-                return found[0]
-        return None
+        keys = [self.key(candidate) for candidate in enclosing(path)]
+        _, node = self._nearest(keys, "finished")
+        if node is None:
+            level, node = self._nearest(keys, "noted")
+            # the hook may have replaced a nearer entry since the first lookup
+            _, finished = self._nearest(keys[:level], "again")
+            node = finished or node
+        return node
 
-    def _read(self, path: str) -> tuple[str, bool] | None:
-        """Read the entry of a path.
+    def _nearest(self, keys: list[str], lookup: str) -> tuple[int, str | None]:
+        """Get the Node of the nearest entry that covers a path.
 
         Args:
-            path: Path without trailing `/`.
+            keys: Keys of the path and its enclosing directories, longest
+                first.
+            lookup: `finished` for finished writes, `noted` for entries
+                noted at acceptance, or `again` for finished writes once
+                more; the answers of each are kept.
+
+        Returns:
+            Level of the entry (0: the path itself) and Node name; the
+            number of keys and `None` if there's no such entry.
+
+        Raises:
+            StoreError: The store failed.
+            LookupBudgetExceeded: More than `max_reads` reads of finished
+                writes would be needed.
+        """
+        for level, key in enumerate(keys):
+            cached = f"{lookup}:{key}"
+            if cached not in self._cache:
+                # the other lookups read only paths that the first did
+                if lookup == "finished":
+                    if self.max_reads is not None and self.reads >= self.max_reads:
+                        raise LookupBudgetExceeded(self.max_reads)
+                    self.reads += 1
+                self._cache[cached] = self._read(
+                    key if lookup == "noted" else finished_key(key)
+                )
+            found = self._cache[cached]
+            if found is not None and (level == 0 or found[1]):
+                return level, found[0]
+        return len(keys), None
+
+    def _read(self, key: str) -> tuple[str, bool] | None:
+        """Read an entry.
+
+        Args:
+            key: Key of the entry.
 
         Returns:
             Node name and whether the entry is of a directory, or `None` if
             there's no valid entry of a configured Node (counted in `stale`
             otherwise).
         """
-        value = self.store.get(self.key(path))
+        value = self.store.get(key)
         if value is None:
             return None
         node = value.get("node") if isinstance(value, dict) else None
         if not isinstance(node, str) or node not in self.nodes:
-            self.stale += 1
+            self._stale.add(key)
             return None
         return node, value.get(DIRECTORY_KEY) is True
 
-    def record(self, path: str, node: str, directory: bool = False) -> None:
-        """Record the Node of a logical object (the latest record wins).
+    def record(
+        self, path: str, node: str, directory: bool = False, task: str | None = None
+    ) -> None:
+        """Note the Node that an accepted task writes to (the latest note wins).
 
         Args:
             path: Path below the logical prefix; a trailing `/` marks a
@@ -1043,17 +1137,274 @@ class LocationIndex:
             node: Node name.
             directory: Whether the object is a directory, whose entry
                 covers the paths below it.
+            task: Hash naming the task (cf. `PendingOutputs.task`), if the
+                gateway may say when it finishes.
 
         Raises:
             StoreError: The store failed (e.g., its namespace is full).
         """
         directory = directory or path.endswith("/")
-        path = path.rstrip("/")
-        entry: dict[str, Any] = {"node": node}
-        if directory:
-            entry[DIRECTORY_KEY] = True
-        self.store.set(self.key(path), entry, ttl=self.ttl)
-        self._cache[path] = (node, directory)
+        key = self.key(path.rstrip("/"))
+        entry = _entry(node, directory)
+        if task is not None:
+            entry[TASK_KEY] = task
+        self.store.set(key, entry, ttl=self.ttl)
+        self._cache[f"noted:{key}"] = (node, directory)
+
+
+def finished_key(key: str) -> str:
+    """Get the store key of the last finished write of a path.
+
+    Args:
+        key: Key of the path (cf. `LocationIndex.key()`).
+
+    Returns:
+        Key.
+    """
+    return f"finished:{key}"
+
+
+def _entry(node: str, directory: bool) -> dict[str, Any]:
+    """Build an index entry.
+
+    Args:
+        node: Node name.
+        directory: Whether the object is a directory.
+
+    Returns:
+        Entry, to which fields can be added.
+    """
+    return {"node": node, DIRECTORY_KEY: True} if directory else {"node": node}
+
+
+def _ended(end_time: Any) -> float:
+    """Get when a task ended, for comparing finished writes.
+
+    Args:
+        end_time: End as the gateway reports it; taken as UTC without time
+            zone.
+
+    Returns:
+        Seconds since the epoch; now if the end is unknown or in the future
+        (a backend's clock that is ahead must not keep later writes out).
+    """
+    now = time.time()
+    if not isinstance(end_time, datetime):
+        return now
+    if end_time.tzinfo is None:
+        end_time = end_time.replace(tzinfo=UTC)
+    return min(end_time.timestamp(), now)
+
+
+class PendingOutputs:
+    """Outputs of an accepted task, kept until the gateway says how it ended.
+
+    Kept by a hash of the task's identifier, without owner or paths: the
+    event of a finished task names both only in part. In entries of at most
+    `PENDING_CHUNK` outputs, as the store limits their size.
+
+    Attributes:
+        store: Plugin store.
+        task: Hash of the task's identifier; names the task in index
+            entries.
+        ttl: Seconds that entries are kept, if not the store's maximum.
+    """
+
+    def __init__(self, store: Store, task_id: str, ttl: float | None = None) -> None:
+        """Get the pending outputs of a task.
+
+        Args:
+            store: Plugin store.
+            task_id: Identifier of the task at the gateway.
+            ttl: Seconds that entries are kept.
+        """
+        self.store = store
+        self.task = store.key_for(PENDING_KEY, task_id)
+        self.ttl = ttl
+
+    def save(self, outputs: list[tuple[str, str, bool]]) -> int:
+        """Keep the outputs of the task, as far as the store takes them.
+
+        Args:
+            outputs: Key of the path (cf. `LocationIndex.key()`), Node name
+                and whether it is a directory, of each output.
+
+        Returns:
+            Number of outputs kept, the first ones: fewer than given if the
+            store failed (e.g., its namespace is full), or if its
+            `max_entry_size` is too small for a single output.
+        """
+        kept = number = 0
+        size = PENDING_CHUNK
+        while kept < len(outputs):
+            chunk = [list(output) for output in outputs[kept : kept + size]]
+            try:
+                self.store.set(self._key(number), chunk, ttl=self.ttl)
+            except StoreError:
+                break
+            except ValueError:  # larger than `max_entry_size`
+                if size == 1:
+                    break
+                size //= 2
+                continue
+            kept += len(chunk)
+            number += 1
+        return kept
+
+    def finish(self, complete: bool, end_time: Any) -> None:
+        """Record the outputs as written, or drop them; then forget the task.
+
+        Once the task is forgotten, nothing happens. Of finished writes of
+        one path, the one that ended last stays: gateways learn of the ends
+        later, not always in their order.
+
+        After a store error, the other outputs are still handled, and what
+        failed is tried again (cf. `RETRY_DELAYS`, `RETRY_WINDOW`). If it
+        fails for good, the same call later does the rest; but without a
+        usable end time, it takes the time of that call.
+
+        Args:
+            complete: Whether the task succeeded: only then are its outputs
+                recorded.
+            end_time: End of the task as the gateway reports it, if known.
+
+        Raises:
+            StoreError: The store failed, also when tried again.
+        """
+        ended = _ended(end_time) if complete else None
+        until = time.monotonic() + RETRY_WINDOW
+        delays = iter(RETRY_DELAYS)
+        chunks: list[list[tuple[str, str, bool]]] | None = None
+        while True:
+            try:
+                if chunks is None:
+                    chunks = self._chunks()
+                    outputs = [output for chunk in chunks for output in chunk]
+                self._finish(outputs, ended)
+                # the last one first, so that the others are found if this fails
+                for number in reversed(range(len(chunks))):
+                    self.store.delete(self._key(number))
+                return
+            except StoreError:
+                delay = next(delays, None)
+                if delay is None or time.monotonic() + delay > until:
+                    raise
+            time.sleep(delay)
+
+    def _chunks(self) -> list[list[tuple[str, str, bool]]]:
+        """Read the pending outputs.
+
+        Returns:
+            Outputs (cf. `save()`), by store entry.
+
+        Raises:
+            StoreError: The store failed.
+        """
+        chunks: list[list[tuple[str, str, bool]]] = []
+        while (chunk := self.store.get(self._key(len(chunks)))) is not None:
+            chunks.append(chunk)
+        return chunks
+
+    def _finish(
+        self, outputs: list[tuple[str, str, bool]], ended: float | None
+    ) -> None:
+        """Try once to record or drop outputs.
+
+        Args:
+            outputs: Outputs (cf. `save()`); those that are done are removed.
+            ended: End of the task (seconds since the epoch), if it
+                succeeded.
+
+        Raises:
+            StoreError: The store failed for the outputs that are left.
+        """
+        failed = []
+        error: StoreError | None = None
+        for key, node, directory in outputs:
+            try:
+                if ended is not None:
+                    self._write(key, _entry(node, directory) | {ENDED_KEY: ended})
+                self._drop_note(key)
+            except StoreError as exc:
+                failed.append((key, node, directory))
+                error = exc
+        outputs[:] = failed
+        if error is not None:
+            raise error
+
+    def _write(self, key: str, entry: dict[str, Any]) -> None:
+        """Record a finished write, unless one that ended later is known.
+
+        Args:
+            key: Key of the path.
+            entry: Entry, with the end of the task.
+
+        Raises:
+            StoreError: The store failed.
+        """
+        last = self.store.get(finished_key(key))
+        if last is not None and last[ENDED_KEY] > entry[ENDED_KEY]:
+            return
+        try:
+            self._set(finished_key(key), entry)
+        except StoreFullError:
+            # the entry noted at acceptance is larger, and makes room
+            noted = self._drop_note(key)
+            try:
+                self._set(finished_key(key), entry)
+            except StoreError:
+                # others took the room: keep the output found, if possible
+                if noted is not None:
+                    with suppress(StoreError):
+                        self._set(key, noted)
+                raise
+
+    def _set(self, key: str, entry: dict[str, Any]) -> None:
+        """Write an index entry.
+
+        Args:
+            key: Key of the entry.
+            entry: Entry.
+
+        Raises:
+            StoreError: The store failed, or the entry is larger than its
+                `max_entry_size` (which the gateway's processes may set
+                differently).
+        """
+        try:
+            self.store.set(key, entry, ttl=self.ttl)
+        except ValueError as exc:
+            raise StoreError(str(exc)) from exc
+
+    def _drop_note(self, key: str) -> dict[str, Any] | None:
+        """Delete the entry noted at acceptance, unless another task's.
+
+        Args:
+            key: Key of the path.
+
+        Returns:
+            The deleted entry, if any.
+
+        Raises:
+            StoreError: The store failed.
+        """
+        noted: dict[str, Any] | None = self.store.get(key)
+        # not the entry of a task accepted later
+        if noted is None or noted.get(TASK_KEY) != self.task:
+            return None
+        self.store.delete(key)
+        return noted
+
+    def _key(self, number: int) -> str:
+        """Get the store key of some of the outputs.
+
+        Args:
+            number: Number of the entry, from 0.
+
+        Returns:
+            Key.
+        """
+        return f"{self.task}:{number}"
 
 
 class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
@@ -1072,11 +1423,15 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
     a task (FOCA 0.25) read the inputs that the task's own outputs replace
     where the first stage did, as the index names the outputs' Nodes by then.
 
-    `response` (the accepted attempt): records those outputs in the index.
-    FOCA has no hook for the end of a task, so the index follows the order
-    in which backends accept tasks: of two tasks that write one path at
-    different Nodes, it names the Node of the one accepted last, even if the
-    other writes last.
+    `response` (the accepted attempt): notes those outputs in the index, and
+    keeps them as pending.
+
+    `on_task_finished` (a hook of the gateway, e.g., proTES, not of FOCA's
+    plugin engine): records the pending outputs of a task that completed as
+    written, and drops those of others. Of two tasks that write one path at
+    different Nodes, the index names the Node of the one that ended last.
+    Gateways that don't call the hook, or don't give tasks an identifier,
+    keep the entries noted at acceptance: there, the task accepted last wins.
 
     Attributes:
         settings: Validated admin settings.
@@ -1088,7 +1443,10 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
     data_stored = (
         "Per owner (a hash of the caller's identity) and logical output"
         " URL (hashed): the name of the Node whose storage holds the"
-        " object; for up to 'ttl'",
+        " object, and when the task that wrote it ended; for up to 'ttl'",
+        "Per accepted task (hashed identifier): its outputs at Nodes (hashed"
+        " as above, with their Nodes), until the gateway says that the task"
+        " finished; for up to 'ttl'",
         "Per owner (hashed): the number of index entries written in the"
         " current 'budget_window' (the owner's write budget)",
     )
@@ -1299,12 +1657,13 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
             ctx.state["located"] = read_at
 
     def on_response(self, response: BackendResponse, ctx: Context) -> None:
-        """Take the outputs from the owner's budget, and record them.
+        """Take the outputs from the owner's budget, and note them.
 
-        Store errors are recorded (annotation `store_error`), not raised:
-        the backend has accepted the request. Outputs beyond the budget
-        (of tasks that passed the check in `forward` together) aren't
-        recorded (annotation `budget_exceeded`).
+        They are also kept as pending, if the task has an identifier, for
+        `on_task_finished()`. Store errors are recorded (annotation
+        `store_error`), not raised: the backend has accepted the request.
+        Outputs beyond the budget (of tasks that passed the check in
+        `forward` together) aren't recorded (annotation `budget_exceeded`).
 
         Args:
             response: Response to the client (left unchanged).
@@ -1328,14 +1687,49 @@ class LocationIndexPlugin(Plugin[LocationIndexConfig, BaseModel]):
                 ctx.record("budget_exceeded", True)
                 ctx.record("outputs_unrecorded", len(written))
                 return
+            task, kept = None, 0
+            if ctx.task_id:
+                pending = PendingOutputs(index.store, ctx.task_id, self.settings.ttl)
+                # first, so that what is noted below for the task can be dropped
+                kept = pending.save(
+                    [(index.key(path), node, isdir) for node, path, isdir in written]
+                )
+                task = pending.task
+                if kept < len(written):
+                    ctx.record("store_error", True)
             for node, path, directory in written:
-                index.record(path, node, directory)
+                # those that aren't pending are noted as without the hook
+                index.record(path, node, directory, task if recorded < kept else None)
                 recorded += 1
-        except StoreError:
+        except (StoreError, ValueError):  # the latter: above `max_entry_size`
             ctx.record("store_error", True)
         ctx.record("outputs_recorded", recorded)
         if recorded < len(written):
             ctx.record("outputs_unrecorded", len(written) - recorded)
+
+    def on_task_finished(self, event: Any, store: Store | None) -> None:
+        """Record the outputs of a completed task as written; drop others.
+
+        A hook of the gateway (e.g., proTES 0.11.0 or later), called at
+        least once per task that finished at its backend, whether or not the
+        plugin ran for it; other tasks' events change nothing.
+
+        Args:
+            event: Finished task, as the gateway passes it (e.g., proTES'
+                `TaskFinished`), with `task_id`, `state` and `end_time`.
+            store: The plugin's store; `None` if the gateway passes none.
+
+        Raises:
+            StoreError: The store failed, also when tried again; if the
+                gateway repeats the event, the rest is done then.
+        """
+        task_id = getattr(event, "task_id", None)
+        if store is None or not isinstance(task_id, str) or not task_id:
+            return
+        PendingOutputs(store, task_id, self.settings.ttl).finish(
+            complete=getattr(event, "state", None) == COMPLETE,
+            end_time=getattr(event, "end_time", None),
+        )
 
     def is_directory(self, item: Mapping[str, Any]) -> bool:
         """Check whether an output is a directory.

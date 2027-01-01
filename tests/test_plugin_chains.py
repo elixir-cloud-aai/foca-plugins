@@ -556,3 +556,30 @@ def test_energy_labels_take_protes_events(plugin_id: str) -> None:
     assert note["class"] == "https://bio.tools/bwa"
     assert note["requested_energy"]["grade"] == note["co2e"]["grade"] == "A"
     assert note["requested_energy"]["peers"] == 5
+
+
+def test_placement_takes_protes_events() -> None:
+    """The data placement records outputs by events of proTES' own class."""
+    config = {
+        "shared_work_dir": True,
+        "prefix": "s3://work/",
+        "nodes": {"a": {"prefix": "s3://a/"}, "b": {"prefix": "s3://b/"}},
+    }
+    host = load({"tes.data.placement": config})
+    try:
+        task = {**CACHED, "tags": {"biotools_id": "bwa"}}
+        for name in ("a", "b"):
+            send(
+                host,
+                {**task, "inputs": [], "outputs": [{"url": f"s3://{name}/x"}]},
+                name,
+            )
+        plugin: Any = host.plugins["tes.data.placement"].instance
+        # accepted first, but the only one that finished
+        plugin.on_task_finished(
+            finished("a", "alice", task, 1.0), host.store("tes.data.placement")
+        )
+        reader = {**task, "inputs": [{"url": "s3://work/x"}], "outputs": []}
+        assert urls(send(host, reader, "c").payload) == ["s3://a/x"]
+    finally:
+        host.close()
