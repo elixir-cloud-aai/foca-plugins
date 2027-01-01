@@ -486,7 +486,7 @@ first.
 
 **Give the worker the files of all available plugins, too:** if this is the
 first plugin with the hook, the worker now loads all plugins of
-`plugins.available`, and needs what they check at startup (e.g., a database
+`plugins.available`, and needs what they check at startup (for example a database
 file). Without it, the worker logs "Plugins not told", and no output is
 recorded as written.
 
@@ -611,7 +611,7 @@ object may leave its Node).
     Clients that rewrite a path should give each run a work dir of its own
     below the logical prefix.
   - **Tasks whose end the plugin doesn't learn:** proTES gives no event for
-    tasks that it ends itself (e.g., as `SYSTEM_ERROR`, if the backend
+    tasks that it ends itself (for example as `SYSTEM_ERROR`, if the backend
     lost the task), and doesn't repeat a call that failed (the plugin tries
     again after store errors, but only within the call) or timed out. Their
     outputs stay unfinished until they expire: readers find them only if no
