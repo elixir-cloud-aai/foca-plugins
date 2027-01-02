@@ -43,4 +43,5 @@ never uses tasks of other users.
 
 - Add the plugin `tes.advice.resources`: advises the owner of a new TES task,
   in its provenance, on the CPU cores and memory to request, from the owner's
-  own earlier tasks of the same tool (#110, #173, #175, #211, #213).
+  own earlier tasks of the same tool (#110, #173, #175, #211, #213, #215,
+  #216).

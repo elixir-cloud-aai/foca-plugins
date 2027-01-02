@@ -76,7 +76,7 @@ class ResourcesConfig(BaseModel):
         min_samples: Fewest completed tasks of the same tool and user that
             advice to request less needs.
         samples: Most tasks kept per tool and user, the latest ones; up to
-            five failed ones come on top.
+            seven failed ones come on top.
         headroom: Factor on top of what earlier tasks used.
         retention: Seconds for which a finished task counts; at most the
             store's `max_ttl`.
@@ -146,7 +146,7 @@ class Resources(Plugin[ResourcesConfig, ResourcesParams]):
         "Per user and tool (one keyed hash of both): requested CPU cores and"
         " memory, run time, end and, where measured, cores used, memory peak"
         " and whether memory ran out, of the last 'samples' finished tasks"
-        " and up to five failed ones, each with the start of a keyed hash of"
+        " and up to seven failed ones, each with the start of a keyed hash of"
         " its identifier; a task counts for 'retention' after its end, and is"
         " deleted with the next one that finishes after that, or with the"
         " entry 'retention' after the end of the last one (so at the latest"
@@ -181,13 +181,17 @@ class Resources(Plugin[ResourcesConfig, ResourcesParams]):
         """
         task = ctx.original
         reason, advice = self._advise(task, ctx)
+        given = "none"
         if advice is not None:
             for name in ("cpu_cores", "cpu_basis", "ram_gb", "ram_basis"):
                 value = getattr(advice, name)
                 if value is not None:
                     ctx.record(name, value)
-                    reason = None
-        ctx.record("advice", "none" if reason else "given")
+                    given, reason = "given", None
+            if advice.withheld:
+                # also next to advice on cores
+                reason = "failed_tasks"
+        ctx.record("advice", given)
         if reason:
             ctx.record("reason", reason)
 
@@ -199,7 +203,7 @@ class Resources(Plugin[ResourcesConfig, ResourcesParams]):
             ctx: Context of the call; gets the keys in its state.
 
         Returns:
-            Why there is no advice, if so, and the advice, if samples could
+            Why there is no advice, if there is none, and the advice, if samples could
             be read.
         """
         reason, scope = self._scope(ctx.principal)

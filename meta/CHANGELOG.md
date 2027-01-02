@@ -65,7 +65,7 @@ of this train. Pins:
 - Pin `tes.advice.resources` 0.1.0 in the extras `tes`, `tes-advice` (new)
   and `experimental`: it advises the owner of a new task, in the task's
   provenance, on the CPU cores and memory to request (#110, #173, #175, #211,
-  #213).
+  #213, #215, #216).
 
 ## 0.8.0
 

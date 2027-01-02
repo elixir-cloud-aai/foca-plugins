@@ -8,15 +8,18 @@ the same user gets the advice. All users are made up.
 
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from importlib.metadata import entry_points
 import json
+import threading
+import time
 from typing import Any
 
 from foca.plugins import Context, Principal, StoreError
 from foca.plugins.base import check_plugin_class
 from foca.plugins.config import PluginsConfig
 from foca.plugins.engine import PluginHost
+from foca.plugins.errors import PipelineFailed
 from foca.plugins.store import MemoryStoreBackend, StoreEntry
 from foca.plugins.testing import (
     PluginHarness,
@@ -112,6 +115,7 @@ class SharedBackend(MemoryStoreBackend):
 
     Attributes:
         broken: Names of the methods that fail.
+        stalled: Methods that hang, each until its event is set.
     """
 
     shared = True
@@ -120,9 +124,10 @@ class SharedBackend(MemoryStoreBackend):
         """Create an empty store that works."""
         super().__init__()
         self.broken: set[str] = set()
+        self.stalled: dict[str, threading.Event] = {}
 
     def _check(self, method: str) -> None:
-        """Fail if the method is broken.
+        """Hang if the method is stalled, and fail if it is broken.
 
         Args:
             method: Name of the method.
@@ -130,6 +135,8 @@ class SharedBackend(MemoryStoreBackend):
         Raises:
             StoreError: It is.
         """
+        if method in self.stalled:
+            self.stalled[method].wait(30)
         if method in self.broken:
             raise StoreError("database down")
 
@@ -194,6 +201,7 @@ class Gateway:
         config: Mapping[str, Any] | None = None,
         store: Mapping[str, Any] | None = None,
         backend: MemoryStoreBackend | None = None,
+        step: Mapping[str, Any] | None = None,
     ) -> None:
         """Start the gateway, with the plugin from its entry point.
 
@@ -201,6 +209,7 @@ class Gateway:
             config: Admin settings of the plugin.
             store: Settings of the store (default: with a key secret).
             backend: Database.
+            step: Settings of the pipeline step that differ.
         """
         secret = {"key_secret": "made up"}
         self.backend = backend or SharedBackend()
@@ -208,7 +217,9 @@ class Gateway:
             PluginsConfig.model_validate(
                 {
                     "available": {PLUGIN_ID: {"config": dict(config or {})}},
-                    "pipeline": [{"id": "advice", "plugin": PLUGIN_ID}],
+                    "pipeline": [
+                        {"id": "advice", "plugin": PLUGIN_ID} | dict(step or {})
+                    ],
                     "defaults": {"store": secret if store is None else dict(store)},
                 }
             ),
@@ -463,7 +474,126 @@ def test_advice_is_not_repeated_after_a_failure(gateway: Gateway) -> None:
         "cpu_cores": 2,
         "cpu_basis": "usage",
         "advice": "given",
+        # of memory, there is none
+        "reason": "failed_tasks",
     }
+
+
+@pytest.mark.parametrize("ram_gb", [16.0, None])
+@pytest.mark.parametrize("newest", [True, False])
+def test_failed_task_shows_what_the_tool_may_need(
+    gateway: Gateway, ram_gb: float | None, newest: bool
+) -> None:
+    """A large task that failed for another reason than memory isn't forgotten.
+
+    Args:
+        gateway: Gateway.
+        ram_gb: Memory that it requested: no less than the others.
+        newest: Whether it is the last one.
+    """
+    usage = {
+        "executor": 1,
+        "checked": True,
+        "wall_seconds": 100.0,
+        "cpu_seconds": 400.0,
+        "memory_peak_bytes": 8_000_000_000,
+    }
+    if newest:
+        gateway.run(count=20)
+    gateway.finish(
+        gateway.create(),
+        state="EXECUTOR_ERROR",
+        measured={"source": "task", "complete": True, "executors": [usage]},
+        resources={"cpu_cores": 8, "ram_gb": ram_gb},
+    )
+    advice = gateway.run(count=0 if newest else 25)
+    assert advice == ADVICE | {"cpu_cores": 5, "ram_gb": 10.0}
+
+
+@pytest.mark.parametrize("completed_first", [True, False])
+def test_memory_with_which_a_task_failed_is_remembered(completed_first: bool) -> None:
+    """Nor is it advised once what hid or replaced the failure is forgotten.
+
+    Args:
+        completed_first: Whether the tool completed with as much before, in a
+            task that is no longer among the last ones; otherwise, tasks with
+            more memory failed before, longer than `retention` ago by now.
+    """
+    gateway = Gateway({"samples": 5, "retention": 3600})
+    now = datetime.now(UTC)
+
+    def finish(ram_gb: float, ago: float, cores: float = 1, **fields: Any) -> None:
+        usage = {"executor": 1, "checked": True, "wall_seconds": 100.0}
+        usage |= {"cpu_seconds": 100 * cores, "memory_peak_bytes": 2_000_000_000}
+        gateway.finish(
+            gateway.create(),
+            end_time=now - timedelta(seconds=ago),
+            resources={"cpu_cores": 8, "ram_gb": ram_gb},
+            measured={"source": "task", "complete": True, "executors": [usage]},
+            **fields,
+        )
+
+    if completed_first:
+        finish(2, 3000)
+    else:
+        for ram_gb in (4, 5, 6, 7, 8):
+            # still known when the next task fails, but not in the end
+            finish(ram_gb, 3599.5, state="EXECUTOR_ERROR")
+    # the failed task that used the most cores
+    finish(3, 2000, cores=2, state="EXECUTOR_ERROR")
+    time.sleep(0 if completed_first else 0.6)
+    for i in range(5):
+        finish(16, 1000 - i)
+    gateway.create()
+    # 2.5 GB would be less than what wasn't enough
+    assert gateway.annotations["request"] == {
+        "cpu_cores": 3,
+        "cpu_basis": "usage",
+        "advice": "given",
+        "reason": "failed_tasks",
+    }
+    gateway.host.close()
+
+
+def test_advice_withheld_after_failures_has_a_reason(gateway: Gateway) -> None:
+    """The owner learns that tasks failed, rather than that the request fits.
+
+    Args:
+        gateway: Gateway.
+    """
+    advice = gateway.run(count=1, state="EXECUTOR_ERROR", measured=None)
+    assert advice == none("failed_tasks")
+    # a request above what wasn't enough is fine, as far as is known
+    gateway.create(task=make_task(ram_gb=17))
+    assert gateway.annotations["request"] == none("few_samples")
+
+
+def test_measured_tasks_that_are_sent_again_stay_apart(gateway: Gateway) -> None:
+    """Tasks as the gateway serves them count for their own scripts.
+
+    Args:
+        gateway: Gateway.
+    """
+
+    def wrap(script: str) -> dict[str, Any]:
+        task = make_task("python", script)
+        own = task["executors"][0]
+        run = "/vol/usage/bin/tes-usage run --executor 1 --out /vol/usage/1.json --"
+        own["command"] = [*run.split(), *own["command"]]
+        install = "tes-usage install --dest /vol/usage/bin --wrapped 1"
+        setup = {"image": "collector", "command": install.split()}
+        return task | {"executors": [setup, own], "volumes": ["/vol/usage"]}
+
+    for _ in range(5):
+        gateway.finish(gateway.create(task=wrap("small.py")))
+    for task, expected in [
+        (wrap("big.py"), none("few_samples")),
+        (wrap("small.py"), ADVICE),
+        # with or without the collector, it is the same tool
+        (make_task("python", "small.py"), ADVICE),
+    ]:
+        gateway.create(task=task)
+        assert gateway.annotations["request"] == expected
 
 
 def test_users_never_get_advice_from_others(gateway: Gateway) -> None:
@@ -651,6 +781,44 @@ def test_store_errors_never_fail_a_request() -> None:
         "response": {"learning": "store_error"},
     }
     gateway.host.close()
+
+
+@pytest.mark.parametrize("method", ["get", "set"])
+def test_stalled_store_fails_no_request_if_the_step_is_skipped(method: str) -> None:
+    """A store that hangs costs the step's timeout, and the task is created.
+
+    With FOCA's default (`on_failure: fail`), the request fails instead, so
+    the README asks for `skip`.
+
+    Args:
+        method: Method of the store that hangs.
+    """
+    release = threading.Event()
+    backend = SharedBackend()
+    task = make_task()
+    for on_failure in ("skip", "fail"):
+        gateway = Gateway(
+            backend=backend, step={"on_failure": on_failure, "timeout": 0.2}
+        )
+        backend.stalled = {method: release}
+        run = gateway.host.start(make_inbound(task), ALICE, request_id="r")
+        run.task_id = "task"
+        start = time.monotonic()
+        try:
+            if on_failure == "fail" and method == "get":
+                with pytest.raises(PipelineFailed):
+                    run.request()
+            else:
+                assert run.request().payload == task
+                for attempt in run.attempts([make_backend("a")]):
+                    attempt.succeeded(make_response(), remote_id="remote")
+        finally:
+            release.set()
+        assert time.monotonic() - start < 5
+        assert "timeout" in {execution.outcome for execution in run.executions}
+        release.clear()
+        backend.stalled = {}
+        gateway.host.close()
 
 
 def test_entries_too_large_for_the_store_never_fail_a_request() -> None:

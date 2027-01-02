@@ -63,6 +63,10 @@ longer than 4096 characters are refused, and matching takes linear time, as
 clients choose the command. No other
 arguments go into the key, and the key is only ever stored as a keyed hash.
 
+Programs that start another one (`env`, `timeout`, `conda` and so on, a list in
+the code) give no tool key either: the plugin doesn't parse their arguments, and
+the program alone would mix all tools that it starts.
+
 Tasks with inline code (`sh -c "..."`, `python -c "..."`) have no tool key, and
 get no advice: the code differs with each file name, so its hash would hardly
 ever match, but use up the owner's tool keys; and the interpreter alone would
@@ -95,7 +99,13 @@ first executor) without exposing commands.
 
 As the plugin reads the task as sent, plugins that add executors (for example,
 `tes.metrics.usage`, whose collector becomes `command[0]`) don't change the
-key, wherever they are in the pipeline. Client tags such as `biotools_id` are
+key, wherever they are in the pipeline. An owner can send a task that the
+collector wraps already, though: the gateway serves it that way, or it came
+through another gateway. If such a task has exactly the form that
+`tes.metrics.usage` writes, the key comes from the commands after the
+collector's, without the executors that it added; anything else with a command of the
+collector has no key, as clients choose the commands, and a guess could mix
+tools. Client tags such as `biotools_id` are
 optional and set by clients; they don't go into the key.
 
 ### Measured usage
@@ -168,7 +178,7 @@ The plugin store (FOCA's, kept in proTES' database) has `get`, `set`,
 keys. So:
 
 - **Samples:** one entry per scope and tool key holds up to `samples` samples
-  (20 by default, at most 35, so that the entry fits FOCA's default
+  (20 by default, at most 33, so that the entry fits FOCA's default
   `max_entry_size` of 4 KiB), each with the start of a keyed hash of its task
   and the task's end: those of the tasks that ended last, whatever the order in
   which events arrive. Creating a task costs one `get`, one `increment` and one
@@ -193,8 +203,10 @@ keys. So:
   (`plugins.defaults.timeout`, 10 seconds by default), so a stalled database
   delays a request at most that long per phase.
 - **Concurrency:** of two events of the same entry at the same moment, one
-  sample may be lost, and a new tool key may count twice. That affects only advice, never access; the README
-  states it.
+  sample may be lost, and a new tool key may count twice. If the lost sample had
+  the largest need, advice may be too low until another such task finishes. That
+  is accepted, as the store can't prevent it, and advice is never applied by
+  itself; the README states it.
 - **Limits per owner,** so that one owner can't fill the plugin's
   namespace (FOCA's `max_namespace_size`, 16 MiB by default) for everyone:
   at most `max_new_keys` tool keys per `retention` window (default 50),
@@ -293,27 +305,40 @@ others constants of the code):
   to request less, of those that had at least as many cores as the new task
   requests: a task can't use more cores than it gets, and may need less memory
   with fewer.
-- **CPU:** advised cores = the 95th percentile of the cores used, times
+- **The largest known need counts,** not a percentile: one key can cover steps
+  of different size (for example, subcommands), and a rare large one would fail
+  with what suits the others. So one unusual task keeps the advice high until it
+  ages out, which wastes resources but no run. Tasks with fewer cores than
+  requested, and failed ones, count for the largest need, too, but not towards
+  `min_samples`. Of the failed tasks, the one with the largest memory peak and
+  the one with the most cores used are kept on top of the samples: they may have
+  failed for any reason, for example a full disk. Needs of other tasks that
+  are no longer among the samples are forgotten; the README says so.
+- **CPU:** advised cores = the most cores used, times
   `headroom` (default 1.25), rounded up, at least 1. Advised only if it is
   at least one core below the request.
-- **Memory:** advised memory = the 95th percentile of
-  the memory peak, times `headroom`, rounded up to 0.5 GB. Advised only if
+- **Memory:** advised memory = the largest
+  memory peak, times `headroom`, rounded up to 0.5 GB. Advised only if
   the request is at least 1.5 times as much and at least 1 GB more. The
   cgroup's peak includes the page cache, so it overstates the need: the
   advice errs on the safe side.
 - **Memory ran out** (OOM kills) in a recent sample: the advice is to
-  request more: twice what that task had, or the peak times `headroom` if
-  larger; one sample is enough. It is not given if the new request is above
+  request more: twice what that task had, or the largest peak of it and of all completed tasks
+  times `headroom` if larger; one sample is enough. It is not given if the new request is above
   what that task had already, or it would grow with each request. Tasks with
   more memory than requested, and than `min_samples` tasks completed with, are
   left out: one unusually large task, or another step that counts
   as the same tool, mustn't drive up small requests that work. Advice to
   request less memory is withheld while such a sample is among the recent ones.
+  If advice is withheld because of failed tasks, the reason says so
+  (`failed_tasks`), also next to advice on cores: otherwise the owner would
+  take it that the request fits.
 - **Allocation only:** if the owner ran the tool with different core
   counts (each at least `min_samples` times) and the median run time with
   more cores is less than 20% shorter, the advice is the smaller count.
   This needs no measured usage, but only applies where requests varied; it is
-  used only where there are too few samples with measured usage.
+  used only where there are too few samples with measured usage, and never
+  names fewer cores than a known task used.
 
 The plugin doesn't annotate how much a changed request would save: with the
 difference in cores, that would give the run times of earlier tasks, and the
