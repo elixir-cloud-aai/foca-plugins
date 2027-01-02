@@ -266,6 +266,14 @@ def test_no_memory_with_which_a_task_failed() -> None:
         assert get_advice(samples + failed).ram_gb == expected
 
 
+def test_more_memory_is_not_an_amount_that_failed() -> None:
+    """Advice to request more isn't given if a task failed with that much."""
+    samples = make_samples(1, completed=False, out_of_memory=True, ram_gb=1.0)
+    for ram_gb, expected in [(1.5, 2.0), (2.0, None), (16.0, None)]:
+        failed = make_samples(1, completed=False, ram_gb=ram_gb)
+        assert get_advice(samples + failed, ram_gb=1).ram_gb == expected
+
+
 def test_failed_tasks_do_not_count_as_samples() -> None:
     """Usage and run times of failed tasks don't lead to lower requests."""
     failed = make_samples(

@@ -158,7 +158,9 @@ plugin never advises as little as it had. Otherwise an owner who follows too
 low an advice, and whose task fails, would get the same advice again. Of such
 tasks, the last one of each of the five largest amounts of memory is kept, on
 top of the other samples: which of them matter changes when a task completes
-with less memory. `CANCELED`, `PREEMPTED` and
+with less memory. A task whose memory ran out joins them once it is no longer among
+the last samples. No advice names an amount at or below the largest of them that
+no completed task got by with. `CANCELED`, `PREEMPTED` and
 `SYSTEM_ERROR` tasks are left out: they say nothing about what the tool needs.
 
 The plugin store (FOCA's, kept in proTES' database) has `get`, `set`,

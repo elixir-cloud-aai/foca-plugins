@@ -253,10 +253,10 @@ def advise(
         ram, ram_basis = _ram_after_failure(failed, ram_gb, headroom), "out_of_memory"
     elif ram_gb is not None:
         ram = _ram_by_usage(comparable, ram_gb, min_samples, headroom)
-        # a task with as little memory failed, maybe for lack of it
-        suspects = [s.ram_gb for s in samples if s.unexplained and s.ram_gb]
-        if ram is not None and ram <= max(suspects, default=0):
-            ram = None
+    # a task with as little memory failed, maybe for lack of it
+    suspects = [s.ram_gb for s in samples if s.unexplained and s.ram_gb]
+    if ram is not None and ram <= max(suspects, default=0):
+        ram = None
     return Advice(
         cpu_cores=cores,
         cpu_basis=None if cores is None else cpu_basis,

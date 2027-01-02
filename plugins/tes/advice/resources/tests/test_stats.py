@@ -453,6 +453,20 @@ def test_failed_tasks_count_if_they_may_have_lacked_memory() -> None:
     assert names(store) == ["1 GB", "good", "2 GB", "killed", "small"]
 
 
+def test_old_task_that_ran_out_of_memory_stays_a_suspect() -> None:
+    """Newer tasks don't make one whose memory ran out be forgotten."""
+    store = make_store()
+    assert fail(store, "killed", 4, out_of_memory=True)
+    assert fail(store, "killed, unknown request", None, out_of_memory=True)
+    for index in range(9):
+        assert fail(store, f"good {index}", 32, completed=True)
+    samples = read_samples(store, "k", DAY, NOW)
+    assert samples is not None
+    assert [s.task for s in samples if not s.completed] == ["killed"]
+    # it no longer stands for the last tasks, which would give other advice
+    assert samples[0].unexplained
+
+
 def test_failed_tasks_do_not_push_out_others() -> None:
     """Failed tasks have room of their own, for a few amounts of memory."""
     store = make_store()

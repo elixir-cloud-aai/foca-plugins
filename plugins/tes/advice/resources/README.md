@@ -89,15 +89,15 @@ From the last `samples` finished tasks of the user and tool:
 | Fewer cores (`cpu_basis: usage`) | the cores that 95% of the tasks didn't exceed, times `headroom`, rounded up, are at least one core less than requested | measured usage of `min_samples` tasks that had at least as many cores as this one requests |
 | Fewer cores (`cpu_basis: run_times`) | with fewer cores, the median run time was so close that the requested ones save less than 20% of it; only without enough measured usage | `min_samples` tasks each with both numbers of cores |
 | Less memory (`ram_basis: usage`) | the request is at least 1.5 times, and at least 1 GB more than, the memory peak that 95% of the tasks didn't exceed, times `headroom`, rounded up to 0.5 GB | as for cores |
-| More memory (`ram_basis: out_of_memory`) | memory ran out in one of the tasks, and the request isn't above what that task had: twice that, or the peak times `headroom` if that is more. Once `min_samples` tasks completed without running out of memory, tasks that had more memory than these, and than requested, don't count here | measured OOM kills, in one task |
+| More memory (`ram_basis: out_of_memory`) | memory ran out in one of the tasks, and the request isn't above what that task had: twice that, or the peak times `headroom` if that is more. Once `min_samples` tasks completed without running out of memory, tasks that had more memory than these, and than requested, don't count here. Not given if a task also failed with as much | measured OOM kills, in one task |
 
 With fewer than about 20 tasks, "95% of the tasks" means all of them.
 
 Only tasks that completed count towards lower requests. Tasks that failed
 (`EXECUTOR_ERROR`) count as far as they may have lacked memory: less memory is
 never advised while a task whose memory ran out is among the last ones, nor as
-little as a task had that failed for an unknown reason, if the tool never
-completed with that little (of such tasks, the last one of each of the five
+little as a task had that failed for an unknown reason, or earlier for lack of memory,
+if the tool never completed with that little (of such tasks, the last one of each of the five
 largest amounts of memory is kept, on top of `samples`). Canceled and preempted tasks, and those with
 `SYSTEM_ERROR`, don't count.
 

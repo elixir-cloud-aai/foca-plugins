@@ -59,7 +59,9 @@ _OPTIONS = {
         r"-[bBdEiIOPqRsSuvx]*m?|-[WX].+",
     ),
     "perl": _Options(
-        r"-(?![IMm])[A-Za-z0-9]*[eE].*|-", r"-I", r"-[A-Za-z0-9]+|-[FIMimx].+"
+        r"-(?![IMm])[A-Za-z0-9]*[eE].*|-",
+        r"-(?![FIMimx])[A-Za-z0-9]*I|-I",
+        r"-[A-Za-z0-9]+|-[FIMimx].+",
     ),
     "Rscript": _Options(r"-e|-", r"(?!)", r"--[A-Za-z-]+(=.*)?"),
     "node": _Options(
@@ -136,10 +138,11 @@ def _script(interpreter: str, arguments: Sequence[str]) -> str | None:
         elif argument == "--":
             script = "".join(arguments[position + 1 : position + 2])
             return (_name(script) or None) if len(script) <= MAX_LENGTH else None
+        elif re.fullmatch(options.code, argument, re.DOTALL):
+            # first, as shells take `-ceo pipefail <code>`, too
+            return None
         elif re.fullmatch(options.value, argument):
             skip = True
-        elif re.fullmatch(options.code, argument, re.DOTALL):
-            return None
         elif not re.fullmatch(options.flag, argument, re.DOTALL):
             return None if argument.startswith("-") else _name(argument) or None
     return None

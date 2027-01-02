@@ -12,7 +12,7 @@ which makes the advice a little less informed, never wrong.
 """
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 import math
 from typing import Any
@@ -339,7 +339,8 @@ def _trim(samples: Sequence[Sample], limit: int) -> list[Sample]:
     those that had less memory than all completed ones are suspects; where
     the tool completed with the same or less, the reason was another one.
     Suspects of several amounts of memory are kept, as a later task may
-    complete with less than some of them had.
+    complete with less than some of them had. Tasks whose memory ran out become
+    suspects once they are no longer among the last ones.
 
     Args:
         samples: Samples of a tool, by the end of their tasks.
@@ -349,8 +350,13 @@ def _trim(samples: Sequence[Sample], limit: int) -> list[Sample]:
         Of the samples that aren't `unexplained`, the last ones; and the last
         suspect of each of the largest `MAX_SUSPECTS` amounts of memory.
     """
-    kept = [s for s in samples if not s.unexplained][-limit:]
-    enough = [s.ram_gb for s in kept if s.completed and s.ram_gb is not None]
+    last = {s.task for s in [s for s in samples if not s.unexplained][-limit:]}
+    samples = [
+        s if s.task in last else replace(s, out_of_memory=False)
+        for s in samples
+        if s.task in last or not s.completed
+    ]
+    enough = [s.ram_gb for s in samples if s.completed and s.ram_gb is not None]
     suspects = {
         s.ram_gb: s
         for s in samples
@@ -358,8 +364,8 @@ def _trim(samples: Sequence[Sample], limit: int) -> list[Sample]:
         and s.ram_gb is not None
         and s.ram_gb < min(enough, default=math.inf)
     }
-    kept += [suspects[ram_gb] for ram_gb in sorted(suspects)[-MAX_SUSPECTS:]]
-    return [s for s in samples if s in kept]
+    kept = {suspects[ram_gb].task for ram_gb in sorted(suspects)[-MAX_SUSPECTS:]}
+    return [s for s in samples if s.task in last | kept]
 
 
 def add_sample(
@@ -408,7 +414,7 @@ def add_sample(
     if any(s.task == sample.task for s in samples):
         return True
     samples = _trim(sorted([*samples, sample], key=lambda s: s.end), limit)
-    if sample not in samples:
+    if all(s.task != sample.task for s in samples):
         return False
     if since is None or now.timestamp() - since >= window:
         if store.increment(budget, ttl=retention, limit=max_keys) is None:
