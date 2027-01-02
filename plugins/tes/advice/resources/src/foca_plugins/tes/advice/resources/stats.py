@@ -14,6 +14,7 @@ which makes the advice a little less informed, never wrong.
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+import math
 from typing import Any
 
 from foca.plugins import Store
@@ -39,9 +40,13 @@ MAX_RUN_SECONDS = 1e9
 MAX_NUMBER = 2.0**53
 """Largest number of any value of an event that is taken for real."""
 
-MAX_SAMPLES = 40
-"""Most samples that an entry has room for, at FOCA's default
-`max_entry_size` (4096 bytes)."""
+MAX_SAMPLES = 35
+"""Most samples that an entry has room for, next to `MAX_SUSPECTS` more, at
+FOCA's default `max_entry_size` (4096 bytes)."""
+
+MAX_SUSPECTS = 5
+"""Most failed tasks that are kept as they may have lacked memory, one per
+amount of memory; they take no room of other samples."""
 
 TASK_TAG_LENGTH = 16
 """Characters of the hash by which an entry recognises a task."""
@@ -70,7 +75,7 @@ class Sample:
     """
 
     task: str
-    end: int
+    end: float
     completed: bool = True
     run_seconds: float | None = None
     cpu_cores: float | None = None
@@ -117,8 +122,8 @@ class Sample:
             The sample; `None` if the value isn't one.
         """
         match value:
-            case [str(task), int(end), int(completed), *numbers, int(oom)] if (
-                len(numbers) == 5
+            case [str(task), ended, int(completed), *numbers, int(oom)] if (
+                len(numbers) == 5 and (end := number(ended)) is not None
             ):
                 run, cores, ram, used, peak = map(number, numbers)
                 return cls(
@@ -257,7 +262,7 @@ def make_sample(event: Any, task: str, now: datetime) -> Sample | None:
         end = now
     return Sample(
         task=task,
-        end=int(end.timestamp()),
+        end=round(end.timestamp(), 3),
         completed=state == COMPLETED,
         run_seconds=number(getattr(event, "run_seconds", None), MAX_RUN_SECONDS),
         cpu_cores=cpu_cores,
@@ -294,12 +299,17 @@ def _read(
     samples = map(Sample.load, values if isinstance(values, list) else [])
     oldest = now.timestamp() - min(retention, store.max_ttl)
     return number(entry.get("since"), now.timestamp()), [
-        s for s in samples if s is not None and s.end >= oldest
+        s for s in samples if s is not None and s.end > oldest
     ]
 
 
 def read_samples(
-    store: Store, key: str, retention: float, now: datetime
+    store: Store,
+    key: str,
+    retention: float,
+    now: datetime,
+    *,
+    limit: int = MAX_SAMPLES,
 ) -> list[Sample] | None:
     """Read the samples of a tool.
 
@@ -308,6 +318,8 @@ def read_samples(
         key: Key of the entry.
         retention: Seconds for which samples count, from the task's end.
         now: Current time.
+        limit: Most samples, without suspects (cf. `_trim()`); may be less
+            than when they were stored.
 
     Returns:
         Samples that still count; `None` if the store has no entry.
@@ -315,35 +327,39 @@ def read_samples(
     Raises:
         foca.plugins.StoreError: The store failed.
     """
-    return _read(store, key, retention, now)[1]
+    samples = _read(store, key, retention, now)[1]
+    return None if samples is None else _trim(samples, limit)
 
 
-def _relevant(samples: Sequence[Sample]) -> list[Sample]:
-    """Drop the failed tasks that say nothing about the memory of a tool.
+def _trim(samples: Sequence[Sample], limit: int) -> list[Sample]:
+    """Get the samples of a tool that are worth keeping.
 
     Where a lack of memory also ends what measures it (e.g., under
     Kubernetes' defaults), such a task looks like any other that failed. So
     those that had less memory than all completed ones are suspects; where
     the tool completed with the same or less, the reason was another one.
+    Suspects of several amounts of memory are kept, as a later task may
+    complete with less than some of them had.
 
     Args:
-        samples: Samples of a tool.
+        samples: Samples of a tool, by the end of their tasks.
+        limit: Most samples, without suspects.
 
     Returns:
-        The samples, in order. Of those that are `unexplained`, only the
-        suspect with the most memory; all with known memory while no task
-        completed, as it isn't known yet which are suspects.
+        Of the samples that aren't `unexplained`, the last ones; and the last
+        suspect of each of the largest `MAX_SUSPECTS` amounts of memory.
     """
-    enough = [s.ram_gb for s in samples if s.completed and s.ram_gb is not None]
-    if not enough:
-        return [s for s in samples if not s.unexplained or s.ram_gb is not None]
+    kept = [s for s in samples if not s.unexplained][-limit:]
+    enough = [s.ram_gb for s in kept if s.completed and s.ram_gb is not None]
     suspects = {
         s.ram_gb: s
         for s in samples
-        if s.unexplained and s.ram_gb is not None and s.ram_gb < min(enough)
+        if s.unexplained
+        and s.ram_gb is not None
+        and s.ram_gb < min(enough, default=math.inf)
     }
-    kept = suspects[max(suspects)] if suspects else None
-    return [s for s in samples if not s.unexplained or s is kept]
+    kept += [suspects[ram_gb] for ram_gb in sorted(suspects)[-MAX_SUSPECTS:]]
+    return [s for s in samples if s in kept]
 
 
 def add_sample(
@@ -368,31 +384,37 @@ def add_sample(
             `retention`. An entry counts when it is added, and again with the
             first sample after each `retention`: each sample extends it, so
             entries in use would else add up without limit.
-        limit: Most samples that are kept: those of the tasks that ended
-            last, in whatever order their events come.
+        limit: Most samples that are kept, next to the suspects (cf.
+            `_trim()`): those of the tasks that ended last, in whatever order
+            their events come.
         retention: Seconds for which samples are kept, from the task's end.
         now: Current time.
 
     Returns:
         Whether the sample is, or was already, taken into account; `False`
-        if it says nothing (cf. `_relevant()`), if its task ended before all
-        that are kept, or if the owner may have no more entries.
+        if it says nothing (cf. `_trim()`), if its task ended before all
+        that are kept, or longer than `retention` ago, or if the owner may
+        have no more entries.
 
     Raises:
         foca.plugins.StoreError: The store failed.
         ValueError: The entry is larger than the store allows.
     """
+    window = min(retention, store.max_ttl)
+    if sample.end <= now.timestamp() - window:
+        return False
     since, known = _read(store, key, retention, now)
     samples = known or []
     if any(s.task == sample.task for s in samples):
         return True
-    samples = _relevant(sorted([*samples, sample], key=lambda s: s.end)[-limit:])
+    samples = _trim(sorted([*samples, sample], key=lambda s: s.end), limit)
     if sample not in samples:
         return False
-    if since is None or now.timestamp() - since >= min(retention, store.max_ttl):
+    if since is None or now.timestamp() - since >= window:
         if store.increment(budget, ttl=retention, limit=max_keys) is None:
             return False
         since = int(now.timestamp())
     entry = {"since": since, "samples": [s.dump() for s in samples]}
-    store.set(key, entry, ttl=retention)
+    # gone once the newest sample no longer counts
+    store.set(key, entry, ttl=samples[-1].end + window - now.timestamp())
     return True

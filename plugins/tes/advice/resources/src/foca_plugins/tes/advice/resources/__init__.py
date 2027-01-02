@@ -75,7 +75,8 @@ class ResourcesConfig(BaseModel):
     Attributes:
         min_samples: Fewest completed tasks of the same tool and user that
             advice to request less needs.
-        samples: Most tasks kept per tool and user, the latest ones.
+        samples: Most tasks kept per tool and user, the latest ones; up to
+            five failed ones come on top.
         headroom: Factor on top of what earlier tasks used.
         retention: Seconds for which a finished task counts; at most the
             store's `max_ttl`.
@@ -144,9 +145,12 @@ class Resources(Plugin[ResourcesConfig, ResourcesParams]):
     data_stored = (
         "Per user and tool (one keyed hash of both): requested CPU cores and"
         " memory, run time, end and, where measured, cores used, memory peak"
-        " and whether memory ran out, of the last 'samples' finished tasks,"
-        " each with the start of a keyed hash of its identifier; for up to"
-        " 'retention' after the last one",
+        " and whether memory ran out, of the last 'samples' finished tasks"
+        " and up to five failed ones, each with the start of a keyed hash of"
+        " its identifier; a task counts for 'retention' after its end, and is"
+        " deleted with the next one that finishes after that, or with the"
+        " entry 'retention' after the end of the last one (so at the latest"
+        " twice 'retention' after its own end)",
         "Per task that hasn't finished, by a keyed hash of its identifier:"
         " the keyed hashes of its user and tool, and of its owner, for up to"
         " 'pending_ttl'",
@@ -213,7 +217,13 @@ class Resources(Plugin[ResourcesConfig, ResourcesParams]):
             return "store_not_keyed", None
         try:
             samples = (
-                read_samples(store, key, self.settings.retention, datetime.now(UTC))
+                read_samples(
+                    store,
+                    key,
+                    self.settings.retention,
+                    datetime.now(UTC),
+                    limit=self.settings.samples,
+                )
                 or []
             )
         except StoreError as exc:

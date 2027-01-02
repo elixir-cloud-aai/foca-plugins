@@ -54,6 +54,8 @@ tasks with other inputs are tasks of the same tool.
   workflow that an engine starts with a script of a fixed name, if they use the
   same image. As the advice covers the largest needs, it is then too high for
   the smaller ones.
+- Tasks with an option before the script that the plugin doesn't know get no
+  advice (`no_tool`), as the next argument may be the option's value.
 - Tasks with an image, program, option or script name of more than 4096
   characters get no advice (`no_tool`).
 - A tag such as `latest` can move to an image with other needs; earlier tasks
@@ -95,7 +97,8 @@ Only tasks that completed count towards lower requests. Tasks that failed
 (`EXECUTOR_ERROR`) count as far as they may have lacked memory: less memory is
 never advised while a task whose memory ran out is among the last ones, nor as
 little as a task had that failed for an unknown reason, if the tool never
-completed with that little. Canceled and preempted tasks, and those with
+completed with that little (of such tasks, the last one of each of the five
+largest amounts of memory is kept, on top of `samples`). Canceled and preempted tasks, and those with
 `SYSTEM_ERROR`, don't count.
 
 **What works with which data:**
@@ -182,7 +185,10 @@ cleaned up with the user's tasks.
   task's has no (checked) values, the largest may be missing, so the task's
   usage doesn't count.
 - **The same moment:** if two tasks of one user and tool finish at the same
-  moment, one of them may not count, as the store has no transactions.
+  moment, one of them may not count, and a new tool may count twice towards
+  `max_new_keys`, as the store has no transactions.
+- **Failures of the store:** a tool or task whose entry couldn't be written
+  still counts towards the owner's limit until the window ends.
 
 ## Data stored
 
@@ -195,7 +201,7 @@ without the secret, too.
 
 | Entry | Key | Kept |
 | --- | --- | --- |
-| Per user and tool: of the last `samples` tasks, requested CPU cores and memory, run time, end, whether they completed and, where measured, cores used, memory peak and whether memory ran out, each with 16 characters of the keyed hash of the task's identifier | keyed hash of user and tool | `retention` after the last task; each task counts for `retention` after its end |
+| Per user and tool: of the last `samples` tasks, and of up to five failed ones, requested CPU cores and memory, run time, end, whether they completed and, where measured, cores used, memory peak and whether memory ran out, each with 16 characters of the keyed hash of the task's identifier | keyed hash of user and tool | `retention` after the end of the last task. Each task counts for `retention` after its end, and is deleted with the next one of the tool that finishes after that, or with the entry: at the latest twice `retention` after its end |
 | Per task that hasn't finished: the keys of its user and tool, and of its owner | keyed hash of the task's identifier | until it finishes, at most `pending_ttl` |
 | Per owner: the number of tools counted, and of tasks noted | keyed hash of the owner | `retention`, `pending_ttl` |
 
@@ -217,9 +223,9 @@ tools, and twice as many tasks.
 - `max_pending` tasks within `pending_ttl`, also those that have finished:
   further ones give no samples (`too_many_tasks`).
 
-At the defaults, the entries of a tool take up to about 2 KB, and a waiting
-task about 0.3 KB, so an owner takes up to about 0.9 MB at a time, and the
-default store has room for more than 15 such owners. A service client is **one**
+At the defaults, the entries of a tool take up to about 2.5 KB, and a waiting
+task about 0.3 KB, so an owner takes up to about 1 MB at a time, and the
+default store has room for about 15 such owners. A service client is **one**
 owner, whatever users it names: if yours serves many users, raise both limits,
 and the store's size with them.
 
@@ -234,7 +240,7 @@ plugins:
         min_samples: 5
   pipeline:
     - id: advice
-      on_failure: skip  # a hanging database must not keep tasks from running
+      on_failure: skip  # a store that times out must not keep tasks from running
       alternatives:
         - plugin: tes.advice.resources
     - id: route
@@ -249,7 +255,7 @@ plugins:
 | Setting | Type | Default | Description |
 | --- | --- | --- | --- |
 | `min_samples` | integer | `5` | Fewest completed tasks of the same tool and user that advice to request less needs (at least 1, at most `samples`). Advice from run times needs as many for each of two numbers of cores, so it needs `samples` to be at least twice this |
-| `samples` | integer | `20` | Most tasks kept per user and tool, those that ended last (1 to 40, so that an entry fits FOCA's default `max_entry_size` of 4 KiB) |
+| `samples` | integer | `20` | Most tasks kept per user and tool, those that ended last (1 to 35, so that an entry fits FOCA's default `max_entry_size` of 4 KiB); a lower value applies to new advice at once |
 | `headroom` | number | `1.25` | Factor on top of what earlier tasks used (1 to 10) |
 | `retention` | number | `2592000` (30 days) | Seconds for which a finished task counts (at least 60) |
 | `pending_ttl` | number | `604800` (7 days) | Seconds for which the plugin waits for a task to finish (at least 60); above the longest time that tasks wait and run |

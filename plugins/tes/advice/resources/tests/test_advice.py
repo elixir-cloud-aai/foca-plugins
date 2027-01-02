@@ -165,6 +165,8 @@ def test_less_memory(peak: float, requested: float, expected: float | None) -> N
         ({"ram_gb": 4.0, "ram_peak_gb": 10.0}, 4, 12.5),
         ({"ram_gb": None, "ram_peak_gb": 4.0}, None, 5.0),
         ({"ram_gb": None}, 4, None),
+        # more than requested was used, and wasn't enough
+        ({"ram_gb": 4.0, "ram_peak_gb": 10.0}, 5, 12.5),
         # the owner requests more already: the advice doesn't run away
         ({"ram_gb": 4.0}, 5, None),
     ],
@@ -228,6 +230,17 @@ def test_memory_known_to_work_counts_for_smaller_requests(
     assert get_advice(samples, ram_gb=requested).ram_gb is None
     samples += make_samples(1, completed=False, out_of_memory=True, ram_gb=4.0)
     assert get_advice(samples, ram_gb=requested).ram_gb == 8.0
+
+
+def test_peak_counts_where_the_request_is_unknown() -> None:
+    """A task without requested memory that ran out of it isn't ignored."""
+    samples = make_samples(ram_gb=16.0)
+    unknown: dict[str, Any] = {"completed": False, "out_of_memory": True}
+    samples += make_samples(1, ram_gb=None, ram_peak_gb=12.0, **unknown)
+    assert get_advice(samples, ram_gb=8).ram_gb == 15.0
+    # nor next to one with a request
+    samples += make_samples(1, ram_gb=4.0, **unknown)
+    assert get_advice(samples, ram_gb=8).ram_gb == 15.0
 
 
 def test_completed_tasks_that_ran_out_of_memory_prove_nothing() -> None:

@@ -56,7 +56,9 @@ or digest) and the last path component of `command[0]` (for example,
 `samtools`); if that is an interpreter of the setting `interpreters`, also the
 last path component of the script, so that different scripts run by one
 interpreter don't share advice. The script is the first argument that is
-neither an option nor the value of one (`bash -euo pipefail run.sh`). Names
+neither an option nor the value of one (`bash -euo pipefail run.sh`); with an
+option that the plugin doesn't know there is no tool key, as the next argument
+may be its value. Names
 longer than 4096 characters are refused, and matching takes linear time, as
 clients choose the command. No other
 arguments go into the key, and the key is only ever stored as a keyed hash.
@@ -154,8 +156,9 @@ releases have no usage at all. So a task that failed for an unknown reason is a
 suspect as long as no task of the tool completed with as little memory: the
 plugin never advises as little as it had. Otherwise an owner who follows too
 low an advice, and whose task fails, would get the same advice again. Of such
-tasks, only the one with the most memory is kept (all until the first task of
-the tool completes, as only then it is known which matter). `CANCELED`, `PREEMPTED` and
+tasks, the last one of each of the five largest amounts of memory is kept, on
+top of the other samples: which of them matter changes when a task completes
+with less memory. `CANCELED`, `PREEMPTED` and
 `SYSTEM_ERROR` tasks are left out: they say nothing about what the tool needs.
 
 The plugin store (FOCA's, kept in proTES' database) has `get`, `set`,
@@ -163,7 +166,7 @@ The plugin store (FOCA's, kept in proTES' database) has `get`, `set`,
 keys. So:
 
 - **Samples:** one entry per scope and tool key holds up to `samples` samples
-  (20 by default, at most 40, so that the entry fits FOCA's default
+  (20 by default, at most 35, so that the entry fits FOCA's default
   `max_entry_size` of 4 KiB), each with the start of a keyed hash of its task
   and the task's end: those of the tasks that ended last, whatever the order in
   which events arrive. Creating a task costs one `get`, one `increment` and one
@@ -175,10 +178,20 @@ keys. So:
   among the samples is skipped. Only after the sample is written does the
   hook delete the task's pending entry, so a hook that fails in between
   leaves the pending entry for a redelivered event.
-- **Ageing:** writing an entry renews its expiry, so each sample is also left
-  out once its task ended longer than `retention` ago.
+- **Ageing:** an entry expires `retention` after the end of its latest task,
+  and each sample is left out once its task ended longer than `retention` ago.
+  Such a sample is deleted when the next one is written, or with the entry, so
+  at the latest twice `retention` after its task's end. Entries of their own for
+  samples would expire exactly, but see above.
+- **Order:** proTES runs the `response` phase before it starts to track the
+  task, so the pending entry exists before the event comes.
+- **Failures:** the store can't undo an `increment`, so if the write after it
+  fails, the task or tool still counts towards the owner's limit.
+- **Time:** FOCA ends each store call at the deadline of the hook
+  (`plugins.defaults.timeout`, 10 seconds by default), so a stalled database
+  delays a request at most that long per phase.
 - **Concurrency:** of two events of the same entry at the same moment, one
-  sample may be lost. That affects only advice, never access; the README
+  sample may be lost, and a new tool key may count twice. That affects only advice, never access; the README
   states it.
 - **Limits per owner,** so that one owner can't fill the plugin's
   namespace (FOCA's `max_namespace_size`, 16 MiB by default) for everyone:
@@ -190,8 +203,8 @@ keys. So:
   window (default 1000, finished tasks included; tasks beyond it get no sample). Both count per owner as proTES stores it, not per user that a client
   names, as such names are the client's word. As the windows are fixed, entries
   of one window can still be live in the next, so one owner holds at most three
-  times as many tool keys and twice as many pending entries, about 0.9 MB: the
-  default namespace serves more than 15 such owners, and operators size it for the owners they expect.
+  times as many tool keys and twice as many pending entries, about 1 MB: the
+  default namespace serves about 15 such owners, and operators size it for the owners they expect.
 - **Errors:** store errors in the phases `request` (which only reads) and
   `response` (for example, a full namespace) are recorded as annotations, never
   raised; in the event hook,

@@ -16,6 +16,7 @@ from foca_plugins.tes.advice.resources.stats import (
     MAX_RAM_GB,
     MAX_RUN_SECONDS,
     MAX_SAMPLES,
+    MAX_SUSPECTS,
     Sample,
     add_sample,
     make_sample,
@@ -312,7 +313,7 @@ def add(store: Store, name: str, ago: float = 0, **options: Any) -> bool:
     Returns:
         Whether it counts.
     """
-    sample = Sample(task=name, end=int(NOW.timestamp() - ago))
+    sample = Sample(task=name, end=NOW.timestamp() - ago)
     values: dict[str, Any] = {
         "key": "k",
         "budget": "b",
@@ -367,8 +368,48 @@ def test_samples_age_out_one_by_one() -> None:
     assert names(store) == ["new", "newer"]
     # the operator's `max_ttl` caps the retention of samples, too
     capped = make_store(max_ttl=5 * DAY)
-    add(capped, "old", 9 * DAY)
-    assert names(capped) == []
+    assert not add(capped, "old", 9 * DAY)
+    assert names(capped) is None
+
+
+def test_expired_task_takes_no_room() -> None:
+    """An event that comes after the retention neither counts nor is stored."""
+    store = make_store()
+    assert not add(store, "late", 10 * DAY, key="k1")
+    assert store.get("k1") is None
+    assert add(store, "a", key="k2")
+    assert add(store, "b", key="k3")
+
+
+def test_entry_expires_with_its_newest_sample() -> None:
+    """Nothing is kept once no sample counts, even if the event came late."""
+    backend = MemoryStoreBackend()
+    assert add(make_store(backend=backend), "a", 9 * DAY)
+    later = make_store(backend=backend, clock=NOW + timedelta(days=2))
+    assert later.get("k") is None
+
+
+def test_read_applies_the_current_limit() -> None:
+    """A lower limit counts at once, not only once a task finishes."""
+    store = make_store()
+    for name, ago in [("a", 3), ("b", 2), ("c", 1)]:
+        add(store, name, ago)
+    samples = read_samples(store, "k", 10 * DAY, NOW, limit=2)
+    assert samples is not None
+    assert [sample.task for sample in samples] == ["b", "c"]
+
+
+def test_tasks_of_one_second_keep_their_order() -> None:
+    """Ends are compared, and kept, with fractions of a second."""
+    store = make_store()
+    for name, ago in [("d", 0.1), ("c", 0.2), ("b", 0.3), ("a", 0.4)]:
+        assert add(store, name, ago) is (name != "a")
+    assert names(store) == ["b", "c", "d"]
+    event = Event()
+    event.end_time = NOW - timedelta(milliseconds=250)
+    sample = make_sample(event, "t", NOW)
+    assert sample is not None
+    assert sample.end == NOW.timestamp() - 0.25
 
 
 def fail(store: Store, name: str, ram_gb: float | None, **fields: Any) -> bool:
@@ -402,15 +443,30 @@ def test_failed_tasks_count_if_they_may_have_lacked_memory() -> None:
     assert not fail(store, "other reason", 8)
     assert not fail(store, "unknown", None)
     assert fail(store, "4 GB", 4)
-    assert not fail(store, "2 GB", 2)
-    assert names(store) == ["good", "4 GB"]
+    assert fail(store, "2 GB", 2)
     assert fail(store, "6 GB", 6)
-    assert names(store) == ["good", "6 GB"]
+    assert names(store) == ["1 GB", "good", "4 GB", "2 GB", "6 GB"]
     # memory that is known to have run out counts on its own
     assert fail(store, "killed", 8, out_of_memory=True)
-    # the tool completes with less: the reason was another one
-    assert fail(store, "small", 5, completed=True)
-    assert names(store) == ["good", "killed", "small"]
+    # the tool completes with less: only what failed with even less matters
+    assert fail(store, "small", 3, completed=True)
+    assert names(store) == ["1 GB", "good", "2 GB", "killed", "small"]
+
+
+def test_failed_tasks_do_not_push_out_others() -> None:
+    """Failed tasks have room of their own, for a few amounts of memory."""
+    store = make_store()
+    for index in range(9):
+        assert fail(store, f"good {index}", 50, completed=True)
+    good = [f"good {index}" for index in range(9)]
+    for ram_gb in range(1, 9):
+        assert fail(store, f"{ram_gb} GB", ram_gb)
+    assert not fail(store, "other reason", 50)
+    last = [f"{ram_gb} GB" for ram_gb in range(4, 9)]
+    assert names(store) == good + last
+    # the latest of each amount
+    assert fail(store, "again", 4)
+    assert names(store) == [*good, *last[1:], "again"]
 
 
 @pytest.mark.parametrize("order", [(4, 64), (64, 4)])
@@ -495,18 +551,23 @@ def test_entry_in_use_needs_room_in_the_next_window() -> None:
 def test_full_entry_fits_into_the_store() -> None:
     """As many samples as allowed, with the longest values, fit an entry."""
     store = make_store()
-    for index in range(MAX_SAMPLES + 1):
-        sample = Sample(
-            task=f"{index:016d}",
-            end=int(NOW.timestamp()),
-            run_seconds=MAX_RUN_SECONDS - 0.001,
-            cpu_cores=MAX_CORES - 0.001,
-            ram_gb=MAX_RAM_GB - 0.001,
-            cores_used=MAX_CORES - 0.001,
-            ram_peak_gb=MAX_RAM_GB - 0.001,
-            out_of_memory=True,
-        )
-        assert add_sample(
+    end = NOW.timestamp() - 0.001
+    full: dict[str, Any] = {
+        "end": end,
+        "run_seconds": MAX_RUN_SECONDS - 0.001,
+        "cpu_cores": MAX_CORES - 0.001,
+        "cores_used": MAX_CORES - 0.001,
+        "ram_peak_gb": MAX_RAM_GB - 0.001,
+    }
+    samples = [
+        Sample(task=f"{i:016d}", ram_gb=MAX_RAM_GB - 0.001, out_of_memory=True, **full)
+        for i in range(MAX_SAMPLES + 1)
+    ] + [
+        Sample(task=f"{i:016d}", ram_gb=MAX_RAM_GB - i - 0.001, completed=False, **full)
+        for i in range(100, 100 + MAX_SUSPECTS + 1)
+    ]
+    for sample in samples:
+        add_sample(
             store,
             "k",
             sample,
@@ -516,10 +577,8 @@ def test_full_entry_fits_into_the_store() -> None:
             retention=DAY,
             now=NOW,
         )
-    samples = read_samples(store, "k", DAY, NOW)
-    assert samples is not None
-    assert len(samples) == MAX_SAMPLES
-    assert samples[-1] == sample
+    found = read_samples(store, "k", DAY, NOW)
+    assert found == samples[1:-1]
     assert len(json.dumps(store.get("k"), separators=(",", ":"))) <= 4096
 
 

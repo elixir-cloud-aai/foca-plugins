@@ -149,10 +149,10 @@ def _failures(
         min_samples: Fewest completed tasks that show that memory is enough.
 
     Returns:
-        Those with no more memory than is known to be enough, or than is
-        requested, if that is more: a larger task (e.g., another step that
-        counts as the same tool) says nothing about such requests. All if no
-        memory is known to be enough.
+        Those with no more memory (requested, else their peak) than is known
+        to be enough, or than is requested, if that is more: a larger task
+        (e.g., another step that counts as the same tool) says nothing about
+        such requests. All if no memory is known to be enough.
     """
     failed = [s for s in samples if s.out_of_memory]
     enough = sorted(
@@ -163,7 +163,7 @@ def _failures(
     if len(enough) < min_samples:
         return failed
     most = max(enough[min_samples - 1], ram or 0)
-    return [s for s in failed if s.ram_gb is not None and s.ram_gb <= most]
+    return [s for s in failed if (s.ram_gb or s.ram_peak_gb or math.inf) <= most]
 
 
 def _ram_after_failure(
@@ -177,16 +177,17 @@ def _ram_after_failure(
         headroom: Factor on top of the peak.
 
     Returns:
-        Twice the most memory that wasn't enough, or its peak with headroom,
-        if that is more; `None` if neither is known, or if the request is
-        already above what wasn't enough.
+        The most that any of the tasks needs: twice what it requested, or its
+        peak with headroom, if that is more; `None` if neither is known, or
+        if the request is already above what wasn't enough.
     """
-    requests = [s.ram_gb for s in samples if s.ram_gb is not None]
-    peaks = [s.ram_peak_gb for s in samples if s.ram_peak_gb is not None]
-    failed = max(requests or peaks, default=None)
-    if failed is None or (ram is not None and ram > failed):
+    had = [max(s.ram_gb or 0, s.ram_peak_gb or 0) for s in samples]
+    failed = max(had, default=0)
+    if not failed or (ram is not None and ram > failed):
         return None
-    needed = max([2 * r for r in requests] + [p * headroom for p in peaks])
+    needed = max(
+        max(2 * (s.ram_gb or 0), headroom * (s.ram_peak_gb or 0)) for s in samples
+    )
     return _ceil(needed, RAM_STEP_GB)
 
 
