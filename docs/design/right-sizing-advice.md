@@ -223,7 +223,7 @@ Tasks without owner give no samples.
 across owners (`aggregate: true`). They are served only as advice for
 tools for which the owner has too few samples of their own, and only if:
 
-- they cover at least `min_aggregate_tasks` tasks (default 5, as proTES'
+- they cover at least the configured aggregate task minimum (default 5, as proTES'
   minimum for anonymous usage totals) **and** at least
   `min_aggregate_owners` owners (default 10): the task minimum alone would
   let one owner's five tasks form an "aggregate", and a small owner
@@ -432,7 +432,7 @@ shared modules are copied (and checked by `tests/test_shared_modules.py`).
 Admin settings (`Config`): `min_samples` (5), `samples` (20), `headroom`
 (1.25), `retention` (30 days), `pending_ttl` (7 days), `max_new_keys` (50
 per `retention`), `max_pending` (1000), `client_scope` (`none`), `aggregate` (`false`),
-`min_aggregate_tasks` (5), `min_aggregate_owners` (10), `aggregate_images`
+the aggregate task minimum (5), `min_aggregate_owners` (10), `aggregate_images`
 (empty), `aggregate_slots` (100), `aggregate_refresh` (24 hours), `interpreters` (see [The tool key](#the-tool-key)). No
 client parameters: an owner who wants no advice uses a pipeline or preset
 without the plugin.
