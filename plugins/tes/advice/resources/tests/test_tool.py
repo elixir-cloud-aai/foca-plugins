@@ -42,6 +42,15 @@ def tool(*commands: list[str], image: str = "image") -> Any:
         (["Rscript", "--vanilla", "a.R"], ["Rscript", "a.R"]),
         (["perl", "-I", "lib", "-Mstrict", "a.pl"], ["perl", "a.pl"]),
         (["node", "-r", "hook", "a.js"], ["node", "a.js"]),
+        (["node", "--max-old-space-size=99", "a.js"], ["node", "a.js"]),
+        (["java", "--source", "17", "A.java"], ["java", "A.java"]),
+        (["java", "-Da=b", "-ea", "Main"], ["java", "Main"]),
+        (
+            ["python", "--check-hash-based-pycs", "always", "a.py"],
+            ["python", "a.py"],
+        ),
+        (["python", "-um", "package"], ["python", "package"]),
+        (["perl", "-w", "-i.bak", "-0777", "a.pl"], ["perl", "a.pl"]),
         (["java", "-Xmx4g", "-cp", "lib", "-jar", "/p.jar", "S"], ["java", "p.jar"]),
     ],
 )
@@ -72,6 +81,13 @@ def test_program_and_script_make_the_tool(
         ["Rscript", "-e", "1"],
         ["node", "--eval=1"],
         ["python", "/"],
+        # unknown options: the next argument may be their value
+        ["python", "--new", "x", "a.py"],
+        ["python", "-mpackage", "x"],
+        ["java", "--new", "x", "Main"],
+        ["node", "--new", "x", "a.js"],
+        ["bash", "--new", "x", "a.sh"],
+        ["Rscript", "-g", "Tk", "a.R"],
         ["/"],
     ],
 )
@@ -99,6 +115,9 @@ def test_operators_can_name_interpreters() -> None:
     task = {"executors": [{"image": "i", "command": ["ruby", "-w", "a.rb"]}]}
     assert task_tool(task, ["ruby"]) == '[["i", "ruby", "a.rb"]]'
     assert task_tool(task, []) == '[["i", "ruby"]]'
+    # only shells have options with a plus
+    task["executors"][0]["command"] = ["ruby", "+a.rb"]
+    assert task_tool(task, ["ruby"]) == '[["i", "ruby", "+a.rb"]]'
 
 
 @pytest.mark.parametrize(

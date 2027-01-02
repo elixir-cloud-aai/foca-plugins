@@ -26,16 +26,20 @@ class _Options(NamedTuple):
     """Options of an interpreter that matter for finding its script.
 
     Clients choose the arguments, so the patterns must take linear time.
+    Options that match none of the patterns aren't known: the next argument
+    may be their value, so the script isn't known either.
 
     Attributes:
         code: Pattern of the options that take the code itself, or read it
             from the standard input, so that there is no script.
         value: Pattern of the options that take the next argument as their
             value.
+        flag: Pattern of the options without value, or with one of their own.
     """
 
     code: str
     value: str
+    flag: str
 
 
 _SHELL = _Options(
@@ -43,22 +47,40 @@ _SHELL = _Options(
     # quadratic time for a long argument that doesn't match in the end
     r"[-+][A-Zabd-rt-z]*[cs][A-Za-z]*|-",
     r"[-+][A-Za-z]*[oO]|--rcfile|--init-file",
+    r"[-+][A-Za-z]+|--(login|noediting|noprofile|norc|posix|restricted|verbose)",
 )
 _OPTIONS = {
     "bash": _SHELL,
     "sh": _SHELL,
-    "python": _Options(r"-(?![WX])[A-Za-z]*c.*|-", r"-[WX]"),
-    "perl": _Options(r"-(?![IMm])[A-Za-z0-9]*[eE].*|-", r"-I"),
-    "Rscript": _Options(r"-e|-", r"(?!)"),
-    "node": _Options(r"-e|-p|-pe|--eval(=.*)?|--print(=.*)?|-", r"-r|--require"),
+    "python": _Options(
+        r"-(?![WX])[A-Za-z]*c.*|-",
+        r"-[WX]|--check-hash-based-pycs",
+        # the module after `-m` counts as the script
+        r"-[bBdEiIOPqRsSuvx]*m?|-[WX].+",
+    ),
+    "perl": _Options(
+        r"-(?![IMm])[A-Za-z0-9]*[eE].*|-", r"-I", r"-[A-Za-z0-9]+|-[FIMimx].+"
+    ),
+    "Rscript": _Options(r"-e|-", r"(?!)", r"--[A-Za-z-]+(=.*)?"),
+    "node": _Options(
+        r"-e|-p|-pe|--eval(=.*)?|--print(=.*)?|-",
+        r"-r|--require|--import|-C|--conditions|--env-file",
+        r"--[A-Za-z0-9_-]+=.*|--enable-source-maps|--expose[-_]gc"
+        r"|--no-deprecation|--no-warnings|--trace-warnings",
+    ),
     "java": _Options(
         r"(?!)",
-        r"-cp|-classpath|--class-path|-p|--module-path|--add-modules",
+        r"-cp|-classpath|--class-path|-p|--module-path|--upgrade-module-path"
+        r"|--(add|limit)-modules|--add-(exports|opens|reads)|--source"
+        r"|--enable-native-access",
+        r"-[DX].+|-(ea|da|enableassertions|disableassertions)(:.*)?|-esa|-dsa"
+        r"|-(agentlib|agentpath|javaagent|splash|verbose):.*|-verbose|-server"
+        r"|-client|-jar|-m|--module|--enable-preview|--[a-z-]+=.*",
     ),
 }
 """Options of the known interpreters; `(?!)` matches nothing."""
 
-_OTHER = _Options(r"-", r"(?!)")
+_OTHER = _Options(r"-", r"(?!)", r"-.+")
 """Options of interpreters that only the operator names."""
 
 
@@ -100,9 +122,9 @@ def _script(interpreter: str, arguments: Sequence[str]) -> str | None:
 
     Returns:
         Last path component of the first argument that is neither an option
-        nor the value of one; `None` if there is none, if the code is given
-        inline (e.g., `sh -c`) or on the standard input, or if an argument
-        before it, or itself, is too long.
+        nor the value of one; `None` if there is none, if an option before it
+        isn't known, if the code is given inline (e.g., `sh -c`) or on the
+        standard input, or if an argument before it, or itself, is too long.
     """
     options = _OPTIONS.get(interpreter.rstrip(_VERSION), _OTHER)
     skip = False
@@ -118,8 +140,8 @@ def _script(interpreter: str, arguments: Sequence[str]) -> str | None:
             skip = True
         elif re.fullmatch(options.code, argument, re.DOTALL):
             return None
-        elif not argument.startswith(("-", "+")):
-            return _name(argument) or None
+        elif not re.fullmatch(options.flag, argument, re.DOTALL):
+            return None if argument.startswith("-") else _name(argument) or None
     return None
 
 
