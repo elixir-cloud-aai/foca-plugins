@@ -13,6 +13,7 @@ members = [
     "foca-plugin-generic-metrics-energy-label",
     "foca-plugin-generic-routing-carbon",
     "foca-plugin-generic-routing-random",
+    "foca-plugin-tes-advice-resources",
     "foca-plugin-tes-cache-tasks",
     "foca-plugin-tes-data-crypt4gh",
     "foca-plugin-tes-data-placement",
@@ -1355,6 +1356,21 @@ requires-dist = [
 name = "foca-plugin-generic-routing-random"
 version = "0.3.1"
 source = { editable = "plugins/generic/routing/random" }
+dependencies = [
+    { name = "foca" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "foca", specifier = ">=0.24.0,<0.26" },
+    { name = "pydantic", specifier = ">=2.7,<3" },
+]
+
+[[package]]
+name = "foca-plugin-tes-advice-resources"
+version = "0.1.0"
+source = { editable = "plugins/tes/advice/resources" }
 dependencies = [
     { name = "foca" },
     { name = "pydantic" },

@@ -35,6 +35,7 @@ from foca.plugins.testing import (
 )
 import pytest
 
+from foca_plugins.tes.advice.resources import Resources
 from foca_plugins.tes.data.crypt4gh import Crypt4gh, Crypt4ghConfig
 from foca_plugins.tes.metrics.usage import Usage, UsageConfig
 from tests.protes.event import TaskFinished
@@ -583,3 +584,95 @@ def test_placement_takes_protes_events() -> None:
         assert urls(send(host, reader, "c").payload) == ["s3://a/x"]
     finally:
         host.close()
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_advice_from_usage_that_the_collector_measured(order: int) -> None:
+    """`tes.advice.resources` learns from `tes.metrics.usage`, in any order.
+
+    With proTES' own event: the executors that the collector adds are no part
+    of the tool, and the usage of the wrapped one gives advice.
+
+    Args:
+        order: Order of the two plugins in the pipeline.
+    """
+    config: list[tuple[str, dict[str, Any]]] = [
+        ("tes.advice.resources", {"min_samples": 2}),
+        ("tes.metrics.usage", {"image": "collector" + DIGEST}),
+    ]
+    host = PluginHost(
+        PluginsConfig.model_validate(
+            {
+                "available": {name: {"config": conf} for name, conf in config},
+                "pipeline": [
+                    {"id": name.split(".")[1], "plugin": name}
+                    for name, _ in config[::order]
+                ],
+                "defaults": {"store": {"key_secret": "made up"}},
+            }
+        ),
+        api="tes",
+        store_backend=SharedStore(),
+    )
+    advisor = host.plugins["tes.advice.resources"].instance
+    assert isinstance(advisor, Resources)
+    found = []
+    try:
+        for task_id in ("t1", "t2", "t3"):
+            payload = CACHED | {"resources": {"cpu_cores": 8, "ram_gb": 16}}
+            run = host.start(make_inbound(copy.deepcopy(payload)), ALICE)
+            assert len(run.request().payload["executors"]) == 3
+            run.task_id = task_id
+            for attempt in run.attempts([make_backend("a")]):
+                attempt.succeeded(make_response(), remote_id="remote-1")
+            found.append(
+                next(
+                    dict(execution.annotations)
+                    for execution in run.executions
+                    if execution.plugin == "tes.advice.resources"
+                )
+            )
+            event = TaskFinished.create(
+                task_id=task_id,
+                user_id="alice",
+                acting_for=None,
+                backend="https://tes.example.org",
+                state="COMPLETE",
+                start_time=None,
+                end_time=datetime.now(UTC),
+                run_seconds=100.0,
+                resources=payload["resources"],
+                plugins=[],
+                footprint=None,
+                measured={
+                    "source": "task",
+                    "complete": True,
+                    "executors": [
+                        {
+                            "executor": 1,
+                            "checked": True,
+                            "method": "cgroup2",
+                            "exit_code": 0,
+                            "wall_seconds": 90.0,
+                            "cpu_seconds": 180.0,
+                            "memory_peak_bytes": 3_000_000_000,
+                            "oom_kills": 0,
+                        }
+                    ],
+                },
+            )
+            advisor.on_task_finished(event, host.store("tes.advice.resources"))
+    finally:
+        host.close()
+    few = {"advice": "none", "reason": "few_samples"}
+    assert found == [
+        few,
+        few,
+        {
+            "cpu_cores": 3,
+            "cpu_basis": "usage",
+            "ram_gb": 4.0,
+            "ram_basis": "usage",
+            "advice": "given",
+        },
+    ]
