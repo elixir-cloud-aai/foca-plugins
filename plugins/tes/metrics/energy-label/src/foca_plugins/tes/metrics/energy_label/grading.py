@@ -212,8 +212,7 @@ class GradingConfig(BaseModel):
 
     Attributes:
         min_peers: Fewest earlier tasks of a class that a value is graded
-            against; at least 5, as the minimum of anonymous aggregates of
-            proTES (`min_aggregate_tasks`).
+            against; at least 5, so a grade never rests on fewer than 5 peers.
         min_owners: Fewest owners of those earlier tasks (the task's own
             owner's tasks are no peers). A grade needs at least
             `max(min_owners, ceil(min_peers / max_peers_per_owner))` other
