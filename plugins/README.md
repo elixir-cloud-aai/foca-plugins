@@ -21,6 +21,7 @@ of its own (`foca-plugin-<group>-<subgroup>-<name>`) with the plugin ID
 | `policy` | reject requests that a policy doesn't allow | `request` |
 | `data` | change the data of requests, for example add executors or inputs, or rewrite their URLs | `request`, `forward`, `response` |
 | `identity` | pass on or record the caller's identity, e.g., as tags | `request`, `forward` |
+| `advice` | advise the owners of requests, for example on the resources to request, without changing anything | `request`, `response`, gateway hooks for finished tasks |
 | `cache` | recognise repeated requests, to count them or reuse earlier results | `request`, `forward`, `response`, gateway hooks for finished tasks |
 | `metrics` | measure or grade what requests use, for example, wrap a task's executors to report their CPU time and memory, or grade finished tasks against earlier ones | `request`, gateway hooks for finished tasks |
 | `workflow` | fetch workflows from elsewhere (e.g., a TRS or a Git repository) and attach them to WES runs | `request` |

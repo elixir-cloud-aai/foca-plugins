@@ -101,7 +101,12 @@ instance serves all requests from several threads; idempotent `setup()`):
   Starlette, nor FOCA's framework glue `foca.plugins.adapter`. The ast-grep
   rule `no-framework-imports` refuses them in `plugins/*/*/*/src/`, so that
   plugins run unchanged on FOCA 1.0.
-- **No personal data in annotations** (`ctx.record()`); keep them small.
+- **No personal data in annotations** (`ctx.record()`); keep them small. The one
+  exception is data derived only from the same owner's earlier tasks, at
+  gateways that allow it and show annotations to the owner only, within the
+  limits of proTES' [Personal data in
+  annotations](https://github.com/elixir-cloud-aai/proTES/blob/dev/docs/operations.md#personal-data-in-annotations)
+  (as `tes.advice.resources` does).
 - **Outbound calls** go through `ctx.http` (the gateway's guarded client)
   where the app provides one, within `ctx.remaining()`; never disable TLS
   verification (a semgrep rule refuses it).

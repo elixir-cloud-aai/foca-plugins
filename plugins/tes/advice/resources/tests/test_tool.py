@@ -1,0 +1,124 @@
+"""Tests of the tool that a TES task runs (`tool.py`)."""
+
+import json
+from typing import Any
+
+import pytest
+
+from foca_plugins.tes.advice.resources.tool import INTERPRETERS, task_tool
+
+
+def tool(*commands: list[str], image: str = "image") -> Any:
+    """Get the tool of a task.
+
+    Args:
+        commands: Command of each executor.
+        image: Image of all executors.
+
+    Returns:
+        Tool of each executor, or `None`.
+    """
+    task = {"executors": [{"image": image, "command": list(c)} for c in commands]}
+    found = task_tool(task, INTERPRETERS)
+    return None if found is None else json.loads(found)
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        (["samtools", "sort", "/in/a.bam"], ["samtools"]),
+        (["/usr/local/bin/samtools", "view"], ["samtools"]),
+        (["python", "/app/a.py", "x"], ["python", "a.py"]),
+        # a version doesn't hide an interpreter
+        (["/usr/bin/python3.13", "-u", "a.py"], ["python3.13", "a.py"]),
+        (["python", "-W", "ignore", "-X", "dev", "a.py"], ["python", "a.py"]),
+        (["python", "-Wonce", "a.py"], ["python", "a.py"]),
+        (["python", "-m", "package", "x"], ["python", "package"]),
+        (["python", "--", "-a.py"], ["python", "-a.py"]),
+        (["bash", "-euo", "pipefail", "run.sh", "x"], ["bash", "run.sh"]),
+        (["sh", "-x", "+o", "posix", "run.sh"], ["sh", "run.sh"]),
+        (["bash", "--login", "run.sh"], ["bash", "run.sh"]),
+        (["Rscript", "--vanilla", "a.R"], ["Rscript", "a.R"]),
+        (["perl", "-I", "lib", "-Mstrict", "a.pl"], ["perl", "a.pl"]),
+        (["node", "-r", "hook", "a.js"], ["node", "a.js"]),
+        (["java", "-Xmx4g", "-cp", "lib", "-jar", "/p.jar", "S"], ["java", "p.jar"]),
+    ],
+)
+def test_program_and_script_make_the_tool(
+    command: list[str], expected: list[str]
+) -> None:
+    """The tool is the program and, for interpreters, the script.
+
+    Args:
+        command: Command of the executor.
+        expected: Program and script.
+    """
+    assert tool(command) == [["image", *expected]]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["sh", "-c", "samtools sort /in/a.bam"],
+        ["bash", "-lc", "samtools sort /in/a.bam"],
+        ["bash", "-euo", "pipefail", "-c", "true"],
+        ["bash", "-s", "x"],
+        ["bash"],
+        ["python", "-c", "print(1)\nprint(2)"],
+        ["python", "-"],
+        ["python", "--"],
+        ["perl", "-lane", "print"],
+        ["Rscript", "-e", "1"],
+        ["node", "--eval=1"],
+        ["python", "/"],
+        ["/"],
+    ],
+)
+def test_inline_code_is_no_tool(command: list[str]) -> None:
+    """Code that is given inline or as standard input names no tool.
+
+    Args:
+        command: Command of the executor.
+    """
+    assert tool(command) is None
+    # also if another executor has one
+    assert tool(["samtools"], command) is None
+
+
+def test_arguments_do_not_count() -> None:
+    """Tasks with other arguments run the same tool; images and order count."""
+    assert tool(["bwa", "/a"]) == tool(["bwa", "/b", "-t", "4"])
+    assert tool(["bwa"], image="bwa:1") != tool(["bwa"], image="bwa:2")
+    assert tool(["bwa"], ["samtools"]) != tool(["samtools"], ["bwa"])
+    assert tool(["python", "a.py"]) != tool(["python", "b.py"])
+
+
+def test_operators_can_name_interpreters() -> None:
+    """Scripts of interpreters that only the operator names count, too."""
+    task = {"executors": [{"image": "i", "command": ["ruby", "-w", "a.rb"]}]}
+    assert task_tool(task, ["ruby"]) == '[["i", "ruby", "a.rb"]]'
+    assert task_tool(task, []) == '[["i", "ruby"]]'
+
+
+@pytest.mark.parametrize(
+    "task",
+    [
+        None,
+        {},
+        {"executors": []},
+        {"executors": "x"},
+        {"executors": ["x"]},
+        {"executors": [{"command": ["a"]}]},
+        {"executors": [{"image": "", "command": ["a"]}]},
+        {"executors": [{"image": "i"}]},
+        {"executors": [{"image": "i", "command": []}]},
+        {"executors": [{"image": "i", "command": ["a", 1]}]},
+    ],
+)
+def test_invalid_tasks_have_no_tool(task: Any) -> None:
+    """Tasks that aren't valid have no tool, and raise nothing.
+
+    Args:
+        task: Invalid task.
+    """
+    assert task_tool(task, INTERPRETERS) is None

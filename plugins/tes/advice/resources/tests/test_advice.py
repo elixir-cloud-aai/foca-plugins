@@ -1,0 +1,209 @@
+"""Tests of the rules of the advice (`advice.py`)."""
+
+from typing import Any
+
+import pytest
+
+from foca_plugins.tes.advice.resources.advice import Advice, advise
+from foca_plugins.tes.advice.resources.stats import Sample
+
+NONE = Advice()
+
+
+def make_samples(count: int = 5, **fields: Any) -> list[Sample]:
+    """Build samples of completed tasks that requested 8 cores and 16 GB.
+
+    Args:
+        count: Number of samples.
+        fields: Fields that differ.
+
+    Returns:
+        Samples.
+    """
+    values: dict[str, Any] = {"cpu_cores": 8.0, "ram_gb": 16.0, "run_seconds": 100.0}
+    return [Sample(task=str(i), end=i, **(values | fields)) for i in range(count)]
+
+
+def get_advice(
+    samples: list[Sample], cpu_cores: float | None = 8, ram_gb: float | None = 16
+) -> Advice:
+    """Get advice with the default settings.
+
+    Args:
+        samples: Samples.
+        cpu_cores: Requested cores.
+        ram_gb: Requested memory.
+
+    Returns:
+        Advice.
+    """
+    return advise(
+        samples, cpu_cores=cpu_cores, ram_gb=ram_gb, min_samples=5, headroom=1.25
+    )
+
+
+def test_no_samples_no_advice() -> None:
+    """Without samples, or without requests, there is no advice."""
+    assert get_advice([]) == NONE
+    samples = make_samples(cores_used=1.0, ram_peak_gb=1.0)
+    assert get_advice(samples, cpu_cores=None, ram_gb=None) == NONE
+
+
+@pytest.mark.parametrize(
+    ("used", "requested", "expected"),
+    [
+        (1.5, 8, 2),
+        (1.6, 8, 2),  # 1.6 * 1.25 is 2, whatever the rounding errors
+        (1.7, 8, 3),
+        (0.01, 8, 1),
+        (1.5, 3, 2),
+        (1.5, 2, None),  # no whole core less
+        (8.8, 8, None),
+        (0.1, 1, None),
+    ],
+)
+def test_cores_from_usage(used: float, requested: float, expected: int | None) -> None:
+    """Advised are the cores used with headroom, if at least one is saved.
+
+    Args:
+        used: Cores used.
+        requested: Requested cores.
+        expected: Advised cores.
+    """
+    advice = get_advice(make_samples(cores_used=used), cpu_cores=requested)
+    assert advice.cpu_cores == expected
+    assert advice.cpu_basis == (None if expected is None else "usage")
+
+
+def test_advice_covers_the_largest_need() -> None:
+    """One of five tasks that used more raises the advice, one of 20 doesn't."""
+    high = make_samples(1, cores_used=6.0)
+    assert get_advice(make_samples(4, cores_used=1.0) + high) == NONE
+    assert get_advice(make_samples(19, cores_used=1.0) + high).cpu_cores == 2
+
+
+def test_too_few_samples_give_no_advice() -> None:
+    """Four samples with usage aren't enough, whatever other samples there are."""
+    samples = make_samples(4, cores_used=1.0, ram_peak_gb=1.0) + make_samples(5)
+    assert get_advice(samples) == NONE
+
+
+def test_usage_with_fewer_cores_says_nothing_about_more() -> None:
+    """Tasks that had fewer cores couldn't use more: they don't count."""
+    samples = make_samples(cpu_cores=2.0, cores_used=2.0, ram_peak_gb=1.0)
+    assert get_advice(samples) == NONE
+    unknown = make_samples(cpu_cores=None, ram_peak_gb=1.0)
+    assert get_advice(unknown) == NONE
+    # if the request names no cores, all count
+    assert get_advice(samples, cpu_cores=None).ram_gb == 1.5
+
+
+@pytest.mark.parametrize(
+    ("seconds", "expected"),
+    [(200.0, None), (125.0, None), (124.0, 2), (100.0, 2), (50.0, 2)],
+)
+def test_cores_from_run_times(seconds: float, expected: int | None) -> None:
+    """Fewer cores are advised if more of them saved less than a fifth.
+
+    Args:
+        seconds: Run time with 2 cores; it was 100 with 8.
+        expected: Advised cores.
+    """
+    samples = make_samples() + make_samples(cpu_cores=2.0, run_seconds=seconds)
+    advice = get_advice(samples)
+    assert advice.cpu_cores == expected
+    assert advice.cpu_basis == (None if expected is None else "run_times")
+    # no run times are known for 6 cores, and none for fewer than 2
+    assert get_advice(samples, cpu_cores=6) == NONE
+    assert get_advice(samples, cpu_cores=2) == NONE
+
+
+def test_run_times_need_enough_samples_each() -> None:
+    """Each number of cores needs enough samples with a run time."""
+    assert get_advice(make_samples() + make_samples(4, cpu_cores=2.0)) == NONE
+    untimed = make_samples(cpu_cores=2.0, run_seconds=None)
+    assert get_advice(make_samples() + untimed) == NONE
+
+
+def test_usage_comes_before_run_times() -> None:
+    """Measured usage decides if there is enough of it."""
+    samples = make_samples(cores_used=7.5) + make_samples(cpu_cores=2.0)
+    assert get_advice(samples) == NONE
+
+
+@pytest.mark.parametrize(
+    ("peak", "requested", "expected"),
+    [
+        (3.0, 16, 4.0),
+        (3.3, 16, 4.5),
+        (0.1, 2, 0.5),
+        (3.0, 6, 4.0),
+        (3.0, 5.9, None),  # less than 1.5 times as much
+        (0.1, 1.4, None),  # less than 1 GB more
+        (16.0, 16, None),
+    ],
+)
+def test_less_memory(peak: float, requested: float, expected: float | None) -> None:
+    """Less memory is advised only if the request is clearly too large.
+
+    Args:
+        peak: Memory peak.
+        requested: Requested memory.
+        expected: Advised memory.
+    """
+    advice = get_advice(make_samples(ram_peak_gb=peak), ram_gb=requested)
+    assert advice.ram_gb == expected
+    assert advice.ram_basis == (None if expected is None else "usage")
+
+
+@pytest.mark.parametrize(
+    ("fields", "requested", "expected"),
+    [
+        ({"ram_gb": 4.0}, 4, 8.0),
+        ({"ram_gb": 4.0}, 2, 8.0),
+        ({"ram_gb": 4.0}, None, 8.0),
+        ({"ram_gb": 4.0, "ram_peak_gb": 10.0}, 4, 12.5),
+        ({"ram_gb": None, "ram_peak_gb": 4.0}, None, 5.0),
+        ({"ram_gb": None}, 4, None),
+        # the owner requests more already: the advice doesn't run away
+        ({"ram_gb": 4.0}, 5, None),
+    ],
+)
+def test_more_memory_after_it_ran_out(
+    fields: dict[str, Any], requested: float | None, expected: float | None
+) -> None:
+    """One task whose memory ran out is enough for advice to request more.
+
+    Args:
+        fields: Requested memory and peak of the failed task.
+        requested: Requested memory of the new task.
+        expected: Advised memory.
+    """
+    failed = make_samples(1, completed=False, out_of_memory=True, **fields)
+    advice = get_advice(failed, ram_gb=requested)
+    assert advice.ram_gb == expected
+    assert advice.ram_basis == (None if expected is None else "out_of_memory")
+
+
+def test_no_less_memory_after_it_ran_out() -> None:
+    """Less memory isn't advised while a task that ran out is among the samples."""
+    samples = make_samples(ram_peak_gb=1.0)
+    assert get_advice(samples).ram_gb == 1.5
+    failed = make_samples(1, completed=False, out_of_memory=True, ram_gb=1.0)
+    assert get_advice(samples + failed) == NONE
+
+
+def test_no_memory_with_which_a_task_failed() -> None:
+    """Advice isn't repeated after a task with so little memory failed."""
+    samples = make_samples(ram_peak_gb=1.0)
+    for ram_gb, expected in [(1.0, 1.5), (1.5, None), (None, 1.5)]:
+        failed = make_samples(1, completed=False, ram_gb=ram_gb)
+        assert get_advice(samples + failed).ram_gb == expected
+
+
+def test_failed_tasks_do_not_count_as_samples() -> None:
+    """Usage and run times of failed tasks don't lead to lower requests."""
+    failed = make_samples(
+        completed=False, out_of_memory=True, cores_used=1.0, ram_gb=None
+    )
+    assert get_advice(failed) == NONE

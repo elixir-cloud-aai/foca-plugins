@@ -56,8 +56,10 @@ that repeat an earlier one; it reuses no results; needs FOCA 0.25 and proTES
 0.12.0, which isn't released yet), plus the example `generic.example.noop`,
 the template of new plugins (never published).
 `wes.workflow.trs` and `wes.workflow.git` (run WES workflows from a TRS
-or from Git repositories) and `wes.routing.workflow-type` (route WES runs
-by their workflow type) are not released yet; they join a later train.
+or from Git repositories), `wes.routing.workflow-type` (route WES runs
+by their workflow type) and `tes.advice.resources` (advises task owners on the
+CPU cores and memory to request, from their own earlier tasks) are not
+released yet; they join a later train.
 The latest release train is `foca-plugins` 0.8.0.
 <!-- --8<-- [end:status] -->
 
