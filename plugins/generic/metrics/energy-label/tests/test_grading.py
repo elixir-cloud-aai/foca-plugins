@@ -330,9 +330,9 @@ def test_settings_have_defaults() -> None:
 def test_settings_are_validated(data: dict[str, Any]) -> None:
     """Settings outside their ranges are refused.
 
-    At least 5 peers (as proTES' aggregates), a window that holds them, at
-    least one other owner, no more owners than peers, and at least one and
-    at most `window` peers per owner.
+    At least 5 peers, a window that holds them, at least one other owner,
+    no more owners than peers, and at least one and at most `window` peers
+    per owner.
 
     Args:
         data: Invalid settings.
