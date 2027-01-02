@@ -8,6 +8,8 @@ executor, or allow only executor images of listed registries.
 
 Subgroups, with their plugins as `<subgroup>/<name>/`:
 
+- `advice/`: [`resources`](advice/resources/), advice on the CPU cores and
+  memory to request, from the owner's own earlier tasks of the same tool;
 - `cache/`: [`tasks`](cache/tasks/), counting of an owner's tasks that
   repeat earlier ones, by a hash of their inputs (a job cache);
 - `data/`: [`crypt4gh`](data/crypt4gh/), decryption of a task's Crypt4GH
