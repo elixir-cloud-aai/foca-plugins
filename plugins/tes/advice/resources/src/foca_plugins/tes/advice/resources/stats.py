@@ -15,6 +15,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 import math
+from operator import attrgetter
 from typing import Any
 
 from foca.plugins import Store
@@ -23,7 +24,8 @@ COMPLETED = "COMPLETE"
 """State of tasks whose usage says what the tool needs."""
 
 FAILED = "EXECUTOR_ERROR"
-"""State of tasks that count only as far as they may have lacked memory."""
+"""State of tasks that never count towards `min_samples`: they may have lacked
+memory, and show how much the tool may need."""
 
 MIN_WALL_SECONDS = 1.0
 """Least wall time of an executor whose CPU time is used: shorter ones say
@@ -40,9 +42,9 @@ MAX_RUN_SECONDS = 1e9
 MAX_NUMBER = 2.0**53
 """Largest number of any value of an event that is taken for real."""
 
-MAX_SAMPLES = 35
-"""Most samples that an entry has room for, next to `MAX_SUSPECTS` more, at
-FOCA's default `max_entry_size` (4096 bytes)."""
+MAX_SAMPLES = 33
+"""Most samples that an entry has room for, next to `MAX_SUSPECTS` and two more
+(cf. `_trim()`), at FOCA's default `max_entry_size` (4096 bytes)."""
 
 MAX_SUSPECTS = 5
 """Most failed tasks that are kept as they may have lacked memory, one per
@@ -342,13 +344,19 @@ def _trim(samples: Sequence[Sample], limit: int) -> list[Sample]:
     complete with less than some of them had. Tasks whose memory ran out become
     suspects once they are no longer among the last ones.
 
+    Of all failed tasks, the one with the largest memory peak and the one that
+    used the most cores are kept, too: whatever they failed for, the tool may
+    need as much. If they are no suspects, they are kept without their requested
+    memory, which would make them some.
+
     Args:
         samples: Samples of a tool, by the end of their tasks.
         limit: Most samples, without suspects.
 
     Returns:
         Of the samples that aren't `unexplained`, the last ones; and the last
-        suspect of each of the largest `MAX_SUSPECTS` amounts of memory.
+        suspect of each of the largest `MAX_SUSPECTS` amounts of memory; and
+        the failed ones with the largest memory peak and the most cores used.
     """
     last = {s.task for s in [s for s in samples if not s.unexplained][-limit:]}
     samples = [
@@ -365,7 +373,19 @@ def _trim(samples: Sequence[Sample], limit: int) -> list[Sample]:
         and s.ram_gb < min(enough, default=math.inf)
     }
     kept = {suspects[ram_gb].task for ram_gb in sorted(suspects)[-MAX_SUSPECTS:]}
-    return [s for s in samples if s.task in last | kept]
+    kept |= last
+    largest = set()
+    for name in ("ram_peak_gb", "cores_used"):
+        measured = [
+            s for s in samples if s.unexplained and getattr(s, name) is not None
+        ]
+        if measured:
+            largest.add(max(measured, key=attrgetter(name, "end")).task)
+    return [
+        s if s.task in kept else replace(s, ram_gb=None)
+        for s in samples
+        if s.task in kept | largest
+    ]
 
 
 def add_sample(

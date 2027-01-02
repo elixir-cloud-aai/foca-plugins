@@ -85,6 +85,7 @@ def test_cores_from_usage(used: float, requested: float, expected: int | None) -
         # tasks that say nothing about lower requests still show what was used
         {"cpu_cores": 7.0},
         {"cpu_cores": None},
+        # as stored of failed tasks that say nothing else (cf. `_trim()`)
         {"completed": False, "ram_gb": None},
     ],
 )
@@ -144,6 +145,18 @@ def test_cores_from_run_times(seconds: float, expected: int | None) -> None:
     # no run times are known for 6 cores, and none for fewer than 2
     assert get_advice(samples, cpu_cores=6) == NONE
     assert get_advice(samples, cpu_cores=2) == NONE
+
+
+def test_run_times_do_not_outweigh_measured_cores() -> None:
+    """Fewer cores than a task is known to have used aren't advised."""
+    samples = make_samples() + make_samples(cpu_cores=2.0)
+    samples += make_samples(cpu_cores=4.0)
+    for used, expected in [(2.0, 2), (3.9, 4), (6.0, None)]:
+        measured = make_samples(1, cores_used=used)
+        assert get_advice(samples + measured).cpu_cores == expected
+    # a task that used all that it had doesn't rule its own number out
+    full = make_samples(1, cpu_cores=2.0, cores_used=2.2)
+    assert get_advice(samples + full).cpu_cores == 2
 
 
 def test_run_times_need_enough_samples_each() -> None:
@@ -269,6 +282,17 @@ def test_peak_counts_where_the_request_is_unknown() -> None:
     # nor next to one with a request
     samples += make_samples(1, ram_gb=4.0, **unknown)
     assert get_advice(samples, ram_gb=8).ram_gb == 15.0
+
+
+def test_more_memory_covers_the_largest_peak() -> None:
+    """Advice to request more isn't less than what completed tasks used."""
+    failed = make_samples(1, completed=False, out_of_memory=True, ram_gb=1.0)
+    samples = make_samples(ram_peak_gb=12.0) + failed
+    assert get_advice(samples, ram_gb=1).ram_gb == 15.0
+    # but a larger task that failed, too, says nothing of such requests
+    large = {"out_of_memory": True, "ram_gb": 64.0, "ram_peak_gb": 64.0}
+    samples += make_samples(1, completed=False, **large)
+    assert get_advice(samples, ram_gb=1).ram_gb == 15.0
 
 
 def test_completed_tasks_that_ran_out_of_memory_prove_nothing() -> None:

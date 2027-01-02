@@ -474,7 +474,40 @@ def test_advice_is_not_repeated_after_a_failure(gateway: Gateway) -> None:
         "cpu_cores": 2,
         "cpu_basis": "usage",
         "advice": "given",
+        # of memory, there is none
+        "reason": "failed_tasks",
     }
+
+
+@pytest.mark.parametrize("ram_gb", [16.0, None])
+@pytest.mark.parametrize("newest", [True, False])
+def test_failed_task_shows_what_the_tool_may_need(
+    gateway: Gateway, ram_gb: float | None, newest: bool
+) -> None:
+    """A large task that failed for another reason than memory isn't forgotten.
+
+    Args:
+        gateway: Gateway.
+        ram_gb: Memory that it requested: no less than the others.
+        newest: Whether it is the last one.
+    """
+    usage = {
+        "executor": 1,
+        "checked": True,
+        "wall_seconds": 100.0,
+        "cpu_seconds": 400.0,
+        "memory_peak_bytes": 8_000_000_000,
+    }
+    if newest:
+        gateway.run(count=20)
+    gateway.finish(
+        gateway.create(),
+        state="EXECUTOR_ERROR",
+        measured={"source": "task", "complete": True, "executors": [usage]},
+        resources={"cpu_cores": 8, "ram_gb": ram_gb},
+    )
+    advice = gateway.run(count=0 if newest else 25)
+    assert advice == ADVICE | {"cpu_cores": 5, "ram_gb": 10.0}
 
 
 def test_advice_withheld_after_failures_has_a_reason(gateway: Gateway) -> None:

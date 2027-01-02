@@ -178,7 +178,7 @@ The plugin store (FOCA's, kept in proTES' database) has `get`, `set`,
 keys. So:
 
 - **Samples:** one entry per scope and tool key holds up to `samples` samples
-  (20 by default, at most 35, so that the entry fits FOCA's default
+  (20 by default, at most 33, so that the entry fits FOCA's default
   `max_entry_size` of 4 KiB), each with the start of a keyed hash of its task
   and the task's end: those of the tasks that ended last, whatever the order in
   which events arrive. Creating a task costs one `get`, one `increment` and one
@@ -308,8 +308,10 @@ others constants of the code):
   with what suits the others. So one unusual task keeps the advice high until it
   ages out, which wastes resources but no run. Tasks with fewer cores than
   requested, and failed ones, count for the largest need, too, but not towards
-  `min_samples`. Needs of tasks that are no longer among the samples are
-  forgotten; the README says so.
+  `min_samples`. Of the failed tasks, the one with the largest memory peak and
+  the one with the most cores used are kept on top of the samples: they may have
+  failed for any reason, for example a full disk. Needs of other tasks that
+  are no longer among the samples are forgotten; the README says so.
 - **CPU:** advised cores = the most cores used, times
   `headroom` (default 1.25), rounded up, at least 1. Advised only if it is
   at least one core below the request.
@@ -319,20 +321,22 @@ others constants of the code):
   cgroup's peak includes the page cache, so it overstates the need: the
   advice errs on the safe side.
 - **Memory ran out** (OOM kills) in a recent sample: the advice is to
-  request more: twice what that task had, or the peak times `headroom` if
-  larger; one sample is enough. It is not given if the new request is above
+  request more: twice what that task had, or the largest peak of it and of all completed tasks
+  times `headroom` if larger; one sample is enough. It is not given if the new request is above
   what that task had already, or it would grow with each request. Tasks with
   more memory than requested, and than `min_samples` tasks completed with, are
   left out: one unusually large task, or another step that counts
   as the same tool, mustn't drive up small requests that work. Advice to
   request less memory is withheld while such a sample is among the recent ones.
   If advice is withheld because of failed tasks, the reason says so
-  (`failed_tasks`): "no change" would tell the owner that the request fits.
+  (`failed_tasks`), also next to advice on cores: otherwise the owner would
+  take it that the request fits.
 - **Allocation only:** if the owner ran the tool with different core
   counts (each at least `min_samples` times) and the median run time with
   more cores is less than 20% shorter, the advice is the smaller count.
   This needs no measured usage, but only applies where requests varied; it is
-  used only where there are too few samples with measured usage.
+  used only where there are too few samples with measured usage, and never
+  names fewer cores than a known task used.
 
 The plugin doesn't annotate how much a changed request would save: with the
 difference in cores, that would give the run times of earlier tasks, and the

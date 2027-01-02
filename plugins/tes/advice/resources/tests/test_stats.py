@@ -570,9 +570,18 @@ def test_full_entry_fits_into_the_store() -> None:
         "end": end,
         "run_seconds": MAX_RUN_SECONDS - 0.001,
         "cpu_cores": MAX_CORES - 0.001,
-        "cores_used": MAX_CORES - 0.001,
-        "ram_peak_gb": MAX_RAM_GB - 0.001,
+        "cores_used": MAX_CORES - 1.001,
+        "ram_peak_gb": MAX_RAM_GB - 1.001,
     }
+    failed: dict[str, Any] = {"completed": False, **full}
+    more: list[dict[str, Any]] = [
+        {"cores_used": MAX_CORES - 0.001},
+        {"ram_peak_gb": MAX_RAM_GB - 0.001},
+    ]
+    largest = [
+        Sample(task=f"{i:016d}", **(failed | fields))
+        for i, fields in enumerate(more, 200)
+    ]
     samples = [
         Sample(task=f"{i:016d}", ram_gb=MAX_RAM_GB - 0.001, out_of_memory=True, **full)
         for i in range(MAX_SAMPLES + 1)
@@ -580,7 +589,7 @@ def test_full_entry_fits_into_the_store() -> None:
         Sample(task=f"{i:016d}", ram_gb=MAX_RAM_GB - i - 0.001, completed=False, **full)
         for i in range(100, 100 + MAX_SUSPECTS + 1)
     ]
-    for sample in samples:
+    for sample in [*samples, *largest]:
         add_sample(
             store,
             "k",
@@ -592,7 +601,7 @@ def test_full_entry_fits_into_the_store() -> None:
             now=NOW,
         )
     found = read_samples(store, "k", DAY, NOW)
-    assert found == samples[1:-1]
+    assert found == [*samples[1:-1], *largest]
     assert len(json.dumps(store.get("k"), separators=(",", ":"))) <= 4096
 
 

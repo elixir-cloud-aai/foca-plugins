@@ -135,23 +135,29 @@ def _cores_by_run_time(
     """Get the fewest cores with which a tool was about as fast.
 
     Args:
-        samples: Samples of tasks that completed.
+        samples: All samples.
         cores: Requested cores.
-        min_samples: Fewest samples per number of cores.
+        min_samples: Fewest samples of completed tasks per number of cores.
 
     Returns:
-        Cores, fewer than requested, with which the median run time was
-        less than `MIN_SPEEDUP` longer, as a share of the longer one; `None`
-        if no such number is known.
+        Cores, fewer than requested, but no fewer than any sample used, with
+        which the median run time was less than `MIN_SPEEDUP` longer, as a
+        share of the longer one; `None` if no such number is known.
     """
     groups: dict[float, list[float]] = {}
     for sample in samples:
-        if sample.cpu_cores is not None and sample.run_seconds is not None:
+        if (
+            sample.completed
+            and sample.cpu_cores is not None
+            and sample.run_seconds is not None
+        ):
             groups.setdefault(sample.cpu_cores, []).append(sample.run_seconds)
     times = {n: median(g) for n, g in groups.items() if len(g) >= min_samples}
     if cores not in times:
         return None
-    for fewer in sorted(times):
+    # slightly more than requested may be measured
+    used = [min(s.cores_used, s.cpu_cores or math.inf) for s in samples if s.cores_used]
+    for fewer in sorted(n for n in times if n >= max(used, default=0)):
         if fewer < cores and times[cores] > (1 - MIN_SPEEDUP) * times[fewer]:
             return int(_ceil(fewer))
     return None
@@ -186,26 +192,32 @@ def _failures(
 
 
 def _ram_after_failure(
-    samples: Sequence[Sample], ram: float | None, headroom: float
+    samples: Sequence[Sample],
+    completed: Sequence[Sample],
+    ram: float | None,
+    headroom: float,
 ) -> float | None:
     """Get the memory to request after tasks ran out of it.
 
     Args:
         samples: Samples of tasks whose memory ran out.
+        completed: Samples of tasks that completed.
         ram: Requested memory in GB, if any.
         headroom: Factor on top of the peak.
 
     Returns:
         The most that any of the tasks needs: twice what it requested, or its
-        peak with headroom, if that is more; `None` if neither is known, or
-        if the request is already above what wasn't enough.
+        peak with headroom, if that is more, as for tasks that completed;
+        `None` if neither is known of those whose memory ran out, or if the
+        request is already above what wasn't enough.
     """
     had = [max(s.ram_gb or 0, s.ram_peak_gb or 0) for s in samples]
     failed = max(had, default=0)
     if not failed or (ram is not None and ram > failed):
         return None
     needed = max(
-        max(2 * (s.ram_gb or 0), headroom * (s.ram_peak_gb or 0)) for s in samples
+        *(2 * (s.ram_gb or 0) for s in samples),
+        *(headroom * (s.ram_peak_gb or 0) for s in [*samples, *completed]),
     )
     return _ceil(needed, RAM_STEP_GB)
 
@@ -270,7 +282,7 @@ def advise(
     if cpu_cores is not None:
         cores = _cores_by_usage(samples, comparable, cpu_cores, min_samples, headroom)
         if cores is None:
-            cores = _cores_by_run_time(completed, cpu_cores, min_samples)
+            cores = _cores_by_run_time(samples, cpu_cores, min_samples)
             cpu_basis = "run_times"
         if cores is not None and cpu_cores - cores < 1:
             cores = None
@@ -282,7 +294,8 @@ def advise(
         failed = _failures(samples, ram_gb, min_samples)
         unknown = any(not (s.ram_gb or s.ram_peak_gb) for s in failed)
         withheld = ram is not None or unknown
-        ram, ram_basis = _ram_after_failure(failed, ram_gb, headroom), "out_of_memory"
+        ram = _ram_after_failure(failed, completed, ram_gb, headroom)
+        ram_basis = "out_of_memory"
     # a task with as little memory failed, maybe for lack of it
     failed_with = max((s.ram_gb or 0 for s in samples if s.unexplained), default=0)
     if ram is not None and ram <= failed_with:

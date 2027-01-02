@@ -100,15 +100,17 @@ From the last `samples` finished tasks of the user and tool:
 | Advice | When | Needs |
 | --- | --- | --- |
 | Fewer cores (`cpu_basis: usage`) | the most cores that a known task used, times `headroom`, rounded up, are at least one core less than requested | measured usage of `min_samples` completed tasks that had at least as many cores as this one requests |
-| Fewer cores (`cpu_basis: run_times`) | with fewer cores, the median run time was so close that the requested ones save less than 20% of it; only without enough measured usage | `min_samples` tasks each with both numbers of cores |
+| Fewer cores (`cpu_basis: run_times`) | with fewer cores, the median run time was so close that the requested ones save less than 20% of it; only without enough measured usage, and never fewer cores than a known task used | `min_samples` tasks each with both numbers of cores |
 | Less memory (`ram_basis: usage`) | the request is at least 1.5 times, and at least 1 GB more than, the largest memory peak of a known task, times `headroom`, rounded up to 0.5 GB | as for cores |
-| More memory (`ram_basis: out_of_memory`) | memory ran out in one of the tasks, and the request isn't above what that task had: twice that, or the peak times `headroom` if that is more. Once `min_samples` tasks completed without running out of memory, tasks that had more memory than these, and than requested, don't count here. Not given if a task also failed with as much | measured OOM kills, in one task |
+| More memory (`ram_basis: out_of_memory`) | memory ran out in one of the tasks, and the request isn't above what that task had: twice that, or the largest memory peak of this or any completed task times `headroom` if that is more. Once `min_samples` tasks completed without running out of memory, tasks that had more memory than these, and than requested, don't count here. Not given if a task also failed with as much | measured OOM kills, in one task |
 
 **The largest known need counts,** also that of a single task, of one that had
-other resources, or of one that failed. Only the last `samples` tasks that ended
-within `retention` are known: what older ones needed is forgotten.
+other resources, or of one that failed. Known are the last `samples` tasks that
+ended within `retention`, and, until `retention` ends, a few more that failed:
+those described below, and the ones with the largest memory peak and with the
+most cores used. What other tasks needed is forgotten.
 
-Only tasks that completed count towards lower requests. Tasks that failed
+Only tasks that completed count towards `min_samples`. Tasks that failed
 (`EXECUTOR_ERROR`) count as far as they may have lacked memory: less memory is
 never advised while a task whose memory ran out is among the last ones, nor as
 little as a task had that failed for an unknown reason, or earlier for lack of memory,
@@ -137,14 +139,14 @@ owner only), of the call in the phase `request`:
 | `cpu_basis` | `usage` or `run_times` |
 | `ram_gb` | advised memory in GB, if other than requested |
 | `ram_basis` | `usage` or `out_of_memory` |
-| `reason` | why there is no advice |
+| `reason` | why there is no advice; next to advice on cores, only `failed_tasks`: why there is none on memory |
 
 For example, `{"cpu_cores": 2, "cpu_basis": "usage", "advice": "given"}`.
 
 | `reason` | Meaning |
 | --- | --- |
 | `few_samples` | fewer than `min_samples` completed tasks of the tool are known |
-| `failed_tasks` | there is no advice on memory because tasks of the tool failed: one ran out of memory, or failed for an unknown reason with as much memory as this task requests, or as would be advised. The request may not be enough |
+| `failed_tasks` | there is no advice on memory because tasks of the tool failed, so check yourself how much you need. Either a task ran out of memory, so that less isn't advised, or it isn't known how much it had; or a task failed for an unknown reason with at least as much memory as this one requests, or as would be advised |
 | `no_change` | the request fits what is known, or too little of it was measured |
 | `no_tool` | the tool isn't known (see [The tool](#the-tool)) |
 | `no_owner`, `unattributed_client` | the user isn't known (see [The user](#the-user)) |
@@ -217,7 +219,7 @@ without the secret, too.
 
 | Entry | Key | Kept |
 | --- | --- | --- |
-| Per user and tool: of the last `samples` tasks, and of up to five failed ones, requested CPU cores and memory, run time, end, whether they completed and, where measured, cores used, memory peak and whether memory ran out, each with 16 characters of the keyed hash of the task's identifier | keyed hash of user and tool | `retention` after the end of the last task. Each task counts for `retention` after its end, and is deleted with the next one of the tool that finishes after that, or with the entry: at the latest twice `retention` after its end |
+| Per user and tool: of the last `samples` tasks, and of up to seven failed ones, requested CPU cores and memory, run time, end, whether they completed and, where measured, cores used, memory peak and whether memory ran out, each with 16 characters of the keyed hash of the task's identifier | keyed hash of user and tool | `retention` after the end of the last task. Each task counts for `retention` after its end, and is deleted with the next one of the tool that finishes after that, or with the entry: at the latest twice `retention` after its end |
 | Per task that hasn't finished: the keys of its user and tool, and of its owner | keyed hash of the task's identifier | until it finishes, at most `pending_ttl` |
 | Per owner: the number of tools counted, and of tasks noted | keyed hash of the owner | `retention`, `pending_ttl` |
 
@@ -271,14 +273,14 @@ plugins:
 | Setting | Type | Default | Description |
 | --- | --- | --- | --- |
 | `min_samples` | integer | `5` | Fewest completed tasks of the same tool and user that advice to request less needs (at least 1, at most `samples`). Advice from run times needs as many for each of two numbers of cores, so it needs `samples` to be at least twice this |
-| `samples` | integer | `20` | Most tasks kept per user and tool, those that ended last (1 to 35, so that an entry fits FOCA's default `max_entry_size` of 4 KiB); a lower value applies to new advice at once |
+| `samples` | integer | `20` | Most tasks kept per user and tool, those that ended last (1 to 33, so that an entry fits FOCA's default `max_entry_size` of 4 KiB); a lower value applies to new advice at once |
 | `headroom` | number | `1.25` | Factor on top of what earlier tasks used (1 to 10) |
 | `retention` | number | `2592000` (30 days) | Seconds for which a finished task counts (at least 60) |
 | `pending_ttl` | number | `604800` (7 days) | Seconds for which the plugin waits for a task to finish (at least 60); above the longest time that tasks wait and run |
 | `max_new_keys` | integer | `50` | Most tools of one owner that count within `retention`: new ones, and ones in use for longer than that (at least 1) |
 | `max_pending` | integer | `1000` | Most tasks of one owner that the plugin notes within `pending_ttl`, also those that have finished (at least 1); raise it for owners who run more tasks than that |
 | `single_user_clients` | list of objects with `issuer` and `client_id` | `[]` | Service clients that serve a single user each: only their tasks may be used if they name no user they act for (see [The user](#the-user)) |
-| `interpreters` | list of strings | `["python", "Rscript", "bash", "sh", "perl", "java", "node"]` | Programs whose script counts as the tool; names without version also match those with one (`python3.13`). For others than the default ones, every argument that starts with `-` is taken as an option without value |
+| `interpreters` | list of strings | `["python", "Rscript", "bash", "sh", "perl", "java", "node"]` | Programs whose script counts as the tool; names without version also match those with one (`python3.13`). For others than the default ones, every argument that starts with `-` is taken as an option without value. Programs that start others (see [The tool](#the-tool)) never count, even if listed here |
 
 The plugin has no parameters. Owners who want no advice can choose a pipeline or
 preset without it, if the gateway offers one.
