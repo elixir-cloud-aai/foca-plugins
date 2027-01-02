@@ -19,7 +19,7 @@ tasks, and never uses tasks of other users.
 | Data transfers | none |
 | Data stored | per user and tool, requests, run times and usage of their last tasks, under keyed hashes (see [Data stored](#data-stored)) |
 | FOCA | 0.24 and 0.25 (`>=0.24.0,<0.26`) |
-| Gateway | proTES after 0.12.0 (no release yet), whose rules allow this advice and which passes measured usage; works from 0.11.0 on, with allocation data only (see [Gateway](#gateway)) |
+| Gateway | proTES 0.13.0 (not released yet) or later (see [Gateway](#gateway)) |
 
 Why it works as it does is in the [design
 note](https://foca-plugins.readthedocs.io/en/latest/design/right-sizing-advice/).
@@ -76,8 +76,8 @@ others, not even as totals or averages:
   single user.
 - Callers without identity get no advice (`no_owner`).
 
-These are the limits that proTES, on its branch `dev`, sets for such annotations (see "Personal data
-in annotations" in [proTES' operations
+These are the limits that proTES sets for such annotations (see "Personal
+data in annotations" in [proTES' operations
 docs](https://github.com/elixir-cloud-aai/proTES/blob/dev/docs/operations.md#personal-data-in-annotations)).
 
 ### The rules
@@ -144,25 +144,26 @@ advice.
 
 ### Gateway
 
+Use the plugin with **proTES 0.13.0 or later**, which wasn't released yet when
+this version of the plugin was: 0.12.0 was the latest.
+
 The plugin needs the hook `on_task_finished` of
 [proTES](https://github.com/elixir-cloud-aai/proTES) (see "Finished tasks" in
 its plugin docs), and of the event `task_id`, `user_id`, `state`, `end_time`,
 `run_seconds` and `resources`, which **proTES 0.11.0** and later pass: enough
 for advice from allocation data.
 
-Advice from measured usage also needs the event's field `measured`. **No proTES
-release has it yet** (the latest is 0.12.0): it is on proTES' branch `dev`
+Advice from measured usage also needs the event's field `measured`, which
+**proTES 0.13.0** and later pass
 ([proTES#676](https://github.com/elixir-cloud-aai/proTES/pull/676)). proTES
-fills it for tasks that measure
-themselves, for example with
+fills it for tasks that measure themselves, for example with
 [`tes.metrics.usage`](https://github.com/elixir-cloud-aai/foca-plugins/tree/dev/plugins/tes/metrics/usage),
 if its accounting is on (`custom.accounting.enabled`).
 
 **The rules of proTES 0.11.0 and 0.12.0 don't allow this plugin's advice:**
 their operations pages forbid all personal data in annotations, and the
-exception for data from the same owner's tasks came with proTES#676, too. The
-plugin works with them, but to follow proTES' rules, use it from the first
-release that has the exception.
+exception for data from the same owner's tasks comes with 0.13.0, too. The
+plugin works with them, but to follow proTES' rules, don't use it there.
 
 Leave proTES' `plugins.provenance.record_failed` off (its default), or keep
 those records for a short time only: with it, the advice for requests that
@@ -269,10 +270,8 @@ preset without it, if the gateway offers one.
 
 ## Installation
 
-The plugin is **not released yet**. Once it is:
-
 ```bash
-pip install foca-plugin-tes-advice-resources
+pip install foca-plugin-tes-advice-resources==0.1.0
 ```
 
 See "Installing" in the docs for release trains and derived images.

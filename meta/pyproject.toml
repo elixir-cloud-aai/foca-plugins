@@ -12,7 +12,7 @@ build-backend = "setuptools.build_meta"
 name = "foca-plugins"
 # Semantic version of the release train, derived from the changes of its
 # pins (see "Releasing" in the docs); set in the release pull request
-version = "0.8.0"
+version = "0.9.0"
 description = "Selections of the FOCA gateway plugins of ELIXIR On-Cloud"
 readme = "README.md"
 # FOCA's `requires-python`, as in the plugins
@@ -57,20 +57,24 @@ generic-routing = [
     "foca-plugin-generic-routing-random==0.3.1",
 ]
 tes = [
+    "foca-plugin-tes-advice-resources==0.1.0",
     "foca-plugin-tes-cache-tasks==0.1.0",
     "foca-plugin-tes-data-crypt4gh==0.2.1",
-    "foca-plugin-tes-data-placement==0.3.1",
+    "foca-plugin-tes-data-placement==0.4.0",
     "foca-plugin-tes-metrics-energy-label==0.1.0",
     "foca-plugin-tes-metrics-usage==0.1.0",
     "foca-plugin-tes-routing-carbon==0.1.1",
     "foca-plugin-tes-routing-distance==0.3.1",
+]
+tes-advice = [
+    "foca-plugin-tes-advice-resources==0.1.0",
 ]
 tes-cache = [
     "foca-plugin-tes-cache-tasks==0.1.0",
 ]
 tes-data = [
     "foca-plugin-tes-data-crypt4gh==0.2.1",
-    "foca-plugin-tes-data-placement==0.3.1",
+    "foca-plugin-tes-data-placement==0.4.0",
 ]
 tes-metrics = [
     "foca-plugin-tes-metrics-energy-label==0.1.0",
@@ -86,9 +90,10 @@ experimental = [
     "foca-plugin-generic-metrics-energy-label==0.1.0",
     "foca-plugin-generic-routing-carbon==0.1.1",
     "foca-plugin-generic-routing-random==0.3.1",
+    "foca-plugin-tes-advice-resources==0.1.0",
     "foca-plugin-tes-cache-tasks==0.1.0",
     "foca-plugin-tes-data-crypt4gh==0.2.1",
-    "foca-plugin-tes-data-placement==0.3.1",
+    "foca-plugin-tes-data-placement==0.4.0",
     "foca-plugin-tes-metrics-energy-label==0.1.0",
     "foca-plugin-tes-metrics-usage==0.1.0",
     "foca-plugin-tes-routing-carbon==0.1.1",
@@ -103,6 +108,7 @@ experimental = [
 foca-plugin-generic-metrics-energy-label = { workspace = true }
 foca-plugin-generic-routing-carbon = { workspace = true }
 foca-plugin-generic-routing-random = { workspace = true }
+foca-plugin-tes-advice-resources = { workspace = true }
 foca-plugin-tes-cache-tasks = { workspace = true }
 foca-plugin-tes-data-crypt4gh = { workspace = true }
 foca-plugin-tes-data-placement = { workspace = true }
