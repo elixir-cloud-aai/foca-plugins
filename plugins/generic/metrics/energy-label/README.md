@@ -347,7 +347,7 @@ has an example):
 
 | Setting | Type | Default | Description |
 | --- | --- | --- | --- |
-| `min_peers` | integer, 5 to 1000 | `20` | Fewest earlier tasks of a class that a value is graded against; at least 5, the minimum of proTES' anonymous aggregates (`min_aggregate_tasks`); keep it at least that minimum of the gateway. The number of peers in a note is rounded down to a multiple of 5 and may therefore be below `min_peers` |
+| `min_peers` | integer, 5 to 1000 | `20` | Fewest earlier tasks of a class that a value is graded against; with fewer, a grade says less about the class and tells more about single tasks of other users. The number of peers in a note is rounded down to a multiple of 5 and may therefore be below `min_peers` |
 | `min_owners` | integer, 1 to `min_peers` | `5` | Fewest owners of those tasks other than the task's own owner; a grade needs at least `ceil(min_peers / max_peers_per_owner)` other owners anyway, so lowering it matters only if that number is below it (with a higher `max_peers_per_owner` or a lower `min_peers`); then lower values let users learn more about other users' tasks |
 | `window` | integer, 5 to 1000, at least `min_peers` | `100` | Earlier tasks of a class that are kept as peers, the most recent ones; with the store's default `max_entry_size` (4096 bytes), at most about 200 fit, more are cut to the newest half |
 | `max_peers_per_owner` | integer, 1 to `window` | `4` | Most earlier tasks of one owner that a class keeps and that count for a grade and for `min_peers`, their newest; a task of an owner at the cap replaces their oldest peer. Keep it at most `min_peers / min_owners` (the default makes 20 peers come from at least 5 owners); higher values let one owner weigh more in other users' grades |

@@ -11,6 +11,7 @@ docs).
 
 ### Documentation
 
+- Explain the minimum of `min_peers` without a setting of proTES (#207, #212).
 - Say that the hash step and the reruns of `tes.cache.tasks` raise the values
   and grades of a task (#199, #204).
 - Remove the limit about copy tasks of the job cache `tes.cache.tasks` from

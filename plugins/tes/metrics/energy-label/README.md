@@ -399,7 +399,7 @@ labels on or off for their tasks.
 
 | Setting | Type | Default | Description |
 | --- | --- | --- | --- |
-| `min_peers` | integer, 5 to 1000 | `20` | Fewest earlier tasks of a class that a value is graded against; keep it at least `custom.accounting.min_aggregate_tasks` of proTES. As the number of peers in a note is rounded down to a multiple of 5, it may be below `min_peers` |
+| `min_peers` | integer, 5 to 1000 | `20` | Fewest earlier tasks of a class that a value is graded against; with fewer, a grade says less about the class and tells more about single tasks of other users. As the number of peers in a note is rounded down to a multiple of 5, it may be below `min_peers` |
 | `min_owners` | integer, 1 to `min_peers` | `5` | Fewest owners of those tasks other than the task's own owner; lower values let users learn more about other users' tasks |
 | `window` | integer, 5 to 1000, at least `min_peers` | `100` | Earlier tasks of a class that are kept as peers, the most recent ones |
 | `max_peers_per_owner` | integer, 1 to `window` | `4` | Most earlier tasks of one owner that a class keeps and that count for a grade, their newest; a task of an owner at the cap replaces their oldest peer. Keep it at most `min_peers / min_owners`: higher values let one owner weigh more in other users' grades |
