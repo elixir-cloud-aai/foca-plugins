@@ -63,6 +63,10 @@ longer than 4096 characters are refused, and matching takes linear time, as
 clients choose the command. No other
 arguments go into the key, and the key is only ever stored as a keyed hash.
 
+Programs that start another one (`env`, `timeout`, `conda` and so on, a list in
+the code) give no tool key either: the plugin doesn't parse their arguments, and
+the program alone would mix all tools that it starts.
+
 Tasks with inline code (`sh -c "..."`, `python -c "..."`) have no tool key, and
 get no advice: the code differs with each file name, so its hash would hardly
 ever match, but use up the owner's tool keys; and the interpreter alone would
@@ -95,7 +99,13 @@ first executor) without exposing commands.
 
 As the plugin reads the task as sent, plugins that add executors (for example,
 `tes.metrics.usage`, whose collector becomes `command[0]`) don't change the
-key, wherever they are in the pipeline. Client tags such as `biotools_id` are
+key, wherever they are in the pipeline. An owner can send a task that the
+collector wraps already, though: the gateway serves it that way, or it came
+through another gateway. If such a task has exactly the form that
+`tes.metrics.usage` writes, the key comes from the commands after the
+collector's, without the executors that it added; anything else with a command of the
+collector has no key, as clients choose the commands, and a guess could mix
+tools. Client tags such as `biotools_id` are
 optional and set by clients; they don't go into the key.
 
 ### Measured usage
@@ -293,11 +303,18 @@ others constants of the code):
   to request less, of those that had at least as many cores as the new task
   requests: a task can't use more cores than it gets, and may need less memory
   with fewer.
-- **CPU:** advised cores = the 95th percentile of the cores used, times
+- **The largest known need counts,** not a percentile: one key can cover steps
+  of different size (for example, subcommands), and a rare large one would fail
+  with what suits the others. So one unusual task keeps the advice high until it
+  ages out, which wastes resources but no run. Tasks with fewer cores than
+  requested, and failed ones, count for the largest need, too, but not towards
+  `min_samples`. Needs of tasks that are no longer among the samples are
+  forgotten; the README says so.
+- **CPU:** advised cores = the most cores used, times
   `headroom` (default 1.25), rounded up, at least 1. Advised only if it is
   at least one core below the request.
-- **Memory:** advised memory = the 95th percentile of
-  the memory peak, times `headroom`, rounded up to 0.5 GB. Advised only if
+- **Memory:** advised memory = the largest
+  memory peak, times `headroom`, rounded up to 0.5 GB. Advised only if
   the request is at least 1.5 times as much and at least 1 GB more. The
   cgroup's peak includes the page cache, so it overstates the need: the
   advice errs on the safe side.
@@ -309,6 +326,8 @@ others constants of the code):
   left out: one unusually large task, or another step that counts
   as the same tool, mustn't drive up small requests that work. Advice to
   request less memory is withheld while such a sample is among the recent ones.
+  If advice is withheld because of failed tasks, the reason says so
+  (`failed_tasks`): "no change" would tell the owner that the request fits.
 - **Allocation only:** if the owner ran the tool with different core
   counts (each at least `min_samples` times) and the median run time with
   more cores is less than 20% shorter, the advice is the smaller count.

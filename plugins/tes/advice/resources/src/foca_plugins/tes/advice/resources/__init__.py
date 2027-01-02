@@ -187,6 +187,8 @@ class Resources(Plugin[ResourcesConfig, ResourcesParams]):
                 if value is not None:
                     ctx.record(name, value)
                     reason = None
+            if reason and advice.withheld:
+                reason = "failed_tasks"
         ctx.record("advice", "none" if reason else "given")
         if reason:
             ctx.record("reason", reason)

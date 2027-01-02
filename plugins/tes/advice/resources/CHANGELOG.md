@@ -12,4 +12,4 @@ with its issue and pull request numbers (see "Releasing" in the docs).
 
 - Add the plugin `tes.advice.resources`: advises the owner of a new TES task,
   in its provenance, on the CPU cores and memory to request, from the owner's
-  own earlier tasks of the same tool (#173, #211).
+  own earlier tasks of the same tool (#173, #211, #215).

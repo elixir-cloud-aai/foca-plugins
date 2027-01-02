@@ -52,8 +52,21 @@ tasks with other inputs are tasks of the same tool.
 - Two subcommands of a program (`samtools sort`, `samtools view`), and scripts
   of one name in different directories, are one tool. So are all steps of a
   workflow that an engine starts with a script of a fixed name, if they use the
-  same image. As the advice covers the largest needs, it is then too high for
-  the smaller ones.
+  same image. The advice covers the largest of their needs, so it is then too
+  high for the smaller ones; and once a rare, larger one is no longer among the
+  last `samples` tasks, or is older than `retention`, it is forgotten, and the
+  advice is too low for the next one of its kind.
+- Tasks whose program starts another one get no advice (`no_tool`), as the
+  plugin doesn't look for that other one, and the first alone would mix all
+  tools that it starts: `env`, `timeout`, `nice`, `xargs`, `sudo`, `tini`,
+  `busybox`, `conda`, `mpirun` and the others of `WRAPPERS` in
+  [`tool.py`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/advice/resources/src/foca_plugins/tes/advice/resources/tool.py).
+  The list can't be complete: with other such programs, all tasks that use one
+  with the same image count as one tool.
+- Tasks that `tes.metrics.usage` has wrapped already, for example because you
+  send a task again as the gateway served it, count as the tools that you run:
+  the collector is left out. Tasks with a command of the collector in any other
+  form get no advice (`no_tool`).
 - Tasks with an option before the script that the plugin doesn't know get no
   advice (`no_tool`), as the next argument may be the option's value.
 - Tasks with an image, program, option or script name of more than 4096
@@ -86,12 +99,14 @@ From the last `samples` finished tasks of the user and tool:
 
 | Advice | When | Needs |
 | --- | --- | --- |
-| Fewer cores (`cpu_basis: usage`) | the cores that 95% of the tasks didn't exceed, times `headroom`, rounded up, are at least one core less than requested | measured usage of `min_samples` tasks that had at least as many cores as this one requests |
+| Fewer cores (`cpu_basis: usage`) | the most cores that a known task used, times `headroom`, rounded up, are at least one core less than requested | measured usage of `min_samples` completed tasks that had at least as many cores as this one requests |
 | Fewer cores (`cpu_basis: run_times`) | with fewer cores, the median run time was so close that the requested ones save less than 20% of it; only without enough measured usage | `min_samples` tasks each with both numbers of cores |
-| Less memory (`ram_basis: usage`) | the request is at least 1.5 times, and at least 1 GB more than, the memory peak that 95% of the tasks didn't exceed, times `headroom`, rounded up to 0.5 GB | as for cores |
+| Less memory (`ram_basis: usage`) | the request is at least 1.5 times, and at least 1 GB more than, the largest memory peak of a known task, times `headroom`, rounded up to 0.5 GB | as for cores |
 | More memory (`ram_basis: out_of_memory`) | memory ran out in one of the tasks, and the request isn't above what that task had: twice that, or the peak times `headroom` if that is more. Once `min_samples` tasks completed without running out of memory, tasks that had more memory than these, and than requested, don't count here. Not given if a task also failed with as much | measured OOM kills, in one task |
 
-With fewer than about 20 tasks, "95% of the tasks" means all of them.
+**The largest known need counts,** also that of a single task, of one that had
+other resources, or of one that failed. Only the last `samples` tasks that ended
+within `retention` are known: what older ones needed is forgotten.
 
 Only tasks that completed count towards lower requests. Tasks that failed
 (`EXECUTOR_ERROR`) count as far as they may have lacked memory: less memory is
@@ -129,6 +144,7 @@ For example, `{"cpu_cores": 2, "cpu_basis": "usage", "advice": "given"}`.
 | `reason` | Meaning |
 | --- | --- |
 | `few_samples` | fewer than `min_samples` completed tasks of the tool are known |
+| `failed_tasks` | there is no advice on memory because tasks of the tool failed: one ran out of memory, or failed for an unknown reason with as much memory as this task requests, or as would be advised. The request may not be enough |
 | `no_change` | the request fits what is known, or too little of it was measured |
 | `no_tool` | the tool isn't known (see [The tool](#the-tool)) |
 | `no_owner`, `unattributed_client` | the user isn't known (see [The user](#the-user)) |

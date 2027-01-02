@@ -8,6 +8,7 @@ from foca_plugins.tes.advice.resources.advice import Advice, advise
 from foca_plugins.tes.advice.resources.stats import Sample
 
 NONE = Advice()
+WITHHELD = Advice(withheld=True)
 
 
 def make_samples(count: int = 5, **fields: Any) -> list[Sample]:
@@ -75,11 +76,38 @@ def test_cores_from_usage(used: float, requested: float, expected: int | None) -
     assert advice.cpu_basis == (None if expected is None else "usage")
 
 
-def test_advice_covers_the_largest_need() -> None:
-    """One of five tasks that used more raises the advice, one of 20 doesn't."""
-    high = make_samples(1, cores_used=6.0)
-    assert get_advice(make_samples(4, cores_used=1.0) + high) == NONE
-    assert get_advice(make_samples(19, cores_used=1.0) + high).cpu_cores == 2
+@pytest.mark.parametrize("count", [4, 19, 34])
+@pytest.mark.parametrize("oldest", [True, False])
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {},
+        # tasks that say nothing about lower requests still show what was used
+        {"cpu_cores": 7.0},
+        {"cpu_cores": None},
+        {"completed": False, "ram_gb": None},
+    ],
+)
+def test_advice_covers_the_largest_need(
+    count: int, oldest: bool, fields: dict[str, Any]
+) -> None:
+    """One task that used more raises the advice, however many used less.
+
+    Args:
+        count: Number of tasks that used less.
+        oldest: Whether the large task is the oldest known one.
+        fields: Fields of the large task that differ.
+    """
+    low = make_samples(max(count, 5), cores_used=1.0, ram_peak_gb=0.2, ram_gb=32.0)
+    values: dict[str, Any] = {"cores_used": 4.0, "ram_peak_gb": 12.0, "ram_gb": 32.0}
+    high = make_samples(1, **(values | fields))
+    assert get_advice(low, ram_gb=32) == Advice(
+        cpu_cores=2, cpu_basis="usage", ram_gb=0.5, ram_basis="usage"
+    )
+    samples = high + low if oldest else low + high
+    assert get_advice(samples, ram_gb=32) == Advice(
+        cpu_cores=5, cpu_basis="usage", ram_gb=15.0, ram_basis="usage"
+    )
 
 
 def test_too_few_samples_give_no_advice() -> None:
@@ -255,7 +283,7 @@ def test_no_less_memory_after_it_ran_out() -> None:
     samples = make_samples(ram_peak_gb=1.0)
     assert get_advice(samples).ram_gb == 1.5
     failed = make_samples(1, completed=False, out_of_memory=True, ram_gb=1.0)
-    assert get_advice(samples + failed) == NONE
+    assert get_advice(samples + failed) == WITHHELD
 
 
 def test_no_memory_with_which_a_task_failed() -> None:
@@ -263,7 +291,9 @@ def test_no_memory_with_which_a_task_failed() -> None:
     samples = make_samples(ram_peak_gb=1.0)
     for ram_gb, expected in [(1.0, 1.5), (1.5, None), (None, 1.5)]:
         failed = make_samples(1, completed=False, ram_gb=ram_gb)
-        assert get_advice(samples + failed).ram_gb == expected
+        advice = get_advice(samples + failed)
+        assert advice.ram_gb == expected
+        assert advice.withheld is (expected is None)
 
 
 def test_more_memory_is_not_an_amount_that_failed() -> None:
@@ -271,7 +301,9 @@ def test_more_memory_is_not_an_amount_that_failed() -> None:
     samples = make_samples(1, completed=False, out_of_memory=True, ram_gb=1.0)
     for ram_gb, expected in [(1.5, 2.0), (2.0, None), (16.0, None)]:
         failed = make_samples(1, completed=False, ram_gb=ram_gb)
-        assert get_advice(samples + failed, ram_gb=1).ram_gb == expected
+        advice = get_advice(samples + failed, ram_gb=1)
+        assert advice.ram_gb == expected
+        assert advice.withheld is (expected is None)
 
 
 def test_failed_tasks_do_not_count_as_samples() -> None:
@@ -279,4 +311,33 @@ def test_failed_tasks_do_not_count_as_samples() -> None:
     failed = make_samples(
         completed=False, out_of_memory=True, cores_used=1.0, ram_gb=None
     )
-    assert get_advice(failed) == NONE
+    assert get_advice(failed) == WITHHELD
+
+
+@pytest.mark.parametrize(
+    ("fields", "requested", "withheld"),
+    [
+        # a task failed with as much, for an unknown reason
+        ({"ram_gb": 4.0}, 4, True),
+        ({"ram_gb": 4.0}, 2, True),
+        ({"ram_gb": 4.0}, 5, False),
+        ({"ram_gb": 4.0}, None, False),
+        ({"ram_gb": None}, 4, False),
+        # memory ran out, but nobody knows how much there was
+        ({"ram_gb": None, "out_of_memory": True}, 4, True),
+        # the request is above what wasn't enough
+        ({"ram_gb": 4.0, "out_of_memory": True}, 5, False),
+    ],
+)
+def test_advice_says_if_it_is_withheld(
+    fields: dict[str, Any], requested: float | None, withheld: bool
+) -> None:
+    """Without advice on memory, a failed task may still cast doubt on the request.
+
+    Args:
+        fields: Fields of the failed task.
+        requested: Requested memory of the new task.
+        withheld: Whether the advice is withheld because of the failed task.
+    """
+    failed = make_samples(1, completed=False, **fields)
+    assert get_advice(failed, ram_gb=requested) == Advice(withheld=withheld)

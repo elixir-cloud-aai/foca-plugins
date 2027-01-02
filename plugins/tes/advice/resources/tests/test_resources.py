@@ -11,12 +11,15 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib.metadata import entry_points
 import json
+import threading
+import time
 from typing import Any
 
 from foca.plugins import Context, Principal, StoreError
 from foca.plugins.base import check_plugin_class
 from foca.plugins.config import PluginsConfig
 from foca.plugins.engine import PluginHost
+from foca.plugins.errors import PipelineFailed
 from foca.plugins.store import MemoryStoreBackend, StoreEntry
 from foca.plugins.testing import (
     PluginHarness,
@@ -112,6 +115,7 @@ class SharedBackend(MemoryStoreBackend):
 
     Attributes:
         broken: Names of the methods that fail.
+        stalled: Methods that hang, each until its event is set.
     """
 
     shared = True
@@ -120,9 +124,10 @@ class SharedBackend(MemoryStoreBackend):
         """Create an empty store that works."""
         super().__init__()
         self.broken: set[str] = set()
+        self.stalled: dict[str, threading.Event] = {}
 
     def _check(self, method: str) -> None:
-        """Fail if the method is broken.
+        """Hang if the method is stalled, and fail if it is broken.
 
         Args:
             method: Name of the method.
@@ -130,6 +135,8 @@ class SharedBackend(MemoryStoreBackend):
         Raises:
             StoreError: It is.
         """
+        if method in self.stalled:
+            self.stalled[method].wait(30)
         if method in self.broken:
             raise StoreError("database down")
 
@@ -194,6 +201,7 @@ class Gateway:
         config: Mapping[str, Any] | None = None,
         store: Mapping[str, Any] | None = None,
         backend: MemoryStoreBackend | None = None,
+        step: Mapping[str, Any] | None = None,
     ) -> None:
         """Start the gateway, with the plugin from its entry point.
 
@@ -201,6 +209,7 @@ class Gateway:
             config: Admin settings of the plugin.
             store: Settings of the store (default: with a key secret).
             backend: Database.
+            step: Settings of the pipeline step that differ.
         """
         secret = {"key_secret": "made up"}
         self.backend = backend or SharedBackend()
@@ -208,7 +217,9 @@ class Gateway:
             PluginsConfig.model_validate(
                 {
                     "available": {PLUGIN_ID: {"config": dict(config or {})}},
-                    "pipeline": [{"id": "advice", "plugin": PLUGIN_ID}],
+                    "pipeline": [
+                        {"id": "advice", "plugin": PLUGIN_ID} | dict(step or {})
+                    ],
                     "defaults": {"store": secret if store is None else dict(store)},
                 }
             ),
@@ -466,6 +477,47 @@ def test_advice_is_not_repeated_after_a_failure(gateway: Gateway) -> None:
     }
 
 
+def test_advice_withheld_after_failures_has_a_reason(gateway: Gateway) -> None:
+    """The owner learns that tasks failed, rather than that the request fits.
+
+    Args:
+        gateway: Gateway.
+    """
+    advice = gateway.run(count=1, state="EXECUTOR_ERROR", measured=None)
+    assert advice == none("failed_tasks")
+    # a request above what wasn't enough is fine, as far as is known
+    gateway.create(task=make_task(ram_gb=17))
+    assert gateway.annotations["request"] == none("few_samples")
+
+
+def test_measured_tasks_that_are_sent_again_stay_apart(gateway: Gateway) -> None:
+    """Tasks as the gateway serves them count for their own scripts.
+
+    Args:
+        gateway: Gateway.
+    """
+
+    def wrap(script: str) -> dict[str, Any]:
+        task = make_task("python", script)
+        own = task["executors"][0]
+        run = "/vol/usage/bin/tes-usage run --executor 1 --out /vol/usage/1.json --"
+        own["command"] = [*run.split(), *own["command"]]
+        install = "tes-usage install --dest /vol/usage/bin --wrapped 1"
+        setup = {"image": "collector", "command": install.split()}
+        return task | {"executors": [setup, own], "volumes": ["/vol/usage"]}
+
+    for _ in range(5):
+        gateway.finish(gateway.create(task=wrap("small.py")))
+    for task, expected in [
+        (wrap("big.py"), none("few_samples")),
+        (wrap("small.py"), ADVICE),
+        # with or without the collector, it is the same tool
+        (make_task("python", "small.py"), ADVICE),
+    ]:
+        gateway.create(task=task)
+        assert gateway.annotations["request"] == expected
+
+
 def test_users_never_get_advice_from_others(gateway: Gateway) -> None:
     """Tasks of other users don't count, whatever they have in common.
 
@@ -651,6 +703,44 @@ def test_store_errors_never_fail_a_request() -> None:
         "response": {"learning": "store_error"},
     }
     gateway.host.close()
+
+
+@pytest.mark.parametrize("method", ["get", "set"])
+def test_stalled_store_fails_no_request_if_the_step_is_skipped(method: str) -> None:
+    """A store that hangs costs the step's timeout, and the task is created.
+
+    With FOCA's default (`on_failure: fail`), the request fails instead, so
+    the README asks for `skip`.
+
+    Args:
+        method: Method of the store that hangs.
+    """
+    release = threading.Event()
+    backend = SharedBackend()
+    task = make_task()
+    for on_failure in ("skip", "fail"):
+        gateway = Gateway(
+            backend=backend, step={"on_failure": on_failure, "timeout": 0.2}
+        )
+        backend.stalled = {method: release}
+        run = gateway.host.start(make_inbound(task), ALICE, request_id="r")
+        run.task_id = "task"
+        start = time.monotonic()
+        try:
+            if on_failure == "fail" and method == "get":
+                with pytest.raises(PipelineFailed):
+                    run.request()
+            else:
+                assert run.request().payload == task
+                for attempt in run.attempts([make_backend("a")]):
+                    attempt.succeeded(make_response(), remote_id="remote")
+        finally:
+            release.set()
+        assert time.monotonic() - start < 5
+        assert "timeout" in {execution.outcome for execution in run.executions}
+        release.clear()
+        backend.stalled = {}
+        gateway.host.close()
 
 
 def test_entries_too_large_for_the_store_never_fail_a_request() -> None:
