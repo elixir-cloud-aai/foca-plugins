@@ -8,6 +8,65 @@ release notes (Breaking changes, Features, Security, Fixes, Documentation,
 Maintenance; empty ones left out), each entry with its issue and pull
 request numbers (see "Releasing" in the docs).
 
+## 0.9.0
+
+Release train with a new, experimental plugin, `tes.advice.resources`, which
+tells task owners how many CPU cores and how much memory to request, from
+their own earlier tasks, and with `tes.data.placement` 0.4.0, which records
+outputs as written once their task completed. Before you use them:
+
+- **`tes.data.placement` 0.4.0 is breaking with proTES:** the app and the
+  worker don't start without a key secret of the plugin store, and setting one
+  for the first time makes all earlier entries of the store unreachable. Read
+  its upgrade notes ([README, "Upgrading", "From
+  0.3.1"](https://github.com/elixir-cloud-aai/foca-plugins/blob/foca-plugin-tes-data-placement-v0.4.0/plugins/tes/data/placement/README.md#from-031)).
+- **You can't add `tes.data.placement` 0.4.0 to the proTES images 0.11.0 and
+  0.12.0:** they contain an older version, which the recipe for [gateway
+  images](https://foca-plugins.readthedocs.io/en/latest/gateway-images/) never
+  replaces. Wait for a proTES release that pins 0.4.0 (planned: 0.13.0), or
+  build proTES with the new pin. Set the key secret for it only together with
+  that upgrade, not before.
+- **Use `tes.advice.resources` from proTES 0.13.0 on, which isn't released
+  yet:** the rules of earlier releases don't allow its advice, and they don't
+  pass measured usage, which most of the advice needs. It also needs the key
+  secret, and a store in a database.
+- **With FOCA 0.24, the extras `[tes]`, `[tes-cache]` and `[experimental]`
+  can't be installed,** as in 0.8.0: they contain `tes.cache.tasks`, which
+  needs FOCA 0.25. The new extra `[tes-advice]` can.
+- **On top of a proTES image, add single plugins that it doesn't contain yet,
+  not extras:** proTES pins a train of its own (0.12.0 has 0.8.0).
+
+The train supports FOCA 0.24 and 0.25 (`foca>=0.24.0,<0.26`), and so do all
+its plugins but `tes.cache.tasks` (`foca>=0.25.0,<0.26`); tested against FOCA
+0.24.0, FOCA 0.25.0 and FOCA's `dev` branch. The `wes` plugins are not part
+of this train. Pins:
+
+- `foca-plugin-generic-metrics-energy-label` 0.1.0
+- `foca-plugin-generic-routing-carbon` 0.1.1
+- `foca-plugin-generic-routing-random` 0.3.1
+- `foca-plugin-tes-advice-resources` 0.1.0 (new)
+- `foca-plugin-tes-cache-tasks` 0.1.0
+- `foca-plugin-tes-data-crypt4gh` 0.2.1
+- `foca-plugin-tes-data-placement` 0.4.0 (was 0.3.1)
+- `foca-plugin-tes-metrics-energy-label` 0.1.0
+- `foca-plugin-tes-metrics-usage` 0.1.0
+- `foca-plugin-tes-routing-carbon` 0.1.1
+- `foca-plugin-tes-routing-distance` 0.3.1
+
+### Breaking changes
+
+- Pin `tes.data.placement` 0.4.0 in the extras `tes`, `tes-data` and
+  `experimental`: with proTES, it needs a key secret of the plugin store; it
+  records outputs as written when their task completes, and drops those of
+  failed or canceled tasks (#145, #206, #213).
+
+### Features
+
+- Pin `tes.advice.resources` 0.1.0 in the extras `tes`, `tes-advice` (new)
+  and `experimental`: it advises the owner of a new task, in the task's
+  provenance, on the CPU cores and memory to request (#110, #173, #175, #211,
+  #213, #215, #216).
+
 ## 0.8.0
 
 Release train with two new, experimental plugins: `tes.metrics.usage`

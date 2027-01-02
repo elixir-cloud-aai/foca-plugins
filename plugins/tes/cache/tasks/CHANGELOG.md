@@ -7,6 +7,12 @@ Security, Fixes, Documentation, Maintenance; empty ones left out), each
 entry with its issue and pull request numbers (see "Releasing" in the
 docs).
 
+## Unreleased
+
+### Documentation
+
+- Say in the README and the design that proTES 0.12.0 is released (#213).
+
 ## 0.1.0
 
 The first release of the plugin (experimental), the counting stage of a job

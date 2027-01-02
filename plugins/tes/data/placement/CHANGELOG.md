@@ -7,7 +7,20 @@ Features, Security, Fixes, Documentation, Maintenance; empty ones left
 out), each entry with its issue and pull request numbers (see "Releasing"
 in the docs).
 
-## Unreleased
+## 0.4.0
+
+The location index follows the tasks: outputs count as written when their
+task completes, not when a backend accepts it, and outputs of failed or
+canceled tasks are dropped. That works on gateways that tell plugins when a
+task finished (proTES 0.11.0 or later). **Breaking with proTES:** the app and
+the worker don't start without a key secret of the plugin store, and setting
+one for the first time makes the index, and all other entries of the store,
+unreachable. Let running workflows finish first, and read the upgrade notes
+([README, "Upgrading", "From
+0.3.1"](https://github.com/elixir-cloud-aai/foca-plugins/blob/foca-plugin-tes-data-placement-v0.4.0/plugins/tes/data/placement/README.md#from-031)).
+It needs FOCA 0.24 or 0.25, as 0.3.1 does. It can't be added to the proTES
+images 0.11.0 and 0.12.0, which contain an older version: wait for a proTES
+release that pins it (planned: 0.13.0), or build proTES with the new pin.
 
 ### Breaking changes
 
@@ -17,7 +30,7 @@ in the docs).
   the app and the worker don't start without it. Setting it for the first time
   makes all earlier entries of the store unreachable, the location index
   included. The worker now loads all available plugins, and needs the files that
-  they check (README, "Upgrading", "From 0.3.1") (#145, #206).
+  they check (README, "Upgrading", "From 0.3.1") (#145, #206, #213).
 
 ### Features
 

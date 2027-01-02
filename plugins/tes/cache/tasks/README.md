@@ -22,7 +22,7 @@ any task.
 | Data transfers | none |
 | Data stored | per owner and pre-key, hashes of input bytes with task identifiers and run times; per task, the hash step's nonce; daily counters (see [Data stored](#data-stored)) |
 | FOCA | 0.25 (`>=0.25.0,<0.26`) |
-| Gateway | proTES 0.12.0 (not released yet) or later (see [Gateway](#gateway)) |
+| Gateway | proTES 0.12.0 or later (see [Gateway](#gateway)) |
 
 The design, its limits and the tests that shaped it are in
 [`DESIGN.md`](https://github.com/elixir-cloud-aai/foca-plugins/blob/dev/plugins/tes/cache/tasks/DESIGN.md).
@@ -251,8 +251,7 @@ output makes the next step miss, where a copy would have kept the bytes.
 The plugin needs a gateway that calls `on_stage_finished`, runs the
 `forward` phase for later stages, and has FOCA 0.25 (which retries refused
 tasks): **proTES 0.12.0 or later**
-([proTES#661](https://github.com/elixir-cloud-aai/proTES/pull/661)), which
-wasn't released yet when this version of the plugin was: 0.11.0 was the latest.
+([proTES#661](https://github.com/elixir-cloud-aai/proTES/pull/661)).
 
 - proTES 0.11.0 and earlier can't run it: they need an older FOCA, which the
   plugin's requirement excludes, so installing both fails. Don't force it:

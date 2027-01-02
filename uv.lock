@@ -1414,7 +1414,7 @@ requires-dist = [
 
 [[package]]
 name = "foca-plugin-tes-data-placement"
-version = "0.3.1"
+version = "0.4.0"
 source = { editable = "plugins/tes/data/placement" }
 dependencies = [
     { name = "foca" },
@@ -1536,7 +1536,7 @@ requires-dist = [
 
 [[package]]
 name = "foca-plugins"
-version = "0.8.0"
+version = "0.9.0"
 source = { editable = "meta" }
 dependencies = [
     { name = "foca" },
@@ -1547,6 +1547,7 @@ experimental = [
     { name = "foca-plugin-generic-metrics-energy-label" },
     { name = "foca-plugin-generic-routing-carbon" },
     { name = "foca-plugin-generic-routing-random" },
+    { name = "foca-plugin-tes-advice-resources" },
     { name = "foca-plugin-tes-cache-tasks" },
     { name = "foca-plugin-tes-data-crypt4gh" },
     { name = "foca-plugin-tes-data-placement" },
@@ -1568,6 +1569,7 @@ generic-routing = [
     { name = "foca-plugin-generic-routing-random" },
 ]
 tes = [
+    { name = "foca-plugin-tes-advice-resources" },
     { name = "foca-plugin-tes-cache-tasks" },
     { name = "foca-plugin-tes-data-crypt4gh" },
     { name = "foca-plugin-tes-data-placement" },
@@ -1575,6 +1577,9 @@ tes = [
     { name = "foca-plugin-tes-metrics-usage" },
     { name = "foca-plugin-tes-routing-carbon" },
     { name = "foca-plugin-tes-routing-distance" },
+]
+tes-advice = [
+    { name = "foca-plugin-tes-advice-resources" },
 ]
 tes-cache = [
     { name = "foca-plugin-tes-cache-tasks" },
@@ -1604,6 +1609,9 @@ requires-dist = [
     { name = "foca-plugin-generic-routing-random", marker = "extra == 'experimental'", editable = "plugins/generic/routing/random" },
     { name = "foca-plugin-generic-routing-random", marker = "extra == 'generic'", editable = "plugins/generic/routing/random" },
     { name = "foca-plugin-generic-routing-random", marker = "extra == 'generic-routing'", editable = "plugins/generic/routing/random" },
+    { name = "foca-plugin-tes-advice-resources", marker = "extra == 'experimental'", editable = "plugins/tes/advice/resources" },
+    { name = "foca-plugin-tes-advice-resources", marker = "extra == 'tes'", editable = "plugins/tes/advice/resources" },
+    { name = "foca-plugin-tes-advice-resources", marker = "extra == 'tes-advice'", editable = "plugins/tes/advice/resources" },
     { name = "foca-plugin-tes-cache-tasks", marker = "extra == 'experimental'", editable = "plugins/tes/cache/tasks" },
     { name = "foca-plugin-tes-cache-tasks", marker = "extra == 'tes'", editable = "plugins/tes/cache/tasks" },
     { name = "foca-plugin-tes-cache-tasks", marker = "extra == 'tes-cache'", editable = "plugins/tes/cache/tasks" },
@@ -1626,7 +1634,7 @@ requires-dist = [
     { name = "foca-plugin-tes-routing-distance", marker = "extra == 'tes'", editable = "plugins/tes/routing/distance" },
     { name = "foca-plugin-tes-routing-distance", marker = "extra == 'tes-routing'", editable = "plugins/tes/routing/distance" },
 ]
-provides-extras = ["generic", "generic-metrics", "generic-routing", "tes", "tes-cache", "tes-data", "tes-metrics", "tes-routing", "wes", "all", "experimental"]
+provides-extras = ["generic", "generic-metrics", "generic-routing", "tes", "tes-advice", "tes-cache", "tes-data", "tes-metrics", "tes-routing", "wes", "all", "experimental"]
 
 [[package]]
 name = "frozenlist"

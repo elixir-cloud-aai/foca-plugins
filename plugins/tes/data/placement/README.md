@@ -476,6 +476,13 @@ for its name). Then:
 
 ### From 0.3.1
 
+**With proTES, upgrade with a release that pins this version** (planned:
+0.13.0), or build proTES with the new pin. The images of proTES 0.11.0 and 0.12.0
+contain an older version, which the recipe for [gateway
+images](https://foca-plugins.readthedocs.io/en/latest/gateway-images/) never
+replaces: it fails with "requirements are unsatisfiable". Do the steps below
+together with that upgrade, not before.
+
 **With proTES, set the key secret of the plugin store first** (see [Finished
 tasks](#finished-tasks), "Requirements with proTES"): the app and the worker
 don't start without it. If the store had none, setting it changes the keys: all
@@ -621,7 +628,9 @@ object may leave its Node).
     different Nodes, the one that ended last wins, by the end that its
     backend reports (the time of the call, if it reports none or one in the
     future). So the clocks of the Nodes must be in sync. If the gateway
-    tells of both ends at the same moment, in two processes, either may win.
+    tells of both ends at the same moment, in two processes, either may win:
+    later tasks may then **read the older file**, without an error, until the
+    path is written again or the entry expires.
     The other Node keeps a copy that the index doesn't name. Outputs are
     recorded path by path: each of the tasks may win some of the paths that
     they share. Writes of one path at the same Node aren't affected (the
