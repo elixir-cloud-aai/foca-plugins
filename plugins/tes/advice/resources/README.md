@@ -317,6 +317,7 @@ plugins:
         alternatives:
           - plugin: tes.advice.resources
       - id: measure
+        on_failure: skip  # if it fails, the task runs unchanged, unmeasured
         alternatives:
           - plugin: tes.metrics.usage
       - id: route

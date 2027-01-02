@@ -628,7 +628,9 @@ object may leave its Node).
     different Nodes, the one that ended last wins, by the end that its
     backend reports (the time of the call, if it reports none or one in the
     future). So the clocks of the Nodes must be in sync. If the gateway
-    tells of both ends at the same moment, in two processes, either may win.
+    tells of both ends at the same moment, in two processes, either may win:
+    later tasks may then **read the older file**, without an error, until the
+    path is written again or the entry expires.
     The other Node keeps a copy that the index doesn't name. Outputs are
     recorded path by path: each of the tasks may win some of the paths that
     they share. Writes of one path at the same Node aren't affected (the
