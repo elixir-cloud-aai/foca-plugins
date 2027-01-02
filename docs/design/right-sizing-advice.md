@@ -203,8 +203,10 @@ keys. So:
   (`plugins.defaults.timeout`, 10 seconds by default), so a stalled database
   delays a request at most that long per phase.
 - **Concurrency:** of two events of the same entry at the same moment, one
-  sample may be lost, and a new tool key may count twice. That affects only advice, never access; the README
-  states it.
+  sample may be lost, and a new tool key may count twice. If the lost sample had
+  the largest need, advice may be too low until another such task finishes. That
+  is accepted, as the store can't prevent it, and advice is never applied by
+  itself; the README states it.
 - **Limits per owner,** so that one owner can't fill the plugin's
   namespace (FOCA's `max_namespace_size`, 16 MiB by default) for everyone:
   at most `max_new_keys` tool keys per `retention` window (default 50),

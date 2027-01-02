@@ -257,6 +257,14 @@ def test_more_memory_only_if_the_request_is_not_known_to_work(
     assert get_advice(samples, ram_gb=4).ram_gb == expected
 
 
+def test_one_completed_task_outweighs_a_larger_one_that_failed() -> None:
+    """A single completed sample is enough, if the operator says so."""
+    samples = make_samples(1, ram_gb=4.0, ram_peak_gb=3.0)
+    samples += make_samples(1, completed=False, out_of_memory=True, ram_gb=64.0)
+    advice = advise(samples, cpu_cores=8, ram_gb=4, min_samples=1, headroom=1.25)
+    assert advice == NONE
+
+
 @pytest.mark.parametrize("requested", [3.9, 2, None])
 def test_memory_known_to_work_counts_for_smaller_requests(
     requested: float | None,

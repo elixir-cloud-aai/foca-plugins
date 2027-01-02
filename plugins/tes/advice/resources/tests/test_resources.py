@@ -8,7 +8,7 @@ the same user gets the advice. All users are made up.
 
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from importlib.metadata import entry_points
 import json
 import threading
@@ -508,6 +508,51 @@ def test_failed_task_shows_what_the_tool_may_need(
     )
     advice = gateway.run(count=0 if newest else 25)
     assert advice == ADVICE | {"cpu_cores": 5, "ram_gb": 10.0}
+
+
+@pytest.mark.parametrize("completed_first", [True, False])
+def test_memory_with_which_a_task_failed_is_remembered(completed_first: bool) -> None:
+    """Nor is it advised once what hid or replaced the failure is forgotten.
+
+    Args:
+        completed_first: Whether the tool completed with as much before, in a
+            task that is no longer among the last ones; otherwise, tasks with
+            more memory failed before, longer than `retention` ago by now.
+    """
+    gateway = Gateway({"samples": 5, "retention": 3600})
+    now = datetime.now(UTC)
+
+    def finish(ram_gb: float, ago: float, cores: float = 1, **fields: Any) -> None:
+        usage = {"executor": 1, "checked": True, "wall_seconds": 100.0}
+        usage |= {"cpu_seconds": 100 * cores, "memory_peak_bytes": 2_000_000_000}
+        gateway.finish(
+            gateway.create(),
+            end_time=now - timedelta(seconds=ago),
+            resources={"cpu_cores": 8, "ram_gb": ram_gb},
+            measured={"source": "task", "complete": True, "executors": [usage]},
+            **fields,
+        )
+
+    if completed_first:
+        finish(2, 3000)
+    else:
+        for ram_gb in (4, 5, 6, 7, 8):
+            # still known when the next task fails, but not in the end
+            finish(ram_gb, 3599.5, state="EXECUTOR_ERROR")
+    # the failed task that used the most cores
+    finish(3, 2000, cores=2, state="EXECUTOR_ERROR")
+    time.sleep(0 if completed_first else 0.6)
+    for i in range(5):
+        finish(16, 1000 - i)
+    gateway.create()
+    # 2.5 GB would be less than what wasn't enough
+    assert gateway.annotations["request"] == {
+        "cpu_cores": 3,
+        "cpu_basis": "usage",
+        "advice": "given",
+        "reason": "failed_tasks",
+    }
+    gateway.host.close()
 
 
 def test_advice_withheld_after_failures_has_a_reason(gateway: Gateway) -> None:

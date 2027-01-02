@@ -337,7 +337,7 @@ def make_command(*command: str) -> dict[str, Any]:
         lambda n: make_command("/" * n),
         lambda n: make_command("sh", *["-a"] * (n // 4)),
         lambda n: make_command("sh", "x" * n),
-        lambda n: make_wrapped(*[["sh", "-c", "x"]] * (n // 100)),
+        lambda n: make_wrapped(*[["sh", "-c", "x"]] * (n // 10)),
     ],
 )
 def test_time_grows_with_the_length_only(
@@ -362,7 +362,9 @@ def test_time_grows_with_the_length_only(
             times.append(time.process_time() - start)
         return min(times)
 
-    assert measure(80_000) < 24 * measure(10_000) + 0.05
+    # at least 0.2 ms, as less can't be measured well; a slowdown that stays below
+    # 24 times that (5 ms) wouldn't matter
+    assert measure(80_000) < 24 * max(measure(10_000), 0.0002)
 
 
 def test_long_values_are_skipped() -> None:

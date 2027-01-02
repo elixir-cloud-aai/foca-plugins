@@ -10,7 +10,7 @@ from dataclasses import dataclass
 import math
 from statistics import median
 
-from foca_plugins.tes.advice.resources.stats import Sample
+from foca_plugins.tes.advice.resources.stats import Sample, find_suspects
 
 MIN_SPEEDUP = 0.2
 """Share of the run time that more cores must save to be worth it."""
@@ -297,7 +297,7 @@ def advise(
         ram = _ram_after_failure(failed, completed, ram_gb, headroom)
         ram_basis = "out_of_memory"
     # a task with as little memory failed, maybe for lack of it
-    failed_with = max((s.ram_gb or 0 for s in samples if s.unexplained), default=0)
+    failed_with = max((s.ram_gb or 0 for s in find_suspects(samples)), default=0)
     if ram is not None and ram <= failed_with:
         ram, withheld = None, True
     elif ram is None and ram_gb is not None and ram_gb <= failed_with:

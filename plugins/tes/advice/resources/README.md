@@ -114,7 +114,7 @@ Only tasks that completed count towards `min_samples`. Tasks that failed
 (`EXECUTOR_ERROR`) count as far as they may have lacked memory: less memory is
 never advised while a task whose memory ran out is among the last ones, nor as
 little as a task had that failed for an unknown reason, or earlier for lack of memory,
-if the tool never completed with that little (of such tasks, the last one of each of the five
+if no known task completed with that little (of such tasks, the last one of each of the five
 largest amounts of memory is kept, on top of `samples`). Canceled and preempted tasks, and those with
 `SYSTEM_ERROR`, don't count.
 
@@ -204,7 +204,8 @@ cleaned up with the user's tasks.
   usage doesn't count.
 - **The same moment:** if two tasks of one user and tool finish at the same
   moment, one of them may not count, and a new tool may count twice towards
-  `max_new_keys`, as the store has no transactions.
+  `max_new_keys`, as the store has no transactions. If the one that doesn't
+  count needed the most, advice may be too low until another such task finishes.
 - **Failures of the store:** a tool or task whose entry couldn't be written
   still counts towards the owner's limit until the window ends.
 
