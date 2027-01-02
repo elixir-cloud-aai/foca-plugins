@@ -214,6 +214,22 @@ def test_more_memory_only_if_the_request_is_not_known_to_work(
     assert get_advice(samples, ram_gb=4).ram_gb == expected
 
 
+@pytest.mark.parametrize("requested", [3.9, 2, None])
+def test_memory_known_to_work_counts_for_smaller_requests(
+    requested: float | None,
+) -> None:
+    """A much larger task doesn't drive up requests below what is known to work.
+
+    Args:
+        requested: Requested memory.
+    """
+    samples = make_samples(19, ram_gb=4.0)
+    samples += make_samples(1, completed=False, out_of_memory=True, ram_gb=64.0)
+    assert get_advice(samples, ram_gb=requested).ram_gb is None
+    samples += make_samples(1, completed=False, out_of_memory=True, ram_gb=4.0)
+    assert get_advice(samples, ram_gb=requested).ram_gb == 8.0
+
+
 def test_completed_tasks_that_ran_out_of_memory_prove_nothing() -> None:
     """Tasks that completed although memory ran out don't show that it is enough."""
     samples = make_samples(ram_gb=4.0, out_of_memory=True)

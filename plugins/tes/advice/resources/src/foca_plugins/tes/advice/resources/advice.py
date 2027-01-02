@@ -149,18 +149,21 @@ def _failures(
         min_samples: Fewest completed tasks that show that memory is enough.
 
     Returns:
-        All of them; only those with no more memory than requested if enough
-        tasks completed with no more than that: then, a larger task (e.g.,
-        another step that counts as the same tool) says nothing about it.
+        Those with no more memory than is known to be enough, or than is
+        requested, if that is more: a larger task (e.g., another step that
+        counts as the same tool) says nothing about such requests. All if no
+        memory is known to be enough.
     """
     failed = [s for s in samples if s.out_of_memory]
-    if ram is None:
-        return failed
-    small = [s for s in samples if s.ram_gb is not None and s.ram_gb <= ram]
-    enough = [s for s in small if s.completed and not s.out_of_memory]
+    enough = sorted(
+        s.ram_gb
+        for s in samples
+        if s.completed and not s.out_of_memory and s.ram_gb is not None
+    )
     if len(enough) < min_samples:
         return failed
-    return [s for s in small if s.out_of_memory]
+    most = max(enough[min_samples - 1], ram or 0)
+    return [s for s in failed if s.ram_gb is not None and s.ram_gb <= most]
 
 
 def _ram_after_failure(

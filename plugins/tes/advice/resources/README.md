@@ -87,7 +87,7 @@ From the last `samples` finished tasks of the user and tool:
 | Fewer cores (`cpu_basis: usage`) | the cores that 95% of the tasks didn't exceed, times `headroom`, rounded up, are at least one core less than requested | measured usage of `min_samples` tasks that had at least as many cores as this one requests |
 | Fewer cores (`cpu_basis: run_times`) | with fewer cores, the median run time was so close that the requested ones save less than 20% of it; only without enough measured usage | `min_samples` tasks each with both numbers of cores |
 | Less memory (`ram_basis: usage`) | the request is at least 1.5 times, and at least 1 GB more than, the memory peak that 95% of the tasks didn't exceed, times `headroom`, rounded up to 0.5 GB | as for cores |
-| More memory (`ram_basis: out_of_memory`) | memory ran out in one of the tasks, and the request isn't above what that task had: twice that, or the peak times `headroom` if that is more. Tasks with more memory than requested don't count here if `min_samples` tasks completed with no more than requested | measured OOM kills, in one task |
+| More memory (`ram_basis: out_of_memory`) | memory ran out in one of the tasks, and the request isn't above what that task had: twice that, or the peak times `headroom` if that is more. Once `min_samples` tasks completed without running out of memory, tasks that had more memory than these, and than requested, don't count here | measured OOM kills, in one task |
 
 With fewer than about 20 tasks, "95% of the tasks" means all of them.
 

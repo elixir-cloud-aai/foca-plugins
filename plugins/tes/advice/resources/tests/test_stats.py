@@ -413,6 +413,23 @@ def test_failed_tasks_count_if_they_may_have_lacked_memory() -> None:
     assert names(store) == ["good", "killed", "small"]
 
 
+@pytest.mark.parametrize("order", [(4, 64), (64, 4)])
+def test_all_early_failures_are_kept_until_a_task_completes(
+    order: tuple[int, int],
+) -> None:
+    """Which failures matter is known only once a task completed.
+
+    Args:
+        order: Memory of the failed tasks.
+    """
+    store = make_store()
+    for ram_gb in order:
+        assert fail(store, f"{ram_gb} GB", ram_gb)
+    assert names(store) == [f"{ram_gb} GB" for ram_gb in order]
+    assert fail(store, "good", 32, completed=True)
+    assert names(store) == ["4 GB", "good"]
+
+
 def test_owner_may_add_limited_entries() -> None:
     """Only new entries count towards the limit of an owner."""
     store = make_store()

@@ -14,7 +14,6 @@ which makes the advice a little less informed, never wrong.
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-import math
 from typing import Any
 
 from foca.plugins import Store
@@ -331,16 +330,17 @@ def _relevant(samples: Sequence[Sample]) -> list[Sample]:
         samples: Samples of a tool.
 
     Returns:
-        The samples, in order, with at most one that is `unexplained`: the
-        one with the most memory of the suspects.
+        The samples, in order. Of those that are `unexplained`, only the
+        suspect with the most memory; all with known memory while no task
+        completed, as it isn't known yet which are suspects.
     """
     enough = [s.ram_gb for s in samples if s.completed and s.ram_gb is not None]
+    if not enough:
+        return [s for s in samples if not s.unexplained or s.ram_gb is not None]
     suspects = {
         s.ram_gb: s
         for s in samples
-        if s.unexplained
-        and s.ram_gb is not None
-        and s.ram_gb < min(enough, default=math.inf)
+        if s.unexplained and s.ram_gb is not None and s.ram_gb < min(enough)
     }
     kept = suspects[max(suspects)] if suspects else None
     return [s for s in samples if not s.unexplained or s is kept]

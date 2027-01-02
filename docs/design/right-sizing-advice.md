@@ -154,7 +154,8 @@ releases have no usage at all. So a task that failed for an unknown reason is a
 suspect as long as no task of the tool completed with as little memory: the
 plugin never advises as little as it had. Otherwise an owner who follows too
 low an advice, and whose task fails, would get the same advice again. Of such
-tasks, only the one with the most memory is kept. `CANCELED`, `PREEMPTED` and
+tasks, only the one with the most memory is kept (all until the first task of
+the tool completes, as only then it is known which matter). `CANCELED`, `PREEMPTED` and
 `SYSTEM_ERROR` tasks are left out: they say nothing about what the tool needs.
 
 The plugin store (FOCA's, kept in proTES' database) has `get`, `set`,
@@ -289,8 +290,8 @@ others constants of the code):
   request more: twice what that task had, or the peak times `headroom` if
   larger; one sample is enough. It is not given if the new request is above
   what that task had already, or it would grow with each request. Tasks with
-  more memory than requested are left out if `min_samples` tasks completed with
-  no more than requested: one unusually large task, or another step that counts
+  more memory than requested, and than `min_samples` tasks completed with, are
+  left out: one unusually large task, or another step that counts
   as the same tool, mustn't drive up small requests that work. Advice to
   request less memory is withheld while such a sample is among the recent ones.
 - **Allocation only:** if the owner ran the tool with different core
