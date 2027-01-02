@@ -138,6 +138,31 @@ def _cores_by_run_time(
     return None
 
 
+def _failures(
+    samples: Sequence[Sample], ram: float | None, min_samples: int
+) -> list[Sample]:
+    """Get the tasks whose memory ran out that matter for a request.
+
+    Args:
+        samples: Samples.
+        ram: Requested memory in GB, if any.
+        min_samples: Fewest completed tasks that show that memory is enough.
+
+    Returns:
+        All of them; only those with no more memory than requested if enough
+        tasks completed with no more than that: then, a larger task (e.g.,
+        another step that counts as the same tool) says nothing about it.
+    """
+    failed = [s for s in samples if s.out_of_memory]
+    if ram is None:
+        return failed
+    small = [s for s in samples if s.ram_gb is not None and s.ram_gb <= ram]
+    enough = [s for s in small if s.completed and not s.out_of_memory]
+    if len(enough) < min_samples:
+        return failed
+    return [s for s in small if s.out_of_memory]
+
+
 def _ram_after_failure(
     samples: Sequence[Sample], ram: float | None, headroom: float
 ) -> float | None:
@@ -218,9 +243,9 @@ def advise(
         if cores is not None and cpu_cores - cores < 1:
             cores = None
     ram, ram_basis = None, "usage"
-    failed = [s for s in samples if s.out_of_memory]
-    if failed:
+    if any(s.out_of_memory for s in samples):
         # no advice to request less while such a task is among the recent ones
+        failed = _failures(samples, ram_gb, min_samples)
         ram, ram_basis = _ram_after_failure(failed, ram_gb, headroom), "out_of_memory"
     elif ram_gb is not None:
         ram = _ram_by_usage(comparable, ram_gb, min_samples, headroom)

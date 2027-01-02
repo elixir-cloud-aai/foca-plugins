@@ -185,6 +185,42 @@ def test_more_memory_after_it_ran_out(
     assert advice.ram_basis == (None if expected is None else "out_of_memory")
 
 
+@pytest.mark.parametrize(
+    ("completed", "failed", "expected"),
+    [
+        # the tool usually runs with 4 GB: one large task says nothing of it
+        (19, [64.0], None),
+        (5, [64.0], None),
+        (4, [64.0], 128.0),
+        # memory also ran out with what is requested: that counts, only
+        (19, [4.0], 8.0),
+        (19, [4.0, 64.0], 8.0),
+        (19, [None], None),
+    ],
+)
+def test_more_memory_only_if_the_request_is_not_known_to_work(
+    completed: int, failed: list[float | None], expected: float | None
+) -> None:
+    """Enough completed tasks with no more memory outweigh larger ones that failed.
+
+    Args:
+        completed: Number of tasks that completed with 4 GB.
+        failed: Requested memory of the tasks whose memory ran out.
+        expected: Advised memory for a request of 4 GB.
+    """
+    samples = make_samples(completed, ram_gb=4.0)
+    for ram_gb in failed:
+        samples += make_samples(1, completed=False, out_of_memory=True, ram_gb=ram_gb)
+    assert get_advice(samples, ram_gb=4).ram_gb == expected
+
+
+def test_completed_tasks_that_ran_out_of_memory_prove_nothing() -> None:
+    """Tasks that completed although memory ran out don't show that it is enough."""
+    samples = make_samples(ram_gb=4.0, out_of_memory=True)
+    samples += make_samples(1, completed=False, out_of_memory=True, ram_gb=8.0)
+    assert get_advice(samples, ram_gb=4).ram_gb == 16.0
+
+
 def test_no_less_memory_after_it_ran_out() -> None:
     """Less memory isn't advised while a task that ran out is among the samples."""
     samples = make_samples(ram_peak_gb=1.0)

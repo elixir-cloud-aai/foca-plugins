@@ -393,10 +393,12 @@ def fail(store: Store, name: str, ram_gb: float | None, **fields: Any) -> bool:
 def test_failed_tasks_count_if_they_may_have_lacked_memory() -> None:
     """Only those with less memory than all completed ones, and one of them."""
     store = make_store()
-    # nothing is known of the tool: no entry, which would count for the owner
-    assert not fail(store, "first", 1)
+    # no entry, which would count for the owner, without anything to keep
+    assert not fail(store, "first", None)
     assert names(store) is None
+    assert fail(store, "1 GB", 1)
     assert fail(store, "good", 8, completed=True)
+    assert names(store) == ["1 GB", "good"]
     assert not fail(store, "other reason", 8)
     assert not fail(store, "unknown", None)
     assert fail(store, "4 GB", 4)
@@ -421,6 +423,56 @@ def test_owner_may_add_limited_entries() -> None:
     assert store.get("k3") is None
     assert add(store, "e", key="k2")
     assert add(store, "f", key="k3", budget="of another owner")
+
+
+def test_entries_in_use_count_again_in_each_window() -> None:
+    """Entries kept by new samples don't add up over the windows of the limit."""
+    backend = MemoryStoreBackend()
+    alive = []
+    for window in range(5):
+        now = NOW + timedelta(days=9 * window)
+        store = make_store(clock=now, backend=backend)
+        for index in range(10):
+            sample = Sample(task=f"{window}-{index}", end=int(now.timestamp()))
+            add_sample(
+                store,
+                f"k{index}" if index < 2 else f"k{window}-{index}",
+                sample,
+                budget="b",
+                max_keys=4,
+                limit=3,
+                retention=10 * DAY,
+                now=now,
+            )
+        keys = [f"k{w}-{i}" for w in range(5) for i in range(10)] + ["k0", "k1"]
+        alive.append(sum(store.get(key) is not None for key in keys))
+    assert alive[0] == 4
+    assert max(alive) <= 3 * 4
+    # the oldest entry in use was counted again, so less room was left
+    assert alive[-1] <= alive[1]
+
+
+def test_entry_in_use_needs_room_in_the_next_window() -> None:
+    """An entry that lasted for a window is extended only within the limit."""
+    backend = MemoryStoreBackend()
+    for days, budget, counts in [(0, "b", True), (9, "b", True), (11, "full", False)]:
+        now = NOW + timedelta(days=days)
+        store = make_store(clock=now, backend=backend)
+        store.increment("full", ttl=DAY, limit=1)
+        sample = Sample(task=str(days), end=int(now.timestamp()))
+        assert counts is add_sample(
+            store,
+            "k",
+            sample,
+            budget=budget,
+            max_keys=1,
+            limit=3,
+            retention=10 * DAY,
+            now=now,
+        )
+    samples = read_samples(store, "k", 10 * DAY, now)
+    assert samples is not None
+    assert [sample.task for sample in samples] == ["9"]
 
 
 def test_full_entry_fits_into_the_store() -> None:
@@ -455,7 +507,16 @@ def test_full_entry_fits_into_the_store() -> None:
 
 
 @pytest.mark.parametrize(
-    "stored", ["x", 3, [1], [[]], [["a", 1, 1]], [["a", "1", 1, 1, 1, 1, 1, 1, 0]]]
+    "stored",
+    [
+        "x",
+        3,
+        [1],
+        {},
+        {"since": "x", "samples": "x"},
+        {"since": 1e18, "samples": [1, [], ["a", 1, 1]]},
+        {"since": 1, "samples": [["a", "1", 1, 1, 1, 1, 1, 1, 0]]},
+    ],
 )
 def test_invalid_entries_are_ignored(stored: Any) -> None:
     """Entries of another shape give no samples, and are replaced.

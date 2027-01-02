@@ -15,12 +15,17 @@ from typing import Any, NamedTuple
 INTERPRETERS = ("python", "Rscript", "bash", "sh", "perl", "java", "node")
 """Programs that run scripts, by default; without version, cf. `_known()`."""
 
-_VERSION = re.compile(r"[0-9.]+$")
-"""Version at the end of the name of an interpreter (e.g., `python3.13`)."""
+_VERSION = "0123456789."
+"""Characters of a version at the end of a name (e.g., `python3.13`)."""
+
+MAX_LENGTH = 4096
+"""Longest image, program, option and script that are looked at."""
 
 
 class _Options(NamedTuple):
     """Options of an interpreter that matter for finding its script.
+
+    Clients choose the arguments, so the patterns must take linear time.
 
     Attributes:
         code: Pattern of the options that take the code itself, or read it
@@ -34,7 +39,9 @@ class _Options(NamedTuple):
 
 
 _SHELL = _Options(
-    r"[-+][A-Za-z]*[cs][A-Za-z]*|-",
+    # `[A-Zabd-rt-z]`: letters without `c` and `s`, as `[A-Za-z]*[cs]` takes
+    # quadratic time for a long argument that doesn't match in the end
+    r"[-+][A-Zabd-rt-z]*[cs][A-Za-z]*|-",
     r"[-+][A-Za-z]*[oO]|--rcfile|--init-file",
 )
 _OPTIONS = {
@@ -78,7 +85,7 @@ def _known(program: str, interpreters: Collection[str]) -> str | None:
         The name as listed, also if the program's has a version (e.g.,
         `python` for `python3.13`); `None` if it is no interpreter.
     """
-    for name in (program, _VERSION.sub("", program)):
+    for name in (program, program.rstrip(_VERSION)):
         if name in interpreters:
             return name
     return None
@@ -93,17 +100,20 @@ def _script(interpreter: str, arguments: Sequence[str]) -> str | None:
 
     Returns:
         Last path component of the first argument that is neither an option
-        nor the value of one; `None` if there is none, or if the code is
-        given inline (e.g., `sh -c`) or on the standard input.
+        nor the value of one; `None` if there is none, if the code is given
+        inline (e.g., `sh -c`) or on the standard input, or if an argument
+        before it, or itself, is too long.
     """
-    options = _OPTIONS.get(_VERSION.sub("", interpreter), _OTHER)
+    options = _OPTIONS.get(interpreter.rstrip(_VERSION), _OTHER)
     skip = False
     for position, argument in enumerate(arguments):
         if skip:
             skip = False
+        elif len(argument) > MAX_LENGTH:
+            return None
         elif argument == "--":
-            rest = arguments[position + 1 :]
-            return (_name(rest[0]) or None) if rest else None
+            script = "".join(arguments[position + 1 : position + 2])
+            return (_name(script) or None) if len(script) <= MAX_LENGTH else None
         elif re.fullmatch(options.value, argument):
             skip = True
         elif re.fullmatch(options.code, argument, re.DOTALL):
@@ -122,7 +132,7 @@ def _executor_tool(executor: Any, interpreters: Collection[str]) -> list[str] | 
 
     Returns:
         Image, program and, for interpreters, script; `None` if the
-        executor is invalid or its script is unknown.
+        executor is invalid, its script is unknown, or a name is too long.
     """
     if not isinstance(executor, Mapping):
         return None
@@ -132,7 +142,7 @@ def _executor_tool(executor: Any, interpreters: Collection[str]) -> list[str] | 
     if not image or not all(isinstance(part, str) for part in (image, *command)):
         return None
     program = _name(command[0])
-    if not program:
+    if not program or max(len(program), len(image)) > MAX_LENGTH:
         return None
     interpreter = _known(program, interpreters)
     if interpreter is None:

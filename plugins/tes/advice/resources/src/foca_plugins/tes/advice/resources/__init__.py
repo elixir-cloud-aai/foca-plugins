@@ -81,9 +81,10 @@ class ResourcesConfig(BaseModel):
             store's `max_ttl`.
         pending_ttl: Seconds for which the plugin waits for a task to
             finish; tasks that take longer don't count.
-        max_new_keys: Most tools that one owner may add within `retention`.
-        max_pending: Most tasks of one owner that the plugin waits for
-            within `pending_ttl`.
+        max_new_keys: Most tools of one owner that count within `retention`:
+            new ones, and ones in use for longer than that.
+        max_pending: Most tasks of one owner that the plugin notes within
+            `pending_ttl`, also those that have finished.
         single_user_clients: Service clients that serve a single user each:
             only their tasks may be used if they name no user they act for.
         interpreters: Programs whose script counts as the tool; names
@@ -149,8 +150,8 @@ class Resources(Plugin[ResourcesConfig, ResourcesParams]):
         "Per task that hasn't finished, by a keyed hash of its identifier:"
         " the keyed hashes of its user and tool, and of its owner, for up to"
         " 'pending_ttl'",
-        "Per owner (keyed hash): the number of tools added, for up to"
-        " 'retention', and of tasks waited for, for up to 'pending_ttl'",
+        "Per owner (keyed hash): the number of tools counted, for up"
+        " to 'retention', and of tasks noted, for up to 'pending_ttl'",
         "Advice in the provenance of the owner's tasks (CPU cores, memory and"
         " what they come from), kept as long as the task",
     )

@@ -36,7 +36,7 @@ the event:
 | Field | Use |
 | --- | --- |
 | `task_id` | joins the event to what the plugin noted when the task was created |
-| `user_id`, `acting_for` | tasks without owner don't count; the scope itself comes from the caller (see [Scopes](#scopes)) |
+| `user_id` | tasks without owner don't count; the scope itself comes from the caller (see [Scopes](#scopes)) |
 | `state` | which tasks count (see [Statistics](#statistics)) |
 | `run_seconds` | run time, for the allocation-only rule |
 | `end_time` | which samples are the latest, and when they age out |
@@ -56,7 +56,9 @@ or digest) and the last path component of `command[0]` (for example,
 `samtools`); if that is an interpreter of the setting `interpreters`, also the
 last path component of the script, so that different scripts run by one
 interpreter don't share advice. The script is the first argument that is
-neither an option nor the value of one (`bash -euo pipefail run.sh`). No other
+neither an option nor the value of one (`bash -euo pipefail run.sh`). Names
+longer than 4096 characters are refused, and matching takes linear time, as
+clients choose the command. No other
 arguments go into the key, and the key is only ever stored as a keyed hash.
 
 Tasks with inline code (`sh -c "..."`, `python -c "..."`) have no tool key, and
@@ -163,8 +165,9 @@ keys. So:
   (20 by default, at most 40, so that the entry fits FOCA's default
   `max_entry_size` of 4 KiB), each with the start of a keyed hash of its task
   and the task's end: those of the tasks that ended last, whatever the order in
-  which events arrive. Creating a task costs one `get`, a finished task two
-  `get`, one `set` and one `delete`. Separate entries per sample and a
+  which events arrive. Creating a task costs one `get`, one `increment` and one
+  `set`; a finished task two `get`, one `set` and one `delete`, and an
+  `increment` when its tool counts towards the owner's limit. Separate entries per sample and a
   precomputed summary would need a call per sample in the event hook, and
   lose as much if two events come at the same moment.
 - **Deduplication:** events may come more than once; a task that is already
@@ -180,15 +183,17 @@ keys. So:
   namespace (FOCA's `max_namespace_size`, 16 MiB by default) for everyone:
   at most `max_new_keys` tool keys per `retention` window (default 50),
   counted in the event hook when a key gets its first sample (`command[0]` is
-  free text, so a daily limit wouldn't do); and at most `max_pending` pending
-  entries per `pending_ttl` window (default 1000; tasks beyond it get no
-  sample). Both count per owner as proTES stores it, not per user that a client
+  free text, so a daily limit wouldn't do), and again with the first sample after
+  each `retention`: samples extend the entry, so keys in use would else add up
+  without limit; and at most `max_pending` pending entries per `pending_ttl`
+  window (default 1000, finished tasks included; tasks beyond it get no sample). Both count per owner as proTES stores it, not per user that a client
   names, as such names are the client's word. As the windows are fixed, entries
-  of one window can still be live in the next, so one owner holds at most about
-  twice the limits, about 0.8 MB: the default namespace serves about 20 such
-  owners, and operators size it for the owners they expect.
-- **Errors:** store errors in the `request` phase, including a full
-  namespace, are recorded as annotations, never raised; in the event hook,
+  of one window can still be live in the next, so one owner holds at most three
+  times as many tool keys and twice as many pending entries, about 0.9 MB: the
+  default namespace serves more than 15 such owners, and operators size it for the owners they expect.
+- **Errors:** store errors in the phases `request` (which only reads) and
+  `response` (for example, a full namespace) are recorded as annotations, never
+  raised; in the event hook,
   which gets no context, they are logged (proTES logs them without the
   event) and the task gives no sample.
 - **Keys** are made with `store.key_for()`; every entry expires after
@@ -252,7 +257,8 @@ that plugins must not annotate personal data, with one exception since
 [elixir-cloud-aai/protes#676](https://github.com/elixir-cloud-aai/protes/pull/676)
 ("Personal data in annotations" on its operations page): data derived only from
 earlier tasks of the same owner, and, for service clients, of the same named
-user. The provenance is served to the task's owner only and deleted with the
+user. Releases up to 0.12.0 have no such exception, so the README names them as
+working, but not as allowed by proTES' rules. The provenance is served to the task's owner only and deleted with the
 task. The annotation is kept minimal, as the exception asks: the advised values
 and their basis, no counts, and no values that they come from. It is stored with
 the task, so it lasts as long as the task, not only `retention`; the plugin
@@ -282,7 +288,10 @@ others constants of the code):
 - **Memory ran out** (OOM kills) in a recent sample: the advice is to
   request more: twice what that task had, or the peak times `headroom` if
   larger; one sample is enough. It is not given if the new request is above
-  what that task had already, or it would grow with each request. Advice to
+  what that task had already, or it would grow with each request. Tasks with
+  more memory than requested are left out if `min_samples` tasks completed with
+  no more than requested: one unusually large task, or another step that counts
+  as the same tool, mustn't drive up small requests that work. Advice to
   request less memory is withheld while such a sample is among the recent ones.
 - **Allocation only:** if the owner ran the tool with different core
   counts (each at least `min_samples` times) and the median run time with

@@ -14,6 +14,7 @@ which makes the advice a little less informed, never wrong.
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+import math
 from typing import Any
 
 from foca.plugins import Store
@@ -268,6 +269,36 @@ def make_sample(event: Any, task: str, now: datetime) -> Sample | None:
     )
 
 
+def _read(
+    store: Store, key: str, retention: float, now: datetime
+) -> tuple[float | None, list[Sample] | None]:
+    """Read the entry of a tool.
+
+    Args:
+        store: The plugin's store.
+        key: Key of the entry.
+        retention: Seconds for which samples count, from the task's end.
+        now: Current time.
+
+    Returns:
+        When the entry last counted towards the owner's limit (`None` if
+        unknown), and its samples (cf. `read_samples()`).
+
+    Raises:
+        foca.plugins.StoreError: The store failed.
+    """
+    stored = store.get(key)
+    if stored is None:
+        return None, None
+    entry = stored if isinstance(stored, Mapping) else {}
+    values = entry.get("samples")
+    samples = map(Sample.load, values if isinstance(values, list) else [])
+    oldest = now.timestamp() - min(retention, store.max_ttl)
+    return number(entry.get("since"), now.timestamp()), [
+        s for s in samples if s is not None and s.end >= oldest
+    ]
+
+
 def read_samples(
     store: Store, key: str, retention: float, now: datetime
 ) -> list[Sample] | None:
@@ -285,12 +316,7 @@ def read_samples(
     Raises:
         foca.plugins.StoreError: The store failed.
     """
-    stored = store.get(key)
-    if stored is None:
-        return None
-    samples = map(Sample.load, stored if isinstance(stored, list) else [])
-    oldest = now.timestamp() - min(retention, store.max_ttl)
-    return [s for s in samples if s is not None and s.end >= oldest]
+    return _read(store, key, retention, now)[1]
 
 
 def _relevant(samples: Sequence[Sample]) -> list[Sample]:
@@ -312,7 +338,9 @@ def _relevant(samples: Sequence[Sample]) -> list[Sample]:
     suspects = {
         s.ram_gb: s
         for s in samples
-        if s.unexplained and s.ram_gb is not None and s.ram_gb < min(enough, default=0)
+        if s.unexplained
+        and s.ram_gb is not None
+        and s.ram_gb < min(enough, default=math.inf)
     }
     kept = suspects[max(suspects)] if suspects else None
     return [s for s in samples if not s.unexplained or s is kept]
@@ -336,7 +364,10 @@ def add_sample(
         key: Key of the entry.
         sample: Sample.
         budget: Key of the counter of the owner's entries.
-        max_keys: Most entries that the owner may add within `retention`.
+        max_keys: Most entries that the owner may have counted within
+            `retention`. An entry counts when it is added, and again with the
+            first sample after each `retention`: each sample extends it, so
+            entries in use would else add up without limit.
         limit: Most samples that are kept: those of the tasks that ended
             last, in whatever order their events come.
         retention: Seconds for which samples are kept, from the task's end.
@@ -345,23 +376,23 @@ def add_sample(
     Returns:
         Whether the sample is, or was already, taken into account; `False`
         if it says nothing (cf. `_relevant()`), if its task ended before all
-        that are kept, or if the owner may add no more entries.
+        that are kept, or if the owner may have no more entries.
 
     Raises:
         foca.plugins.StoreError: The store failed.
         ValueError: The entry is larger than the store allows.
     """
-    samples = read_samples(store, key, retention, now)
-    if samples is None:
-        if sample.unexplained:
-            return False
-        if store.increment(budget, ttl=retention, limit=max_keys) is None:
-            return False
-        samples = []
-    if any(known.task == sample.task for known in samples):
+    since, known = _read(store, key, retention, now)
+    samples = known or []
+    if any(s.task == sample.task for s in samples):
         return True
     samples = _relevant(sorted([*samples, sample], key=lambda s: s.end)[-limit:])
     if sample not in samples:
         return False
-    store.set(key, [s.dump() for s in samples], ttl=retention)
+    if since is None or now.timestamp() - since >= min(retention, store.max_ttl):
+        if store.increment(budget, ttl=retention, limit=max_keys) is None:
+            return False
+        since = int(now.timestamp())
+    entry = {"since": since, "samples": [s.dump() for s in samples]}
+    store.set(key, entry, ttl=retention)
     return True

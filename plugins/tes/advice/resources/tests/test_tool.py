@@ -1,6 +1,7 @@
 """Tests of the tool that a TES task runs (`tool.py`)."""
 
 import json
+import time
 from typing import Any
 
 import pytest
@@ -122,3 +123,38 @@ def test_invalid_tasks_have_no_tool(task: Any) -> None:
         task: Invalid task.
     """
     assert task_tool(task, INTERPRETERS) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["1" * 1_000_000 + "x"],
+        ["python" + "3." * 500_000 + "x", "run.py"],
+        ["sh", "-" + "c" * 1_000_000 + "!"],
+        ["sh", "-" + "a" * 1_000_000 + "!"],
+        ["sh", "-" + "o" * 1_000_000 + "!"],
+        ["python", "-" + "a" * 1_000_000 + "!"],
+        ["perl", "-" + "1" * 1_000_000 + "!"],
+        ["/" * 1_000_000],
+        ["sh", *["-a"] * 300_000],
+        ["sh", "x" * 1_000_000],
+    ],
+)
+def test_long_commands_take_no_time(command: list[str]) -> None:
+    """Long commands have no tool, and don't keep the gateway busy.
+
+    Args:
+        command: Command of about 1 MB.
+    """
+    start = time.process_time()
+    assert (
+        task_tool({"executors": [{"image": "image", "command": command}]}, INTERPRETERS)
+        is None
+    )
+    assert time.process_time() - start < 2
+
+
+def test_long_values_are_skipped() -> None:
+    """The value of an option may be long, as it isn't looked at."""
+    assert tool(["java", "-cp", "a.jar:" * 10_000, "Main"]) == tool(["java", "Main"])
+    assert tool(["samtools"], image="i" * 10_000) is None

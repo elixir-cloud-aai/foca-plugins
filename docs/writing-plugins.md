@@ -106,7 +106,8 @@ instance serves all requests from several threads; idempotent `setup()`):
   gateways that allow it and show annotations to the owner only, within the
   limits of proTES' [Personal data in
   annotations](https://github.com/elixir-cloud-aai/proTES/blob/dev/docs/operations.md#personal-data-in-annotations)
-  (as `tes.advice.resources` does).
+  (as `tes.advice.resources` does). FOCA's general rule has no such
+  exception, so it holds for all other apps.
 - **Outbound calls** go through `ctx.http` (the gateway's guarded client)
   where the app provides one, within `ctx.remaining()`; never disable TLS
   verification (a semgrep rule refuses it).

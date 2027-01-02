@@ -19,7 +19,7 @@ tasks, and never uses tasks of other users.
 | Data transfers | none |
 | Data stored | per user and tool, requests, run times and usage of their last tasks, under keyed hashes (see [Data stored](#data-stored)) |
 | FOCA | 0.24 and 0.25 (`>=0.24.0,<0.26`) |
-| Gateway | proTES 0.11.0 or later; advice from measured usage needs a later release than 0.12.0 (see [Gateway](#gateway)) |
+| Gateway | proTES after 0.12.0 (no release yet), whose rules allow this advice and which passes measured usage; works from 0.11.0 on, with allocation data only (see [Gateway](#gateway)) |
 
 Why it works as it does is in the [design
 note](https://foca-plugins.readthedocs.io/en/latest/design/right-sizing-advice/).
@@ -54,6 +54,8 @@ tasks with other inputs are tasks of the same tool.
   workflow that an engine starts with a script of a fixed name, if they use the
   same image. As the advice covers the largest needs, it is then too high for
   the smaller ones.
+- Tasks with an image, program, option or script name of more than 4096
+  characters get no advice (`no_tool`).
 - A tag such as `latest` can move to an image with other needs; earlier tasks
   then count until they age out (`retention`). Prefer digests.
 
@@ -72,7 +74,7 @@ others, not even as totals or averages:
   single user.
 - Callers without identity get no advice (`no_owner`).
 
-These are the limits that proTES sets for such annotations (see "Personal data
+These are the limits that proTES, on its branch `dev`, sets for such annotations (see "Personal data
 in annotations" in [proTES' operations
 docs](https://github.com/elixir-cloud-aai/proTES/blob/dev/docs/operations.md#personal-data-in-annotations)).
 
@@ -85,7 +87,7 @@ From the last `samples` finished tasks of the user and tool:
 | Fewer cores (`cpu_basis: usage`) | the cores that 95% of the tasks didn't exceed, times `headroom`, rounded up, are at least one core less than requested | measured usage of `min_samples` tasks that had at least as many cores as this one requests |
 | Fewer cores (`cpu_basis: run_times`) | with fewer cores, the median run time was so close that the requested ones save less than 20% of it; only without enough measured usage | `min_samples` tasks each with both numbers of cores |
 | Less memory (`ram_basis: usage`) | the request is at least 1.5 times, and at least 1 GB more than, the memory peak that 95% of the tasks didn't exceed, times `headroom`, rounded up to 0.5 GB | as for cores |
-| More memory (`ram_basis: out_of_memory`) | memory ran out in one of the tasks, and the request isn't above what that task had: twice that, or the peak times `headroom` if that is more | measured OOM kills, in one task |
+| More memory (`ram_basis: out_of_memory`) | memory ran out in one of the tasks, and the request isn't above what that task had: twice that, or the peak times `headroom` if that is more. Tasks with more memory than requested don't count here if `min_samples` tasks completed with no more than requested | measured OOM kills, in one task |
 
 With fewer than about 20 tasks, "95% of the tasks" means all of them.
 
@@ -147,12 +149,17 @@ for advice from allocation data.
 
 Advice from measured usage also needs the event's field `measured`. **No proTES
 release has it yet** (the latest is 0.12.0): it is on proTES' branch `dev`
-([proTES#676](https://github.com/elixir-cloud-aai/proTES/pull/676)), with the
-rule that allows such annotations. proTES fills it for tasks that measure
+([proTES#676](https://github.com/elixir-cloud-aai/proTES/pull/676)). proTES
+fills it for tasks that measure
 themselves, for example with
 [`tes.metrics.usage`](https://github.com/elixir-cloud-aai/foca-plugins/tree/dev/plugins/tes/metrics/usage),
-if its accounting is on (`custom.accounting.enabled`). With the releases
-before, the plugin works with allocation data.
+if its accounting is on (`custom.accounting.enabled`).
+
+**The rules of proTES 0.11.0 and 0.12.0 don't allow this plugin's advice:**
+their operations pages forbid all personal data in annotations, and the
+exception for data from the same owner's tasks came with proTES#676, too. The
+plugin works with them, but to follow proTES' rules, use it from the first
+release that has the exception.
 
 Leave proTES' `plugins.provenance.record_failed` off (its default), or keep
 those records for a short time only: with it, the advice for requests that
@@ -190,7 +197,7 @@ without the secret, too.
 | --- | --- | --- |
 | Per user and tool: of the last `samples` tasks, requested CPU cores and memory, run time, end, whether they completed and, where measured, cores used, memory peak and whether memory ran out, each with 16 characters of the keyed hash of the task's identifier | keyed hash of user and tool | `retention` after the last task; each task counts for `retention` after its end |
 | Per task that hasn't finished: the keys of its user and tool, and of its owner | keyed hash of the task's identifier | until it finishes, at most `pending_ttl` |
-| Per owner: the number of tools added, and of tasks waited for | keyed hash of the owner | `retention`, `pending_ttl` |
+| Per owner: the number of tools counted, and of tasks noted | keyed hash of the owner | `retention`, `pending_ttl` |
 
 Times are cut to the store's `max_ttl` (30 days by default) if larger. No names
 of users, tools or images are stored in clear. The entries are still personal
@@ -201,16 +208,18 @@ provenance, as long as the task, also after the entries expired.
 
 **Limits per owner** keep one owner from filling the store
 (`max_namespace_size`, 16 MiB by default), which all users share. Both count in
-fixed windows, so up to twice as many entries can exist at a time:
+fixed windows, so more entries can exist at a time: up to three times as many
+tools, and twice as many tasks.
 
 - `max_new_keys` tools within `retention`: tasks of further ones don't count.
-  A tool counts from its first finished task on.
-- `max_pending` tasks within `pending_ttl`: further ones don't count
-  (`too_many_tasks`).
+  A tool counts with its first finished task, and again with the first one
+  after each `retention`, as long as it is in use.
+- `max_pending` tasks within `pending_ttl`, also those that have finished:
+  further ones give no samples (`too_many_tasks`).
 
 At the defaults, the entries of a tool take up to about 2 KB, and a waiting
-task about 0.3 KB, so an owner takes up to about 0.8 MB at a time, and the
-default store has room for about 20 such owners. A service client is **one**
+task about 0.3 KB, so an owner takes up to about 0.9 MB at a time, and the
+default store has room for more than 15 such owners. A service client is **one**
 owner, whatever users it names: if yours serves many users, raise both limits,
 and the store's size with them.
 
@@ -239,13 +248,13 @@ plugins:
 
 | Setting | Type | Default | Description |
 | --- | --- | --- | --- |
-| `min_samples` | integer | `5` | Fewest completed tasks of the same tool and user that advice to request less needs (at least 1, at most `samples`) |
+| `min_samples` | integer | `5` | Fewest completed tasks of the same tool and user that advice to request less needs (at least 1, at most `samples`). Advice from run times needs as many for each of two numbers of cores, so it needs `samples` to be at least twice this |
 | `samples` | integer | `20` | Most tasks kept per user and tool, those that ended last (1 to 40, so that an entry fits FOCA's default `max_entry_size` of 4 KiB) |
 | `headroom` | number | `1.25` | Factor on top of what earlier tasks used (1 to 10) |
 | `retention` | number | `2592000` (30 days) | Seconds for which a finished task counts (at least 60) |
 | `pending_ttl` | number | `604800` (7 days) | Seconds for which the plugin waits for a task to finish (at least 60); above the longest time that tasks wait and run |
-| `max_new_keys` | integer | `50` | Most tools that one owner may add within `retention` (at least 1) |
-| `max_pending` | integer | `1000` | Most tasks of one owner that the plugin waits for within `pending_ttl` (at least 1) |
+| `max_new_keys` | integer | `50` | Most tools of one owner that count within `retention`: new ones, and ones in use for longer than that (at least 1) |
+| `max_pending` | integer | `1000` | Most tasks of one owner that the plugin notes within `pending_ttl`, also those that have finished (at least 1); raise it for owners who run more tasks than that |
 | `single_user_clients` | list of objects with `issuer` and `client_id` | `[]` | Service clients that serve a single user each: only their tasks may be used if they name no user they act for (see [The user](#the-user)) |
 | `interpreters` | list of strings | `["python", "Rscript", "bash", "sh", "perl", "java", "node"]` | Programs whose script counts as the tool; names without version also match those with one (`python3.13`). For others than the default ones, every argument that starts with `-` is taken as an option without value |
 
@@ -253,6 +262,8 @@ The plugin has no parameters. Owners who want no advice can choose a pipeline or
 preset without it, if the gateway offers one.
 
 ## Installation
+
+The plugin is **not released yet**. Once it is:
 
 ```bash
 pip install foca-plugin-tes-advice-resources
