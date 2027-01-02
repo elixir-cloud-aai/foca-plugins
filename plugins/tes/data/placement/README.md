@@ -476,6 +476,13 @@ for its name). Then:
 
 ### From 0.3.1
 
+**With proTES, upgrade with a release that pins this version** (planned:
+0.13.0), or build proTES with the new pin. The images of proTES 0.11.0 and 0.12.0
+contain an older version, which the recipe for [gateway
+images](https://foca-plugins.readthedocs.io/en/latest/gateway-images/) never
+replaces: it fails with "requirements are unsatisfiable". Do the steps below
+together with that upgrade, not before.
+
 **With proTES, set the key secret of the plugin store first** (see [Finished
 tasks](#finished-tasks), "Requirements with proTES"): the app and the worker
 don't start without it. If the store had none, setting it changes the keys: all

@@ -23,6 +23,19 @@ never uses tasks of other users.
   different numbers of cores.
 - **It needs a store in a database, with a key secret:** proTES doesn't start
   without the secret, and without such a store, no task gets advice.
+- **Setting that secret for the first time makes all earlier entries of all
+  plugins in the store unreachable,** for example the location index of
+  `tes.data.placement`: let running workflows finish first (README, "Before you
+  enable it").
+- **The worker of proTES must be able to load all available plugins,** or the
+  plugin never learns from finished tasks (README, "Before you enable it").
+- **Only tasks for which the plugin ran count.** For advice from measured
+  usage, put it into one preset with `tes.metrics.usage`, and give its step
+  `on_failure: skip` and a short `timeout`: with FOCA's defaults, a store that
+  hangs fails the request (README, "Configuration").
+- **Nextflow's steps get no advice,** as it sends its code inline; with
+  Snakemake and Cromwell, several steps share one (README, "Workflow
+  engines").
 - **The advice is personal data of the owner,** kept with the task's
   provenance, as long as the task (README, "Data stored").
 

@@ -18,7 +18,9 @@ one for the first time makes the index, and all other entries of the store,
 unreachable. Let running workflows finish first, and read the upgrade notes
 ([README, "Upgrading", "From
 0.3.1"](https://github.com/elixir-cloud-aai/foca-plugins/blob/foca-plugin-tes-data-placement-v0.4.0/plugins/tes/data/placement/README.md#from-031)).
-It needs FOCA 0.24 or 0.25, as 0.3.1 does.
+It needs FOCA 0.24 or 0.25, as 0.3.1 does. It can't be added to the proTES
+images 0.11.0 and 0.12.0, which contain an older version: wait for a proTES
+release that pins it (planned: 0.13.0), or build proTES with the new pin.
 
 ### Breaking changes
 

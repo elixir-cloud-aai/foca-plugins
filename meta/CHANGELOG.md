@@ -20,6 +20,12 @@ outputs as written once their task completed. Before you use them:
   for the first time makes all earlier entries of the store unreachable. Read
   its upgrade notes ([README, "Upgrading", "From
   0.3.1"](https://github.com/elixir-cloud-aai/foca-plugins/blob/foca-plugin-tes-data-placement-v0.4.0/plugins/tes/data/placement/README.md#from-031)).
+- **You can't add `tes.data.placement` 0.4.0 to the proTES images 0.11.0 and
+  0.12.0:** they contain an older version, which the recipe for [gateway
+  images](https://foca-plugins.readthedocs.io/en/latest/gateway-images/) never
+  replaces. Wait for a proTES release that pins 0.4.0 (planned: 0.13.0), or
+  build proTES with the new pin. Set the key secret for it only together with
+  that upgrade, not before.
 - **Use `tes.advice.resources` from proTES 0.13.0 on, which isn't released
   yet:** the rules of earlier releases don't allow its advice, and they don't
   pass measured usage, which most of the advice needs. It also needs the key
@@ -27,8 +33,8 @@ outputs as written once their task completed. Before you use them:
 - **With FOCA 0.24, the extras `[tes]`, `[tes-cache]` and `[experimental]`
   can't be installed,** as in 0.8.0: they contain `tes.cache.tasks`, which
   needs FOCA 0.25. The new extra `[tes-advice]` can.
-- **On top of a proTES image, add single plugins, not extras:** proTES pins a
-  train of its own (0.12.0 has 0.8.0).
+- **On top of a proTES image, add single plugins that it doesn't contain yet,
+  not extras:** proTES pins a train of its own (0.12.0 has 0.8.0).
 
 The train supports FOCA 0.24 and 0.25 (`foca>=0.24.0,<0.26`), and so do all
 its plugins but `tes.cache.tasks` (`foca>=0.25.0,<0.26`); tested against FOCA
