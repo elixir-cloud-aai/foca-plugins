@@ -1,5 +1,6 @@
 """Tests of the tool that a TES task runs (`tool.py`)."""
 
+from collections.abc import Callable
 import json
 import time
 from typing import Any
@@ -149,30 +150,221 @@ def test_invalid_tasks_have_no_tool(task: Any) -> None:
 @pytest.mark.parametrize(
     "command",
     [
-        ["1" * 1_000_000 + "x"],
-        ["python" + "3." * 500_000 + "x", "run.py"],
-        ["sh", "-" + "c" * 1_000_000 + "!"],
-        ["sh", "-" + "a" * 1_000_000 + "!"],
-        ["sh", "-" + "o" * 1_000_000 + "!"],
-        ["python", "-" + "a" * 1_000_000 + "!"],
-        ["perl", "-" + "1" * 1_000_000 + "!"],
-        ["/" * 1_000_000],
-        ["sh", *["-a"] * 300_000],
-        ["sh", "x" * 1_000_000],
+        ["env", "python", "a.py"],
+        ["/usr/bin/env", "A=b", "samtools", "sort"],
+        ["timeout", "60", "samtools"],
+        ["nice", "-n", "5", "samtools"],
+        ["/sbin/tini", "--", "samtools"],
+        ["busybox", "sh", "a.sh"],
+        ["conda", "run", "-n", "x", "samtools"],
     ],
 )
-def test_long_commands_take_no_time(command: list[str]) -> None:
-    """Long commands have no tool, and don't keep the gateway busy.
+def test_programs_that_start_others_are_no_tool(command: list[str]) -> None:
+    """What they start isn't looked for, and they alone would mix tools.
 
     Args:
-        command: Command of about 1 MB.
+        command: Command of the executor.
     """
-    start = time.process_time()
-    assert (
-        task_tool({"executors": [{"image": "image", "command": command}]}, INTERPRETERS)
-        is None
-    )
-    assert time.process_time() - start < 2
+    assert tool(command) is None
+    # also if the operator takes them for interpreters
+    task = {"executors": [{"image": "image", "command": command}]}
+    assert task_tool(task, [*INTERPRETERS, "env"]) is None
+
+
+def make_wrapped(*commands: list[str], volume: str = "/vol/usage") -> dict[str, Any]:
+    """Build a task as `tes.metrics.usage` wraps it.
+
+    Args:
+        commands: Command of each executor of the owner.
+        volume: Path of the collector's volume.
+
+    Returns:
+        Task.
+    """
+    listed = ",".join(str(i) for i in range(1, len(commands) + 1))
+    collector = f"{volume}/bin/tes-usage"
+    added: dict[str, Any] = {"image": "collector"}
+    return {
+        "volumes": [volume],
+        "executors": [
+            added
+            | {
+                "command": [
+                    *("tes-usage", "install", "--dest", f"{volume}/bin"),
+                    *("--wrapped", listed),
+                ]
+            },
+            *(
+                {
+                    "image": "image",
+                    "command": [
+                        *(collector, "run", "--executor", str(i)),
+                        *("--out", f"{volume}/{i}.json", "--", *command),
+                    ],
+                }
+                for i, command in enumerate(commands, 1)
+            ),
+            added
+            | {
+                "command": [
+                    *("tes-usage", "summary", "--dir", volume),
+                    *("--wrapped", listed),
+                ]
+            },
+        ],
+    }
+
+
+def test_measured_task_that_is_sent_again_is_the_tool_that_it_runs() -> None:
+    """The collector of `tes.metrics.usage` doesn't hide the tools."""
+    small, big = ["python", "small.py"], ["python", "big.py"]
+    for commands in ([small], [big], [small, ["samtools", "sort"]]):
+        task = make_wrapped(*commands)
+        expected = json.dumps(tool(*commands))
+        assert task_tool(task, INTERPRETERS) == expected
+        # without summary, in another volume, or without marker
+        del task["executors"][-1]
+        assert task_tool(task, INTERPRETERS) == expected
+        task = make_wrapped(*commands, volume="/other")
+        task["executors"][1]["command"].insert(6, "--no-marker")
+        assert task_tool(task, INTERPRETERS) == expected
+    inline = make_wrapped(["sh", "-c", "samtools sort"])
+    assert task_tool(inline, INTERPRETERS) is None
+
+
+def _edit(index: int, position: int, value: str | None) -> Any:
+    """Build a change of an argument of a wrapped task.
+
+    Args:
+        index: Position of the executor.
+        position: Position of the argument.
+        value: New value; `None` removes the argument and those after it.
+
+    Returns:
+        Function that changes a task in place.
+    """
+
+    def edit(task: dict[str, Any]) -> None:
+        command = task["executors"][index]["command"]
+        command[position:] = [] if value is None else [value, *command[position + 1 :]]
+
+    return edit
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        _edit(0, 1, "version"),
+        _edit(0, 3, "/vol/usage"),
+        _edit(0, 3, "/vol/other/bin"),
+        _edit(0, 5, "1"),
+        _edit(0, 5, "1,2,3"),
+        _edit(0, 5, None),
+        _edit(1, 0, "tes-usage"),
+        _edit(1, 1, "summary"),
+        _edit(1, 3, "2"),
+        _edit(1, 3, "01"),
+        _edit(1, 5, "/vol/usage/2.json"),
+        _edit(1, 6, "--other"),
+        _edit(1, 7, None),
+        _edit(1, 7, "/vol/other/bin/tes-usage"),
+        _edit(2, 0, "/vol/other/bin/tes-usage"),
+        _edit(3, 3, "/vol/other"),
+        _edit(3, 5, "1"),
+        lambda task: task["executors"][3].update(image="other"),
+        lambda task: task["executors"][3].update(command="x"),
+        lambda task: task["executors"].pop(0),
+        lambda task: task["executors"].pop(1),
+        lambda task: task["executors"].insert(1, {"image": "i", "command": ["a"]}),
+        lambda task: task["executors"].__setitem__(1, "x"),
+        lambda task: task["executors"].reverse(),
+        lambda task: task.update(volumes=[]),
+        lambda task: task.update(volumes=["/vol/usage"] * 2),
+        lambda task: task.pop("volumes"),
+    ],
+)
+def test_almost_measured_tasks_have_no_tool(edit: Any) -> None:
+    """Nothing is guessed: clients may send whatever looks like the collector.
+
+    Args:
+        edit: Change of the task, in place.
+    """
+    task = make_wrapped(["samtools", "sort"], ["python", "a.py"])
+    assert task_tool(task, INTERPRETERS) is not None
+    edit(task)
+    assert task_tool(task, INTERPRETERS) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["/vol/usage/bin/tes-usage", "run"],
+        ["sh", "/vol/usage/bin/tes-usage", "run"],
+        ["launcher", "/vol/usage/bin/tes-usage", "run", "--", "samtools"],
+    ],
+)
+def test_collector_alone_is_no_tool(command: list[str]) -> None:
+    """A command with the collector anywhere gives no tool.
+
+    Args:
+        command: Command of the executor.
+    """
+    assert tool(command) is None
+
+
+def make_command(*command: str) -> dict[str, Any]:
+    """Build a task with one executor.
+
+    Args:
+        command: Its command.
+
+    Returns:
+        Task.
+    """
+    return {"executors": [{"image": "image", "command": list(command)}]}
+
+
+@pytest.mark.parametrize(
+    "make_task",
+    [
+        lambda n: make_command("1" * n + "x"),
+        lambda n: make_command("python" + "3." * (n // 2) + "x", "run.py"),
+        lambda n: make_command("sh", "-" + "c" * n + "!"),
+        lambda n: make_command("sh", "-" + "a" * n + "!"),
+        lambda n: make_command("sh", "-" + "o" * n + "!"),
+        lambda n: make_command("python", "-" + "a" * n + "!"),
+        lambda n: make_command("perl", "-" + "1" * n + "!"),
+        lambda n: make_command("/" * n),
+        lambda n: make_command("sh", *["-a"] * (n // 4)),
+        lambda n: make_command("sh", "x" * n),
+        lambda n: make_wrapped(*[["sh", "-c", "x"]] * (n // 10)),
+    ],
+)
+def test_time_grows_with_the_length_only(
+    make_task: Callable[[int], dict[str, Any]],
+) -> None:
+    """Long commands have no tool, and take time in proportion to their length.
+
+    The times of two lengths are compared, so that the machine's speed doesn't
+    matter: eight times the length would take 64 times as long if the time
+    grew with its square.
+
+    Args:
+        make_task: Function that builds a task of about a length.
+    """
+
+    def measure(size: int) -> float:
+        task = make_task(size)
+        times = []
+        for _ in range(3):
+            start = time.process_time()
+            assert task_tool(task, INTERPRETERS) is None
+            times.append(time.process_time() - start)
+        return min(times)
+
+    # at least 0.2 ms, as less can't be measured well; a slowdown that stays below
+    # 24 times that (5 ms) wouldn't matter
+    assert measure(80_000) < 24 * max(measure(10_000), 0.0002)
 
 
 def test_long_values_are_skipped() -> None:

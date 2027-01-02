@@ -191,8 +191,9 @@ class LocationIndexConfig(BaseModel):
             any other check, which bounds the cost of the spelling check
             (cf. `StorageMap.check_spelling()`) that every URL gets.
         max_lookups: Most store reads per request (per attempt) for
-            logical inputs; requests that need more are rejected. Paths
-            without finished write take a second read each, not counted.
+            logical inputs by finished writes; requests that need more are
+            rejected. Paths without one take up to twice as many reads
+            again, not counted (cf. the README).
         max_writes_per_owner: Most index entries that one owner writes per
             `budget_window` (overwrites count too); tasks beyond are
             rejected until the window ends (tasks that passed the check

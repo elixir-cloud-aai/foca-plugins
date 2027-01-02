@@ -1,7 +1,7 @@
 """Tests of the samples and their entries in the store (`stats.py`)."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 import json
 import math
@@ -562,6 +562,44 @@ def test_entry_in_use_needs_room_in_the_next_window() -> None:
     assert [sample.task for sample in samples] == ["9"]
 
 
+@pytest.mark.parametrize("field", ["ram_peak_gb", "cores_used"])
+def test_needs_of_old_tasks_that_ran_out_of_memory_are_kept(field: str) -> None:
+    """The largest use counts, also once such a task isn't among the last ones.
+
+    Args:
+        field: Value that the old task had the most of.
+    """
+    used: dict[str, Any] = {field: 30.0}
+    old = Sample(task="old", end=NOW.timestamp() - DAY / 2, completed=False)
+    old = replace(old, ram_gb=32.0, out_of_memory=True, **used)
+    store = make_store()
+    samples = [old] + [
+        # six failed tasks with less memory, and more completed ones than kept
+        Sample(
+            task=f"{i}",
+            end=NOW.timestamp() - 100 + i,
+            completed=i > 5,
+            ram_gb=16.0 if i > 5 else 1.0 + i,
+            ram_peak_gb=1.0,
+            cores_used=1.0,
+        )
+        for i in range(12)
+    ]
+    for sample in samples:
+        add_sample(
+            store,
+            "k",
+            sample,
+            budget="b",
+            max_keys=1,
+            limit=3,
+            retention=DAY,
+            now=NOW,
+        )
+    found = read_samples(store, "k", DAY, NOW, limit=3) or []
+    assert max(getattr(s, field) or 0 for s in found) == 30.0
+
+
 def test_full_entry_fits_into_the_store() -> None:
     """As many samples as allowed, with the longest values, fit an entry."""
     store = make_store()
@@ -570,9 +608,18 @@ def test_full_entry_fits_into_the_store() -> None:
         "end": end,
         "run_seconds": MAX_RUN_SECONDS - 0.001,
         "cpu_cores": MAX_CORES - 0.001,
-        "cores_used": MAX_CORES - 0.001,
-        "ram_peak_gb": MAX_RAM_GB - 0.001,
+        "cores_used": MAX_CORES - 1.001,
+        "ram_peak_gb": MAX_RAM_GB - 1.001,
     }
+    failed: dict[str, Any] = {"completed": False, "ram_gb": MAX_RAM_GB - 0.001} | full
+    more: list[dict[str, Any]] = [
+        {"cores_used": MAX_CORES - 0.001},
+        {"ram_peak_gb": MAX_RAM_GB - 0.001},
+    ]
+    largest = [
+        Sample(task=f"{i:016d}", **(failed | fields))
+        for i, fields in enumerate(more, 200)
+    ]
     samples = [
         Sample(task=f"{i:016d}", ram_gb=MAX_RAM_GB - 0.001, out_of_memory=True, **full)
         for i in range(MAX_SAMPLES + 1)
@@ -580,7 +627,7 @@ def test_full_entry_fits_into_the_store() -> None:
         Sample(task=f"{i:016d}", ram_gb=MAX_RAM_GB - i - 0.001, completed=False, **full)
         for i in range(100, 100 + MAX_SUSPECTS + 1)
     ]
-    for sample in samples:
+    for sample in [*samples, *largest]:
         add_sample(
             store,
             "k",
@@ -592,7 +639,7 @@ def test_full_entry_fits_into_the_store() -> None:
             now=NOW,
         )
     found = read_samples(store, "k", DAY, NOW)
-    assert found == samples[1:-1]
+    assert found == [*samples[1:-1], *largest]
     assert len(json.dumps(store.get("k"), separators=(",", ":"))) <= 4096
 
 

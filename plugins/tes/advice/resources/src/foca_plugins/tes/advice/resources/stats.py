@@ -8,13 +8,14 @@ module.
 One entry holds the recent samples of one tool and one scope (the user that
 the samples may be used for). The store has no compare-and-set: of two tasks
 of the same entry that finish at the same moment, one sample may get lost,
-which makes the advice a little less informed, never wrong.
+also that of the largest one, whose need then stays unknown.
 """
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 import math
+from operator import attrgetter
 from typing import Any
 
 from foca.plugins import Store
@@ -23,7 +24,8 @@ COMPLETED = "COMPLETE"
 """State of tasks whose usage says what the tool needs."""
 
 FAILED = "EXECUTOR_ERROR"
-"""State of tasks that count only as far as they may have lacked memory."""
+"""State of tasks that never count towards `min_samples`: they may have lacked
+memory, and show how much the tool may need."""
 
 MIN_WALL_SECONDS = 1.0
 """Least wall time of an executor whose CPU time is used: shorter ones say
@@ -40,9 +42,9 @@ MAX_RUN_SECONDS = 1e9
 MAX_NUMBER = 2.0**53
 """Largest number of any value of an event that is taken for real."""
 
-MAX_SAMPLES = 35
-"""Most samples that an entry has room for, next to `MAX_SUSPECTS` more, at
-FOCA's default `max_entry_size` (4096 bytes)."""
+MAX_SAMPLES = 33
+"""Most samples that an entry has room for, next to `MAX_SUSPECTS` and two more
+(cf. `_trim()`), at FOCA's default `max_entry_size` (4096 bytes)."""
 
 MAX_SUSPECTS = 5
 """Most failed tasks that are kept as they may have lacked memory, one per
@@ -331,6 +333,27 @@ def read_samples(
     return None if samples is None else _trim(samples, limit)
 
 
+def find_suspects(samples: Sequence[Sample]) -> list[Sample]:
+    """Get the failed tasks that may have lacked memory (cf. `_trim()`).
+
+    Args:
+        samples: Samples of a tool.
+
+    Returns:
+        Those that failed for an unknown reason with less memory than all
+        completed ones had.
+    """
+    enough = min(
+        (s.ram_gb for s in samples if s.completed and s.ram_gb is not None),
+        default=math.inf,
+    )
+    return [
+        s
+        for s in samples
+        if s.unexplained and s.ram_gb is not None and s.ram_gb < enough
+    ]
+
+
 def _trim(samples: Sequence[Sample], limit: int) -> list[Sample]:
     """Get the samples of a tool that are worth keeping.
 
@@ -342,13 +365,19 @@ def _trim(samples: Sequence[Sample], limit: int) -> list[Sample]:
     complete with less than some of them had. Tasks whose memory ran out become
     suspects once they are no longer among the last ones.
 
+    Of all failed tasks, the one with the largest memory peak and the one that
+    used the most cores are kept, too: whatever they failed for, the tool may
+    need as much. They may be no suspects, or not yet: the completed task that
+    shows that less memory is enough may be forgotten before them.
+
     Args:
         samples: Samples of a tool, by the end of their tasks.
         limit: Most samples, without suspects.
 
     Returns:
         Of the samples that aren't `unexplained`, the last ones; and the last
-        suspect of each of the largest `MAX_SUSPECTS` amounts of memory.
+        suspect of each of the largest `MAX_SUSPECTS` amounts of memory; and
+        the failed ones with the largest memory peak and the most cores used.
     """
     last = {s.task for s in [s for s in samples if not s.unexplained][-limit:]}
     samples = [
@@ -356,16 +385,16 @@ def _trim(samples: Sequence[Sample], limit: int) -> list[Sample]:
         for s in samples
         if s.task in last or not s.completed
     ]
-    enough = [s.ram_gb for s in samples if s.completed and s.ram_gb is not None]
-    suspects = {
-        s.ram_gb: s
-        for s in samples
-        if s.unexplained
-        and s.ram_gb is not None
-        and s.ram_gb < min(enough, default=math.inf)
-    }
-    kept = {suspects[ram_gb].task for ram_gb in sorted(suspects)[-MAX_SUSPECTS:]}
-    return [s for s in samples if s.task in last | kept]
+    suspects = {s.ram_gb or 0: s for s in find_suspects(samples)}
+    last_suspects = [suspects[ram_gb] for ram_gb in sorted(suspects)[-MAX_SUSPECTS:]]
+    kept = last | {s.task for s in last_suspects}
+    for name in ("ram_peak_gb", "cores_used"):
+        measured = [
+            s for s in samples if s.unexplained and getattr(s, name) is not None
+        ]
+        if measured:
+            kept.add(max(measured, key=attrgetter(name, "end")).task)
+    return [s for s in samples if s.task in kept]
 
 
 def add_sample(

@@ -36,6 +36,7 @@ from foca.plugins.testing import (
 import pytest
 
 from foca_plugins.tes.advice.resources import Resources
+from foca_plugins.tes.advice.resources.tool import INTERPRETERS, task_tool
 from foca_plugins.tes.data.crypt4gh import Crypt4gh, Crypt4ghConfig
 from foca_plugins.tes.metrics.usage import Usage, UsageConfig
 from tests.protes.event import TaskFinished
@@ -106,6 +107,31 @@ def test_usage_alone_chains_across_gateways() -> None:
     """A second gateway with the same settings keeps the wrapped task."""
     once = gateway(task(), USAGE)
     assert gateway(once, USAGE) == once
+
+
+@pytest.mark.parametrize("summary", [True, False])
+@pytest.mark.parametrize("stderr", [None, "/out/stderr"])
+def test_advice_knows_the_tools_of_measured_tasks(
+    summary: bool, stderr: str | None
+) -> None:
+    """Tasks that the usage plugin wrapped count as the tools that they run.
+
+    Args:
+        summary: Whether the usage plugin adds the summary executor.
+        stderr: File for the standard error of the executors.
+    """
+    config = UsageConfig(image="collector" + DIGEST, volume="/v", summary=summary)
+    own = {
+        "executors": [
+            {"image": "python", "command": ["python", script], "stderr": stderr}
+            for script in ("small.py", "big.py")
+        ]
+    }
+    measured = gateway(own, Usage("tes.metrics.usage", config))
+    assert len(measured["executors"]) == 3 + summary
+    found = task_tool(measured, INTERPRETERS)
+    assert found is not None
+    assert found == task_tool(own, INTERPRETERS)
 
 
 def test_crypt4gh_and_usage_do_not_chain_across_gateways() -> None:
